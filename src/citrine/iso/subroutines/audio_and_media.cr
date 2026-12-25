@@ -21,6 +21,86 @@ module Citrine
 
       def self.emit_audio_stub(sname : String, emitter : MipsEmitter, profile : ProgramProfile?) : Bool
         case sname
+        when "Citrine_SendSoundCmd"
+          # Synchronous, stack-safe EE->IOP SIF0 sound command dispatch (replaces stack-racy PadRuntimePayload::SOUND_PLAY_ENTRY).
+          # Uses dedicated 16B-aligned static .bss staging at 0x002BFE80..0x002BFE9F, FlushCache(0),
+          # bounded SifSetDma retry, and synchronous SifDmaStat completion polling.
+          emitter.addiu(SP, SP, -32)
+          emitter.sw(RA, 28, SP)
+          emitter.sw(S0, 24, SP)
+          emitter.sw(S1, 20, SP)
+          emitter.sw(S2, 16, SP)
+
+          emitter.lui(T0, 0x0048)
+          emitter.lw(T1, 0x3A48, T0) # IOP SIF cmd receive buffer initialized by PadRuntimePayload::INIT_ENTRY
+          emitter.beqz(T1, "ssc_done")
+          emitter.nop
+
+          emitter.lui(S1, PERIPH_UPPER)
+          emitter.ori(S1, S1, 0xFE80) # 0x002BFE80 (16B-aligned static SifCmdHeader_t + SifDmaTransfer_t)
+
+          # SifCmdHeader_t (16 bytes at 0(S1)): psize=16, dest=0, cid=0x0B, opt=A0
+          emitter.ori(T2, ZERO, 0x10)
+          emitter.sw(T2, 0, S1)
+          emitter.sw(ZERO, 4, S1)
+          emitter.ori(T2, ZERO, 0x0B)
+          emitter.sw(T2, 8, S1)
+          emitter.sw(A0, 12, S1)
+
+          # SifDmaTransfer_t (16 bytes at 16(S1)): src=S1, dest=T1, size=16, attr=0x44 (SIF_DMA_INT_O | SIF_DMA_ERT)
+          emitter.sw(S1, 16, S1)
+          emitter.sw(T1, 20, S1)
+          emitter.ori(T2, ZERO, 0x10)
+          emitter.sw(T2, 24, S1)
+          emitter.ori(T2, ZERO, 0x44)
+          emitter.sw(T2, 28, S1)
+
+          # FlushCache(0): writeback D-Cache before SIF0 DMA reads 0x002BFE80
+          emitter.move(A0, ZERO)
+          emitter.ori(V1, ZERO, 0x64)
+          emitter.syscall_inst
+          emitter.nop
+
+          # Retry sceSifSetDma(&dmat, 1) (syscall 0x77) up to 4096 spins if SIF0 queue is momentarily full
+          emitter.ori(S2, ZERO, 4096)
+          emitter.label("ssc_set_retry")
+          emitter.addiu(A0, S1, 16)
+          emitter.ori(A1, ZERO, 1)
+          emitter.ori(V1, ZERO, 0x77)
+          emitter.syscall_inst
+          emitter.nop
+          emitter.bnez(V0, "ssc_wait_init")
+          emitter.nop
+          emitter.addiu(S2, S2, -1)
+          emitter.bgtz(S2, "ssc_set_retry")
+          emitter.nop
+          emitter.j("ssc_done")
+          emitter.nop
+
+          # Poll sceSifDmaStat(dma_id) (syscall 0x76) until < 0 (transfer complete)
+          emitter.label("ssc_wait_init")
+          emitter.move(S0, V0)
+          emitter.ori(S2, ZERO, 0xFFFF)
+          emitter.label("ssc_wait_stat")
+          emitter.move(A0, S0)
+          emitter.ori(V1, ZERO, 0x76)
+          emitter.syscall_inst
+          emitter.nop
+          emitter.bltz(V0, "ssc_done")
+          emitter.nop
+          emitter.addiu(S2, S2, -1)
+          emitter.bgtz(S2, "ssc_wait_stat")
+          emitter.nop
+
+          emitter.label("ssc_done")
+          emitter.ori(V0, ZERO, 1)
+          emitter.lw(S2, 16, SP)
+          emitter.lw(S1, 20, SP)
+          emitter.lw(S0, 24, SP)
+          emitter.lw(RA, 28, SP)
+          emitter.jr(RA)
+          emitter.addiu(SP, SP, 32)
+
         when "Citrine_SpuUploadRaw"
           # A0 = spu_addr, A1 = src_ptr, A2 = byte_len -> V0 = 1/0
           emitter.addiu(SP, SP, -48)
@@ -191,18 +271,14 @@ module Citrine
           emitter.and_(A0, A0, T1)
           emitter.lui(T2, 0x6000)
           emitter.or_(A0, A0, T2)
-          emitter.li(T9, PadRuntimePayload::SOUND_PLAY_ENTRY)
-          emitter.jalr(T9)
-          emitter.nop
+          emitter.call("Citrine_SendSoundCmd")
 
           # Cmd 7: 0x70000000 | (pitch_reg << 14) | num_banks
           emitter.sll(T0, S1, 14)
           emitter.or_(A0, T0, S0)
           emitter.lui(T2, 0x7000)
           emitter.or_(A0, A0, T2)
-          emitter.li(T9, PadRuntimePayload::SOUND_PLAY_ENTRY)
-          emitter.jalr(T9)
-          emitter.nop
+          emitter.call("Citrine_SendSoundCmd")
 
           emitter.ori(V0, ZERO, 1)
           emitter.lw(S1, 20, SP)
@@ -587,9 +663,7 @@ module Citrine
           emitter.ori(A0, A0, 0x0100)
 
           emitter.label("cdda_play_entry")
-          emitter.li(T9, PadRuntimePayload::SOUND_PLAY_ENTRY)
-          emitter.jalr(T9)
-          emitter.nop
+          emitter.call("Citrine_SendSoundCmd")
           emitter.ori(V0, ZERO, 1)
           emitter.j("psnd_ret")
           emitter.nop
@@ -632,9 +706,8 @@ module Citrine
           emitter.nop
 
           emitter.label("stsnd_stream")
-          emitter.li(T9, PadRuntimePayload::SOUND_STOP_ENTRY)
-          emitter.jalr(T9)
-          emitter.nop
+          emitter.move(A0, ZERO)
+          emitter.call("Citrine_SendSoundCmd")
           emitter.label("stsnd_done")
           emitter.move(V0, ZERO)
           emitter.lw(RA, 28, SP)
@@ -644,9 +717,8 @@ module Citrine
         when "Citrine_StopCDDA"
           emitter.addiu(SP, SP, -32)
           emitter.sw(RA, 28, SP)
-          emitter.li(T9, PadRuntimePayload::SOUND_STOP_ENTRY)
-          emitter.jalr(T9)
-          emitter.nop
+          emitter.move(A0, ZERO)
+          emitter.call("Citrine_SendSoundCmd")
           emitter.move(V0, ZERO)
           emitter.lw(RA, 28, SP)
           emitter.jr(RA)
@@ -662,9 +734,7 @@ module Citrine
           emitter.sw(A0, 24, SP)
           emitter.andi(A0, A0, 0xFF)
           emitter.ori(A0, A0, 0x1000) # cmd 0x1000 | vol
-          emitter.li(T9, PadRuntimePayload::SOUND_PLAY_ENTRY)
-          emitter.jalr(T9)
-          emitter.nop
+          emitter.call("Citrine_SendSoundCmd")
           emitter.lw(V0, 24, SP)
           emitter.lw(RA, 28, SP)
           emitter.jr(RA)
@@ -724,9 +794,7 @@ module Citrine
           emitter.or_(A0, A0, T1)
 
           emitter.label("seek_play_entry")
-          emitter.li(T9, PadRuntimePayload::SOUND_PLAY_ENTRY)
-          emitter.jalr(T9)
-          emitter.nop
+          emitter.call("Citrine_SendSoundCmd")
           emitter.ori(V0, ZERO, 1)
           emitter.lw(RA, 28, SP)
           emitter.jr(RA)
@@ -735,9 +803,7 @@ module Citrine
           emitter.addiu(SP, SP, -32)
           emitter.sw(RA, 28, SP)
           emitter.ori(A0, ZERO, 2)
-          emitter.li(T9, PadRuntimePayload::SOUND_PLAY_ENTRY)
-          emitter.jalr(T9)
-          emitter.nop
+          emitter.call("Citrine_SendSoundCmd")
           emitter.ori(V0, ZERO, 1)
           emitter.lw(RA, 28, SP)
           emitter.jr(RA)
@@ -746,9 +812,7 @@ module Citrine
           emitter.addiu(SP, SP, -32)
           emitter.sw(RA, 28, SP)
           emitter.ori(A0, ZERO, 3)
-          emitter.li(T9, PadRuntimePayload::SOUND_PLAY_ENTRY)
-          emitter.jalr(T9)
-          emitter.nop
+          emitter.call("Citrine_SendSoundCmd")
           emitter.ori(V0, ZERO, 1)
           emitter.lw(RA, 28, SP)
           emitter.jr(RA)
@@ -771,9 +835,7 @@ module Citrine
           emitter.lui(T0, 0x5300)
           emitter.or_(A0, A0, T0)
 
-          emitter.li(T9, PadRuntimePayload::SOUND_PLAY_ENTRY)
-          emitter.jalr(T9)
-          emitter.nop
+          emitter.call("Citrine_SendSoundCmd")
 
           emitter.emit((0x10_u32 << 26) | (17_u32 << 16) | (9_u32 << 11)) # mfc0 S1, Count
           emitter.subu(V0, S1, S0)

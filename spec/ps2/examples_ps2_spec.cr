@@ -21,6 +21,8 @@ describe "Citrine PS2 Examples Runner Suite" do
     {"16_shaders_and_postfx", "Example 16: Shaders and Post-FX", false},
     {"17_inline_assembly", "Example 17: Inline Assembly & COP0 Telemetry", false},
     {"18_3d_models_and_materials", "Example 18: 3D Models & Materials", false},
+    {"19_memory_card_save_manager", "Example 19: Memory Card & Save Data Manager", false},
+    {"20_crystal_vanguard_shmup", "Example 20: Crystal Vanguard Arcade Starfighter", false},
     {"21_gta_streaming_and_fmv", "Example 21: GTA Disc Streaming & FMV", false},
   ]
 

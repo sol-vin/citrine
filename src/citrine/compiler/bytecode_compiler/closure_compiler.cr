@@ -129,16 +129,47 @@ module Citrine
         node.named_args.try(&.each { |na| scan_boxed_locals(na.value, candidate_locals, out_boxed, inside_proc, proc_bound) })
         scan_boxed_locals(node.block_arg, candidate_locals, out_boxed, inside_proc, proc_bound)
         if blk = node.block
-          if !inside_proc
+          captures_as_proc = inside_proc || call_may_capture_block_as_proc?(node)
+          if !captures_as_proc
             blk.args.each { |ba| candidate_locals << ba.name unless ba.name.empty? }
           end
-          b_bound = proc_bound.try(&.dup)
+          b_bound = if proc_bound
+                      proc_bound.dup
+                    elsif captures_as_proc
+                      Set(String).new
+                    else
+                      nil
+                    end
           if b_bound
             blk.args.each { |ba| b_bound << ba.name unless ba.name.empty? }
           end
-          scan_boxed_locals(blk.body, candidate_locals, out_boxed, inside_proc, b_bound)
+          scan_boxed_locals(blk.body, candidate_locals, out_boxed, captures_as_proc, b_bound)
         end
       end
+    end
+
+    # Returns true if `node` has a literal block and any matching definition in `@program_defs`
+    # captures `&block` as a first-class `Proc` (rather than yielding inline via `yield`).
+    private def call_may_capture_block_as_proc?(node : Crystal::Call) : Bool
+      return false unless node.block
+      if obj = node.obj
+        return false if obj.is_a?(Crystal::ArrayLiteral) || obj.is_a?(Crystal::RangeLiteral) ||
+                        obj.is_a?(Crystal::HashLiteral) || obj.is_a?(Crystal::NumberLiteral) ||
+                        obj.is_a?(Crystal::StringLiteral)
+      end
+      mname = node.name
+      @program_defs.each do |dkey, dnode|
+        barg = dnode.block_arg
+        next unless barg && !barg.name.empty?
+        base_key = dkey.split("$").first
+        matched = if node.obj.nil?
+                    base_key == mname || base_key.ends_with?("##{mname}") || base_key.ends_with?(".#{mname}")
+                  else
+                    base_key.ends_with?("##{mname}") || base_key.ends_with?(".#{mname}") || base_key.ends_with?("::#{mname}")
+                  end
+        return true if matched && !has_yield_node?(dnode.body)
+      end
+      false
     end
 
     private def uses_self_or_ivar?(node : Crystal::ASTNode?) : Bool

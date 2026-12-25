@@ -325,7 +325,7 @@ module Citrine
         end
 
         # Single-precision IEEE-754 COP1 Float32 arithmetic & relational comparisons
-        if (is_float_type?(left_type) || is_float_type?(right_type)) && ["+", "-", "*", "/", "==", "!=", "<", "<=", ">", ">="].includes?(node.name)
+        if (is_float_type?(left_type) || is_float_type?(right_type)) && ["+", "-", "*", "/", "//", "%", "==", "!=", "<", "<=", ">", ">="].includes?(node.name)
           if !is_float_type?(left_type)
             conv_l = allocator.alloc_temp
             if is_ambiguous_number_type?(left_type)
@@ -356,6 +356,22 @@ module Citrine
             instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::Fmul.value, dest, left_reg, right_reg)
           when "/"
             instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::Fdiv.value, dest, left_reg, right_reg)
+          when "//"
+            q_reg = allocator.alloc_temp
+            instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::Fdiv.value, q_reg, left_reg, right_reg)
+            emit_float32_floor(dest, q_reg, allocator, instructions)
+            allocator.free_temp(q_reg)
+          when "%"
+            q_reg = allocator.alloc_temp
+            fl_reg = allocator.alloc_temp
+            prod_reg = allocator.alloc_temp
+            instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::Fdiv.value, q_reg, left_reg, right_reg)
+            emit_float32_floor(fl_reg, q_reg, allocator, instructions)
+            instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::Fmul.value, prod_reg, fl_reg, right_reg)
+            instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::Fsub.value, dest, left_reg, prod_reg)
+            allocator.free_temp(q_reg)
+            allocator.free_temp(fl_reg)
+            allocator.free_temp(prod_reg)
           else
             # Relational float compare via normalized COP1 difference (diff = left -_f right; -0.0 flushed to +0.0)
             diff_reg = allocator.alloc_temp
@@ -1139,6 +1155,31 @@ module Citrine
       instructions[j_done] = Instruction.encode_branch(Opcode::Jump, 0_u8, (instructions.size - j_done - 1).to_i16)
 
       [sh_r, mask_r, exp_r, zero_r, max_r, gt_r, lt_r, flt_r].each { |r| allocator.free_temp(r) }
+    end
+
+    private def emit_float32_floor(
+      dest : UInt8,
+      src_reg : UInt8,
+      allocator : RegisterAllocator,
+      instructions : Array(Instruction),
+    )
+      one_c = add_constant(ConstValue.new(ConstType::Float32, float_val: 1.0_f32))
+      one_r = allocator.alloc_temp
+      zero_r = allocator.alloc_temp
+      int_r = allocator.alloc_temp
+      diff_r = allocator.alloc_temp
+      cmp_r = allocator.alloc_temp
+      instructions << Instruction.encode_ab_imm(Opcode::LoadConst, one_r, one_c.to_u16)
+      instructions << Instruction.encode_load_int(zero_r, 0_u16)
+      instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::FcvtSW.value, int_r, src_reg, 0_u8)
+      instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::FcvtSW.value, dest, int_r, 1_u8)
+      instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::Fsub.value, diff_r, src_reg, dest)
+      instructions << Instruction.encode_cmp(CompareSubOp::Lt, cmp_r, diff_r, zero_r)
+      j_ok = instructions.size
+      instructions << Instruction.encode_jump_if_false(cmp_r, 0_i16)
+      instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::Fsub.value, dest, dest, one_r)
+      instructions[j_ok] = Instruction.encode_jump_if_false(cmp_r, (instructions.size - j_ok - 1).to_i16)
+      [one_r, zero_r, int_r, diff_r, cmp_r].each { |r| allocator.free_temp(r) }
     end
   end
 end

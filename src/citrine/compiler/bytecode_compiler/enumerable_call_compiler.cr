@@ -15,7 +15,77 @@ module Citrine
       recv_type : String?,
       clean_obj_str : String,
     ) : UInt8?
-      # --- 8. Enumerable Predicates & Aggregations on Array / Slice ---
+      # --- 8. Enumerable Predicates, Aggregations & In-Place Mutations on Array / Slice ---
+      if (node.name == "reject!" || node.name == "select!") && node.obj && node.args.empty? && (block = node.block)
+        arr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+        elem_t = unwrap_element_type(recv_type)
+        instructions << Instruction.encode_abc(Opcode::Move, dest, arr_reg, 0_u8)
+
+        brk_scope = BreakScope.new(dest, @unwind_stack.size)
+        @break_scopes.push(brk_scope)
+
+        sz_r = allocator.alloc_temp
+        i_r = allocator.alloc_temp
+        one_r = allocator.alloc_temp
+        cond_r = allocator.alloc_temp
+        el_r = allocator.alloc_temp
+        instructions << Instruction.encode_load_int(i_r, 0_u16)
+        instructions << Instruction.encode_load_int(one_r, 1_u16)
+
+        l_st = instructions.size
+        instructions << Instruction.new(Instruction.call_native_raw(sz_r, arr_reg, NativeId::ArraySize))
+        instructions << Instruction.encode_cmp(CompareSubOp::Lt, cond_r, i_r, sz_r)
+        j_ex = instructions.size
+        instructions << Instruction.encode_jump_if_false(cond_r, 0_i16)
+
+        seq_g = allocator.alloc_contiguous(2)
+        instructions << Instruction.encode_abc(Opcode::Move, seq_g, arr_reg, 0_u8)
+        instructions << Instruction.encode_abc(Opcode::Move, (seq_g + 1).to_u8, i_r, 0_u8)
+        instructions << Instruction.new(Instruction.call_native_raw(el_r, seq_g, NativeId::ArrayGet))
+        allocator.free_temp(seq_g)
+        allocator.free_temp((seq_g + 1).to_u8)
+
+        nxt_scope = NextScope.new(nil, @unwind_stack.size)
+        @next_scopes.push(nxt_scope)
+        bind_block_arg(block, 0, el_r, elem_t, allocator, instructions, fn)
+        pred_r = compile_block_body(block.body, allocator, instructions, fn)
+        @next_scopes.pop
+        nxt_pos = instructions.size
+        nxt_scope.jumps.each { |nj| instructions[nj] = Instruction.encode_branch(Opcode::Jump, 0_u8, (nxt_pos - nj - 1).to_i16) }
+
+        # For reject!, delete when pred_r is truthy; for select!, delete when pred_r is falsy!
+        j_keep = instructions.size
+        if node.name == "reject!"
+          instructions << Instruction.encode_jump_if_false(pred_r, 0_i16)
+        else
+          instructions << Instruction.encode_jump_if_true(pred_r, 0_i16)
+        end
+
+        seq_d = allocator.alloc_contiguous(2)
+        dummy_d = allocator.alloc_temp
+        instructions << Instruction.encode_abc(Opcode::Move, seq_d, arr_reg, 0_u8)
+        instructions << Instruction.encode_abc(Opcode::Move, (seq_d + 1).to_u8, i_r, 0_u8)
+        instructions << Instruction.new(Instruction.call_native_raw(dummy_d, seq_d, NativeId::ArrayDeleteAt))
+        allocator.free_temp(dummy_d)
+        allocator.free_temp(seq_d)
+        allocator.free_temp((seq_d + 1).to_u8)
+        instructions << Instruction.encode_branch(Opcode::Jump, 0_u8, (l_st - instructions.size - 1).to_i16)
+
+        off_kp = (instructions.size - j_keep - 1).to_i16
+        instructions[j_keep] = node.name == "reject!" ? Instruction.encode_jump_if_false(pred_r, off_kp) : Instruction.encode_jump_if_true(pred_r, off_kp)
+        allocator.free_temp(pred_r)
+
+        instructions << Instruction.encode_abc(Opcode::Add, i_r, i_r, one_r)
+        instructions << Instruction.encode_branch(Opcode::Jump, 0_u8, (l_st - instructions.size - 1).to_i16)
+
+        @break_scopes.pop
+        end_p = instructions.size
+        instructions[j_ex] = Instruction.encode_jump_if_false(cond_r, (end_p - j_ex - 1).to_i16)
+        brk_scope.jumps.each { |bj| instructions[bj] = Instruction.encode_branch(Opcode::Jump, 0_u8, (end_p - bj - 1).to_i16) }
+        [arr_reg, sz_r, i_r, one_r, cond_r, el_r].each { |r| allocator.free_temp(r) }
+        return dest
+      end
+
       if node.name == "includes?" && node.obj && node.args.size == 1 && !is_string_type?(recv_type)
         arr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
         target_r = compile_node(node.args[0], allocator, instructions, fn)

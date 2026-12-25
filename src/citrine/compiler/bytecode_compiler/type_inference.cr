@@ -150,6 +150,8 @@ module Citrine
       case s
       when "Bytes"
         "Slice(UInt8)"
+      when "Citrine::Channel"
+        "Channel"
       when "File::Stream", "Citrine::File::Stream"
         "FileStream"
       when "Char"
@@ -159,6 +161,9 @@ module Citrine
       when "Float", "Float32", "Float64"
         "Float32"
       else
+        if s.starts_with?("Citrine::Channel(")
+          s = s[9..-1]
+        end
         if s.includes?("->")
           arrows = s.split("->").map(&.strip)
           if arrows.size == 2
@@ -804,7 +809,8 @@ module Citrine
           end
         end
         if elem_t = unwrap_element_type(recv_t)
-          if node.name == "[]?" && recv_t && (recv_t.starts_with?("Array") || recv_t.starts_with?("Hash") || recv_t.starts_with?("Slice"))
+          if (node.name == "[]?" && recv_t && (recv_t.starts_with?("Array") || recv_t.starts_with?("Hash") || recv_t.starts_with?("Slice"))) ||
+             (node.name == "try_receive" && recv_t && recv_t.starts_with?("Channel"))
             return elem_t.ends_with?("?") ? elem_t : "#{elem_t}?"
           end
           return elem_t
@@ -821,18 +827,32 @@ module Citrine
       when "tracks"
         return "Array(Track)"
       when "map"
-        if blk = node.block
-          if mapped_t = infer_expr_type(blk.body, depth + 1)
-            return "Array(#{mapped_t})"
+        unless user_type_defines_method?(node.obj, node.name)
+          if blk = node.block
+            if mapped_t = infer_expr_type(blk.body, depth + 1)
+              return "Array(#{mapped_t})"
+            end
+          elsif ba = node.block_arg
+            ba_t = infer_expr_type(ba, depth + 1)
+            if ba_t && (md = ba_t.match(/\AProc\((.+)\)\z/))
+              parts = split_top_level_type_args(md[1])
+              return "Array(#{normalize_type_name(parts.last)})" unless parts.empty?
+            end
           end
+          rt = infer_expr_type(node.obj, depth)
+          if rt && rt.starts_with?("Range")
+            return "Array(#{unwrap_element_type(rt) || "Int32"})"
+          end
+          return rt || "Array"
         end
-        return infer_expr_type(node.obj, depth) || "Array"
-      when "select", "find_all", "reject"
-        rt = infer_expr_type(node.obj, depth)
-        if rt && rt.starts_with?("Range")
-          return "Array(#{unwrap_element_type(rt) || "Int32"})"
+      when "select", "find_all", "reject", "select!", "reject!"
+        unless user_type_defines_method?(node.obj, node.name)
+          rt = infer_expr_type(node.obj, depth)
+          if rt && rt.starts_with?("Range")
+            return "Array(#{unwrap_element_type(rt) || "Int32"})"
+          end
+          return rt || "Array"
         end
-        return rt || "Array"
       when "+", "-", "*", "/"
         if node.args.empty?
           return infer_expr_type(node.obj, depth)
@@ -846,7 +866,16 @@ module Citrine
           return "Float32"
         end
         return lt || rt || "Int32"
-      when "//", "%", "&", "|", "^", "<<", ">>", "&+", "&-", "&*"
+      when "//", "%"
+        unless user_type_defines_method?(node.obj, node.name)
+          lt = infer_expr_type(node.obj, depth)
+          rt = infer_expr_type(node.args.first?, depth)
+          if is_float_type?(lt) || is_float_type?(rt)
+            return "Float32"
+          end
+          return "Int32"
+        end
+      when "&", "|", "^", "<<", ">>", "&+", "&-", "&*"
         unless user_type_defines_method?(node.obj, node.name)
           if node.name == "<<"
             lt = infer_expr_type(node.obj, depth)

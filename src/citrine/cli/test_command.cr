@@ -28,6 +28,10 @@ module Citrine
           spec_files << target_path
         elsif target_path && Dir.exists?(target_path)
           spec_files = Dir.glob("#{target_path}/**/*_spec.cr").sort
+        elsif args.includes?("--ps2-only")
+          spec_files = Dir.glob("spec/ps2/**/*_spec.cr").sort
+        elsif args.includes?("--unit-only")
+          spec_files = Dir.glob("spec/**/*_spec.cr").reject { |p| p.gsub('\\', '/').starts_with?("spec/ps2/") }.sort
         else
           spec_files = Dir.glob("spec/**/*_spec.cr").sort
         end

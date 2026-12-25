@@ -3,7 +3,7 @@ require "citrine/draw2d"
 require "citrine/audio"
 
 # 10 CD Player: Night Tempo - Moonrise CD-DA Album Player
-# Demonstrates Red Book CD-DA multi-track optical playback on PlayStation 2.
+# Demonstrates multi-track optical ADPCM (.cas) streaming on PlayStation 2.
 # All 13 tracks from "Moonrise" (Track 02..14 on mixed-mode disc).
 #
 # CONTROLS:
@@ -11,6 +11,7 @@ require "citrine/audio"
 #   Circle      - Stop (resets playback position to 0:00)
 #   Square      - Toggle Loop mode (ON/OFF)
 #   Triangle    - Toggle High-Res Album Art Showcase View
+#   Select      - Toggle Tracklist Queue Drawer
 #   R2 (held)   - Fast Forward (4x scrub)
 #   L2 (held)   - Rewind (4x scrub)
 #   R1          - Jump forward 10 seconds (+10s)
@@ -27,8 +28,20 @@ Citrine.bake_texture "album/cover.jpg", "cover.cbt", 512, 512, 8
 # Compile-time loaded Album and Track domain model
 album = Citrine.album
 total_tracks = album.size
+total_tracks = 1 if total_tracks <= 0
 album_header = album.header
-album_title = album.title
+album_title_up = album.title.upcase
+
+# Pre-cache static per-track UI strings once at startup to eliminate redundant per-frame heap churn
+track_titles = album.track_titles
+track_opt_strs = album.optical_tracks
+track_dur_strs = album.track_dur_strings
+track_dur_secs = [] of Int32
+album.each do |tr|
+  d_s = tr.duration.to_i
+  d_s = 1 if d_s <= 0
+  track_dur_secs << d_s
+end
 
 Citrine.init_window(640, 448, "#{album.artist} - #{album.title} (Citrine PS2 Stream Player)")
 Citrine.set_target_fps(60)
@@ -40,54 +53,58 @@ cover_h = Citrine.texture_query(cover_tex, 2)
 cover_w = 512 if cover_w <= 0
 cover_h = 512 if cover_h <= 0
 
+# Pre-allocated color palette
+BG_DARK        = Color.new(12_u8, 14_u8, 22_u8, 255_u8)
+CARD_FILL      = Color.new(20_u8, 24_u8, 36_u8, 255_u8)
+FOOTER_FILL    = Color.new(16_u8, 20_u8, 30_u8, 255_u8)
+DISC_RING_DARK = Color.new(24_u8, 28_u8, 48_u8, 255_u8)
+VINYL_OUTER    = Color.new(20_u8, 20_u8, 26_u8, 255_u8)
+VINYL_GROOVE   = Color.new(35_u8, 35_u8, 45_u8, 255_u8)
+QUEUE_ROW_HI   = Color.new(32_u8, 46_u8, 76_u8, 255_u8)
+
 track_idx = 0
-is_playing = true
+transport_state = 0 # 0=PLAYING, 1=PAUSED, 2=STOPPED
+scrub_mode = 0      # 0=NONE, 1=FAST FORWARD, 2=REWIND
 is_looping = false
 art_showcase = false
+show_tracklist = false
 elapsed_frames = 0
 elapsed_sec = 0
 master_vol = 240
 frame_pulse = 0
-status_mode = 0 # 0=PLAYING, 1=PAUSED, 2=STOPPED, 3=FAST FORWARD, 4=REWIND
 
-# Start playing Track 0 (Stream Track 0)
-album.play(track_idx)
+# Start playing Track 0 (Stream Track 0) and set initial volume
 Citrine::Audio.set_volume(master_vol)
+album.play(track_idx)
 
 Citrine.main_loop do
   pad = Citrine.player(0)
   frame_pulse = (frame_pulse + 1) % 60
-
-  # Current Track object
-  curr_track = album[track_idx]
-  dur = curr_track.duration
+  dur = track_dur_secs[track_idx]
 
   # 1. Transport: Play / Pause (Cross)
   if pad.button_pressed?(Button::Cross)
-    if is_playing
-      # True Pause: preserves elapsed position, silences output
-      is_playing = false
+    if transport_state == 0
+      transport_state = 1 # PAUSED
       Citrine::Audio.pause_stream
-      status_mode = 1 # PAUSED
+    elsif transport_state == 1
+      transport_state = 0 # PLAYING
+      Citrine::Audio.resume_stream
     else
-      # Resume playback from current position or restart
-      is_playing = true
-      if status_mode == 1
-        Citrine::Audio.resume_stream
-      else
-        album.play(track_idx)
-      end
-      status_mode = 0 # PLAYING
+      transport_state = 0 # PLAYING from STOPPED
+      elapsed_frames = 0
+      elapsed_sec = 0
+      album.play(track_idx)
     end
   end
 
   # 2. Transport: Stop (Circle)
   if pad.button_pressed?(Button::Circle)
-    is_playing = false
+    transport_state = 2 # STOPPED
+    scrub_mode = 0
     elapsed_frames = 0
     elapsed_sec = 0
     Citrine::Audio.stop_stream
-    status_mode = 2 # STOPPED
   end
 
   # 3. Transport: Toggle Loop (Square)
@@ -95,49 +112,75 @@ Citrine.main_loop do
     is_looping = !is_looping
   end
 
-  # 4. View: Toggle High-Res Album Art Showcase (Triangle)
+  # 4. Views: High-Res Album Art Showcase (Triangle) / Tracklist Drawer (Select)
   if pad.button_pressed?(Button::Triangle)
     art_showcase = !art_showcase
   end
+  if pad.button_pressed?(Button::Select)
+    show_tracklist = !show_tracklist
+  end
 
-  # 4. Seeking: Fast Forward (R2 held) / Rewind (L2 held)
-  if pad.button_down?(Button::R2)
-    # Scrub forward at 4x speed
-    elapsed_frames += 4
-    elapsed_sec = elapsed_frames // 60
-    if elapsed_sec > dur
-      elapsed_sec = dur
-      elapsed_frames = dur * 60
+  # 5. Track Selection: Next (DPAD Right) / Previous (DPAD Left)
+  if pad.button_pressed?(Button::Right)
+    track_idx = (track_idx + 1) % total_tracks
+    dur = track_dur_secs[track_idx]
+    elapsed_frames = 0
+    elapsed_sec = 0
+    scrub_mode = 0
+    if transport_state == 0
+      album.play(track_idx)
+    else
+      transport_state = 2
+      Citrine::Audio.stop_stream
     end
-    status_mode = 3 # FAST FORWARD
-  elsif pad.button_down?(Button::L2)
-    # Scrub backward at 4x speed
+  elsif pad.button_pressed?(Button::Left)
+    track_idx = (track_idx + total_tracks - 1) % total_tracks
+    dur = track_dur_secs[track_idx]
+    elapsed_frames = 0
+    elapsed_sec = 0
+    scrub_mode = 0
+    if transport_state == 0
+      album.play(track_idx)
+    else
+      transport_state = 2
+      Citrine::Audio.stop_stream
+    end
+  end
+
+  # 6. Seeking: Fast Forward (R2 held) / Rewind (L2 held)
+  was_scrubbing = scrub_mode != 0
+  if pad.button_down?(Button::R2) && transport_state != 2
+    elapsed_frames += 4
+    max_frames = dur * 60
+    if elapsed_frames > max_frames
+      elapsed_frames = max_frames
+    end
+    elapsed_sec = elapsed_frames // 60
+    scrub_mode = 1
+  elsif pad.button_down?(Button::L2) && transport_state != 2
     elapsed_frames -= 4
     if elapsed_frames < 0
       elapsed_frames = 0
     end
     elapsed_sec = elapsed_frames // 60
-    status_mode = 4 # REWIND
-  elsif is_playing
-    status_mode = 0 # Normal PLAYING
-  end
-
-  # When scrub buttons are released, commit seek to audio hardware
-  if pad.button_released?(Button::R2) || pad.button_released?(Button::L2)
-    Citrine::Audio.seek_music(elapsed_sec)
-    status_mode = is_playing ? 0 : 1
-  end
-
-  # 5. Jump: +10s (R1) / -10s (L1)
-  if pad.button_pressed?(Button::R1)
-    elapsed_frames += 600
-    elapsed_sec = elapsed_frames // 60
-    if elapsed_sec > dur
-      elapsed_sec = dur
-      elapsed_frames = dur * 60
+    scrub_mode = 2
+  else
+    scrub_mode = 0
+    if was_scrubbing && transport_state != 2
+      Citrine::Audio.seek_music(elapsed_sec)
     end
+  end
+
+  # 7. Jump: +10s (R1) / -10s (L1)
+  if pad.button_pressed?(Button::R1) && transport_state != 2
+    elapsed_frames += 600
+    max_frames = dur * 60
+    if elapsed_frames > max_frames
+      elapsed_frames = max_frames
+    end
+    elapsed_sec = elapsed_frames // 60
     Citrine::Audio.seek_music(elapsed_sec)
-  elsif pad.button_pressed?(Button::L1)
+  elsif pad.button_pressed?(Button::L1) && transport_state != 2
     elapsed_frames -= 600
     if elapsed_frames < 0
       elapsed_frames = 0
@@ -146,77 +189,55 @@ Citrine.main_loop do
     Citrine::Audio.seek_music(elapsed_sec)
   end
 
-  # 6. Track Selection: Next (DPAD Right) / Previous (DPAD Left)
-  if pad.button_pressed?(Button::Right)
-    track_idx = (track_idx + 1) % total_tracks
-    elapsed_frames = 0
-    elapsed_sec = 0
-    if is_playing
-      album.play(track_idx)
-    else
-      status_mode = 2 # Reset pause to stopped on track change
-    end
-  elsif pad.button_pressed?(Button::Left)
-    track_idx = (track_idx + total_tracks - 1) % total_tracks
-    elapsed_frames = 0
-    elapsed_sec = 0
-    if is_playing
-      album.play(track_idx)
-    else
-      status_mode = 2 # Reset pause to stopped on track change
-    end
-  end
-  dur = album[track_idx].duration
-
-  # 7. Volume: Up (DPAD Up) / Down (DPAD Down)
+  # 8. Volume: Up (DPAD Up) / Down (DPAD Down)
   if pad.button_pressed?(Button::Up)
     master_vol += 16
-    if master_vol > 255
-      master_vol = 255
-    end
+    master_vol = 255 if master_vol > 255
     Citrine::Audio.set_volume(master_vol)
   elsif pad.button_pressed?(Button::Down)
     master_vol -= 16
-    if master_vol < 0
-      master_vol = 0
-    end
+    master_vol = 0 if master_vol < 0
     Citrine::Audio.set_volume(master_vol)
   end
 
-  # Advance playback timer at 60 FPS
-  if is_playing && !pad.button_down?(Button::R2) && !pad.button_down?(Button::L2)
+  # 9. Advance playback timer at 60 FPS
+  is_playing = (transport_state == 0)
+  if is_playing && scrub_mode == 0
     elapsed_frames += 1
     elapsed_sec = elapsed_frames // 60
     if elapsed_sec >= dur
       if is_looping
-        # Loop mode ON: repeat current track
+        elapsed_frames = 0
+        elapsed_sec = 0
+        album.play(track_idx)
+      elsif track_idx + 1 < total_tracks
+        track_idx += 1
+        dur = track_dur_secs[track_idx]
         elapsed_frames = 0
         elapsed_sec = 0
         album.play(track_idx)
       else
-        # Loop mode OFF: auto-advance to next track across album
-        if track_idx + 1 < total_tracks
-          track_idx += 1
-          elapsed_frames = 0
-          elapsed_sec = 0
-          album.play(track_idx)
-        else
-          # End of album reached: stop playback
-          is_playing = false
-          elapsed_sec = dur
-          elapsed_frames = dur * 60
-          status_mode = 2 # STOPPED
-          Citrine::Audio.stop_stream
-        end
+        transport_state = 2 # STOPPED at end of album
+        is_playing = false
+        elapsed_sec = dur
+        elapsed_frames = dur * 60
+        Citrine::Audio.stop_stream
       end
     end
   end
 
-  # Current Track Metadata Descriptors from Track object
-  curr_track = album[track_idx]
-  track_title = curr_track.full_title
-  opt_str = curr_track.optical_str
-  dur_str = curr_track.duration_s
+  # Current Track Metadata Descriptors
+  track_title = track_titles[track_idx]
+  opt_str = track_opt_strs[track_idx]
+  dur_str = track_dur_strs[track_idx]
+
+  status_mode = if scrub_mode == 1
+                  3
+                elsif scrub_mode == 2
+                  4
+                else
+                  transport_state
+                end
 
   status_str = case status_mode
                when 0 then "PLAYING"
@@ -236,31 +257,35 @@ Citrine.main_loop do
                else        Color::White
                end
 
-  # Zero-allocation time formatting using static digit table
   el_min = elapsed_sec // 60
   el_sec = elapsed_sec % 60
   time_sec_str = el_sec < 10 ? "0#{el_sec}" : "#{el_sec}"
   time_min_str = el_min < 10 ? "0#{el_min}" : "#{el_min}"
   time_str = "TIME: #{time_min_str}:#{time_sec_str} / #{dur_str}"
 
+  scrub_w = (dur > 0) ? ((elapsed_sec * 576) // dur) : 0
+  scrub_w = 0 if scrub_w < 0
+  scrub_w = 576 if scrub_w > 576
+
   Citrine.begin_drawing
-  Citrine.clear_background(Color.new(12_u8, 14_u8, 22_u8, 255_u8))
+  Citrine.clear_background(BG_DARK)
 
   if art_showcase
     # =========================================================================
     # High-Resolution Album Art Showcase Mode (Draw2D Pipeline)
     # =========================================================================
     Citrine.draw_rectangle(0, 0, 640, 36, Color::Blue)
-    Citrine.draw_text("ALBUM ART SHOWCASE: #{album_title.upcase}", 32, 10, 16, Color::White)
+    Citrine.draw_text("ALBUM ART SHOWCASE: #{album_title_up}", 32, 10, 16, Color::White)
 
     # Dynamic Spinning Vinyl Record peeking out from behind album sleeve
-    vinyl_x = 240
+    vinyl_shift = is_playing ? ((frame_pulse < 30) ? 2 : 0) : 0
+    vinyl_x = 240 + vinyl_shift
     vinyl_y = 174
-    Citrine.draw_circle(vinyl_x, vinyl_y, 95, Color.new(20_u8, 20_u8, 26_u8, 255_u8))
-    Citrine.draw_circle(vinyl_x, vinyl_y, 88, Color.new(35_u8, 35_u8, 45_u8, 255_u8))
-    Citrine.draw_circle(vinyl_x, vinyl_y, 65, Color.new(20_u8, 20_u8, 26_u8, 255_u8))
+    Citrine.draw_circle(vinyl_x, vinyl_y, 95, VINYL_OUTER)
+    Citrine.draw_circle(vinyl_x, vinyl_y, 88, VINYL_GROOVE)
+    Citrine.draw_circle(vinyl_x, vinyl_y, 65, VINYL_OUTER)
     Citrine.draw_circle(vinyl_x, vinyl_y, 35, Color::Yellow)
-    Citrine.draw_circle(vinyl_x, vinyl_y, 8, Color.new(12_u8, 14_u8, 22_u8, 255_u8))
+    Citrine.draw_circle(vinyl_x, vinyl_y, 8, BG_DARK)
 
     # High-Resolution 512x512 Cover Art (232x232 centered inside 240x240 sleeve card)
     Citrine.draw_rectangle(32, 54, 240, 240, Color::DarkGray)
@@ -269,7 +294,7 @@ Citrine.main_loop do
 
     # Showcase Metadata Panel
     Citrine.draw_rectangle(344, 54, 264, 240, Color::DarkGray)
-    Citrine.draw_rectangle(346, 56, 260, 236, Color.new(20_u8, 24_u8, 36_u8, 255_u8))
+    Citrine.draw_rectangle(346, 56, 260, 236, CARD_FILL)
     Citrine.draw_text(album_header, 356, 66, 10, Color::Yellow)
     Citrine.draw_text(track_title, 356, 86, 10, Color::White)
     Citrine.draw_text(opt_str, 356, 106, 10, Color::LightGray)
@@ -282,17 +307,11 @@ Citrine.main_loop do
 
     # Scrubber Bar in showcase
     Citrine.draw_rectangle(32, 308, 576, 8, Color::DarkGray)
-    scrub_w = (dur > 0) ? ((elapsed_sec * 576) // dur) : 0
-    if scrub_w < 0
-      scrub_w = 0
-    elsif scrub_w > 576
-      scrub_w = 576
-    end
     Citrine.draw_rectangle(32, 308, scrub_w, 8, Color::Cyan)
 
     # Footer
     Citrine.draw_rectangle(32, 328, 576, 96, Color::DarkGray)
-    Citrine.draw_rectangle(34, 330, 572, 92, Color.new(16_u8, 20_u8, 30_u8, 255_u8))
+    Citrine.draw_rectangle(34, 330, 572, 92, FOOTER_FILL)
     Citrine.draw_text("TRIANGLE: Return to Player Controls   CROSS: Play/Pause   CIRCLE: Stop", 46, 342, 10, Color::Yellow)
     Citrine.draw_text("DPAD LEFT/RIGHT: Prev/Next Track   DPAD UP/DOWN: Master Volume +/-", 46, 364, 10, Color::Cyan)
     Citrine.draw_text("L1/R1: +/- 10s Skip   L2/R2 (Hold): 4x Rewind / Fast Forward", 46, 386, 10, Color::LightGray)
@@ -301,13 +320,12 @@ Citrine.main_loop do
     # =========================================================================
     # Standard Player View (with Crisp High-Res Downsampling via Draw2D)
     # =========================================================================
-    # Header Bar
     Citrine.draw_rectangle(0, 0, 640, 36, Color::Blue)
     Citrine.draw_text("CITRINE PS2: OPTICAL AUDIO STREAM PLAYER", 32, 10, 16, Color::White)
 
     # Dynamic CD Optical Indicator
-    Citrine.draw_circle(590, 18, 10, Color.new(24_u8, 28_u8, 48_u8, 255_u8))
-    Citrine.draw_circle(590, 18, 4, Color::Yellow)
+    Citrine.draw_circle(590, 18, 10, DISC_RING_DARK)
+    Citrine.draw_circle(590, 18, 4, is_playing ? Color::Green : Color::Yellow)
     Citrine.draw_line(578, 18, 602, 18, Color::Cyan)
     Citrine.draw_line(590, 6, 590, 30, Color::Cyan)
 
@@ -318,23 +336,18 @@ Citrine.main_loop do
 
     # Track Info Card
     Citrine.draw_rectangle(188, 48, 420, 146, Color::DarkGray)
-    Citrine.draw_rectangle(190, 50, 416, 142, Color.new(20_u8, 24_u8, 36_u8, 255_u8))
+    Citrine.draw_rectangle(190, 50, 416, 142, CARD_FILL)
 
     Citrine.draw_text(album_header, 204, 58, 10, Color::Yellow)
     Citrine.draw_text(track_title, 204, 78, 10, Color::White)
     Citrine.draw_text(opt_str, 204, 98, 10, Color::LightGray)
     Citrine.draw_text("STATUS: #{status_str}  #{is_looping ? "[LOOP: ON]" : "[LOOP: OFF]"}", 204, 118, 10, status_col)
     Citrine.draw_text(time_str, 204, 138, 12, Color::Cyan)
-    Citrine.draw_text("DISC: SONY SPU-2 STREAMING ENGINE (CD-DA MIXED MODE)", 204, 166, 10, Color::Green)
+    next_idx = (track_idx + 1) % total_tracks
+    Citrine.draw_text("UP NEXT: #{track_titles[next_idx]}", 204, 166, 10, Color::Green)
 
     # Timeline Scrubber Bar
     Citrine.draw_rectangle(32, 204, 576, 10, Color::DarkGray)
-    scrub_w = (dur > 0) ? ((elapsed_sec * 576) // dur) : 0
-    if scrub_w < 0
-      scrub_w = 0
-    elsif scrub_w > 576
-      scrub_w = 576
-    end
     Citrine.draw_rectangle(32, 204, scrub_w, 10, Color::Cyan)
     Citrine.draw_rectangle(32 + scrub_w - 3, 200, 6, 18, Color::White)
 
@@ -346,21 +359,41 @@ Citrine.main_loop do
     Citrine.draw_text("#{master_vol * 100 // 255}%", 206, 226, 10, Color::Yellow)
     Citrine.draw_text("TRACK #{track_idx + 1} OF #{total_tracks}", 490, 226, 10, Color::Green)
 
-    # Spectrum Equalizer (Visual profile per track - 16 retro spectrum bars)
-    eq_x = 34
-    while eq_x < 600
-      eq_active = is_playing || status_mode == 3 || status_mode == 4
-      bar_idx = (eq_x - 34) // 36
-      eq_h = eq_active ? (10 + ((bar_idx * 13 + track_idx * 17 + frame_pulse) % 65)) : 6
-      eq_col = eq_active ? Color::Green : Color::DarkGray
-      Citrine.draw_rectangle(eq_x, 345 - eq_h, 26, eq_h, eq_col)
-      eq_x += 36
+    if show_tracklist
+      # Interactive 5-Row Rolling Tracklist Queue Drawer
+      Citrine.draw_rectangle(32, 244, 576, 104, Color::DarkGray)
+      Citrine.draw_rectangle(34, 246, 572, 100, FOOTER_FILL)
+      row_i = -2
+      while row_i <= 2
+        q_idx = (track_idx + row_i + total_tracks) % total_tracks
+        ry = 250 + (row_i + 2) * 19
+        if row_i == 0
+          Citrine.draw_rectangle(38, ry - 2, 564, 18, QUEUE_ROW_HI)
+          Citrine.draw_text("> #{track_titles[q_idx]}", 46, ry, 10, Color::Cyan)
+          Citrine.draw_text(track_dur_strs[q_idx], 554, ry, 10, Color::Yellow)
+        else
+          Citrine.draw_text("  #{track_titles[q_idx]}", 46, ry, 10, Color::LightGray)
+          Citrine.draw_text(track_dur_strs[q_idx], 554, ry, 10, Color::Gray)
+        end
+        row_i += 1
+      end
+    else
+      # Spectrum Equalizer (Visual profile per track - 16 retro spectrum bars)
+      eq_x = 34
+      eq_active = is_playing || scrub_mode != 0
+      while eq_x < 600
+        bar_idx = (eq_x - 34) // 36
+        eq_h = eq_active ? (10 + ((bar_idx * 13 + track_idx * 17 + frame_pulse) % 65)) : 6
+        eq_col = eq_active ? Color::Green : Color::DarkGray
+        Citrine.draw_rectangle(eq_x, 345 - eq_h, 26, eq_h, eq_col)
+        eq_x += 36
+      end
     end
 
     # Footer Controls & Status Card
     Citrine.draw_rectangle(32, 356, 576, 76, Color::DarkGray)
-    Citrine.draw_rectangle(34, 358, 572, 72, Color.new(16_u8, 20_u8, 30_u8, 255_u8))
-    Citrine.draw_text("CROSS: Play/Pause   CIRCLE: Stop   SQUARE: Loop   TRIANGLE: Album Art View", 46, 368, 10, Color::Yellow)
+    Citrine.draw_rectangle(34, 358, 572, 72, FOOTER_FILL)
+    Citrine.draw_text("CROSS: Play/Pause  CIRCLE: Stop  SQUARE: Loop  TRIANGLE: Art  SELECT: Queue", 42, 368, 10, Color::Yellow)
     Citrine.draw_text("DPAD LEFT/RIGHT: Prev/Next Track   DPAD UP/DOWN: Master Volume +/-", 46, 388, 10, Color::Cyan)
     Citrine.draw_text("L1/R1: +/- 10s   L2/R2 (Hold): Rewind/Fast Forward   (13 Optical CAS Tracks)", 46, 408, 10, Color::LightGray)
   end

@@ -110,6 +110,29 @@ module Citrine
         end
       end
 
+      # Support Crystal `&proc` block forwarding (`@tracks.each(&block)`, `arr.map(&fn)`, `5.times(&cb)`)
+      # across all built-in collection and numeric iterators!
+      if node.block.nil? && (ba = node.block_arg)
+        proc_var : Crystal::Var = if ba.is_a?(Crystal::Var)
+          ba
+        else
+          @inline_counter += 1
+          tmp_p = "__bproc_#{@inline_counter}"
+          p_reg = compile_node(ba, allocator, instructions, fn)
+          loc_p = allocator.allocate_local(tmp_p)
+          instructions << Instruction.encode_abc(Opcode::Move, loc_p, p_reg, 0_u8)
+          allocator.free_temp(p_reg)
+          @var_types[tmp_p] = infer_expr_type(ba) || "Proc"
+          Crystal::Var.new(tmp_p)
+        end
+        two_arg = node.name == "each_with_index" || node.name == "sort!" ||
+                  (node.name == "each" && recv_type.try(&.starts_with?("Hash")) == true)
+        b_vars = two_arg ? [Crystal::Var.new("__ba0"), Crystal::Var.new("__ba1")] : [Crystal::Var.new("__ba0")]
+        c_args = b_vars.map { |v| Crystal::Var.new(v.name).as(Crystal::ASTNode) }
+        synth_blk = Crystal::Block.new(b_vars, Crystal::Call.new(Crystal::Var.new(proc_var.name), "call", c_args))
+        node = Crystal::Call.new(node.obj, node.name, node.args, block: synth_blk, named_args: node.named_args, global: node.global?)
+      end
+
       # --- 1. Numeric Iterators: times, upto, downto ---
       if node.name == "times" && node.obj && node.args.empty? && (block = node.block)
         count_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)

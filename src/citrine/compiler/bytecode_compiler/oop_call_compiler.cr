@@ -237,11 +237,21 @@ module Citrine
         return dest
       end
 
-      # Yield / with self yield block inlining
-      if block = node.block
+      # Yield / with self yield block inlining (supports both literal `do ... end` blocks and `&proc` forwarding!)
+      eff_inline_block = node.block
+      if eff_inline_block.nil? && (ba_inl = node.block_arg)
+        if ba_inl.is_a?(Crystal::Var)
+          eff_inline_block = Crystal::Block.new(
+            [Crystal::Var.new("__ba0")],
+            Crystal::Call.new(Crystal::Var.new(ba_inl.name), "call", [Crystal::Var.new("__ba0").as(Crystal::ASTNode)])
+          )
+        end
+      end
+      if block = eff_inline_block
         block_target_name : String? = nil
+        recv_t_for_blk = node.obj ? infer_expr_type(node.obj) : nil
         if node.obj
-          if recv_t = infer_expr_type(node.obj)
+          if recv_t = recv_t_for_blk
             curr_c : String? = recv_t.split("(").first.strip
             seen_c = Set(String).new
             while curr_c && !seen_c.includes?(curr_c)
@@ -266,7 +276,7 @@ module Citrine
               end
             end
           end
-          if block_target_name.nil? && !obj_str.empty?
+          if block_target_name.nil? && !obj_str.empty? && !is_builtin_non_class_type?(recv_t_for_blk)
             @classes.each_key do |cname|
               cand = "#{cname}##{node.name}"
               if @program_defs.has_key?(cand)
@@ -384,7 +394,7 @@ module Citrine
               poly_candidates << {sub_c.class_id, sub_f_idx} if sub_key != matched_method
             end
           end
-        elsif matched_method.nil? && @instance_method_names.includes?(node.name)
+        elsif matched_method.nil? && !is_builtin_non_class_type?(recv_type) && @instance_method_names.includes?(node.name)
           # Untyped receiver (e.g. element from heterogeneous Array): check all classes implementing #method
           impl_classes = @classes.values.select { |c| @function_indices.has_key?("#{c.name}##{node.name}") }
           impl_classes.sort_by! { |c| -c.ancestor_ids(@classes).size }
@@ -703,6 +713,17 @@ module Citrine
       dest
     end
 
+    private def is_builtin_non_class_type?(t : String?) : Bool
+      return false if t.nil? || t.empty?
+      clean = t.strip.gsub(/^::/, "")
+      return false if clean == "Object" || clean == "Value" || clean == "Reference"
+      return true if ["Int32", "UInt32", "Int16", "UInt16", "Int8", "UInt8", "Int64", "UInt64",
+                      "Int", "Float32", "Float64", "Float", "Number", "Bool", "Char", "String",
+                      "Symbol", "Nil", "Bytes", "Regex", "BitArray", "MemoryIO", "IO::Memory"].includes?(clean)
+      ["Array(", "Array", "StaticArray(", "Hash(", "Hash", "Tuple(", "NamedTuple(",
+       "Slice(", "Range(", "Pointer(", "Channel(", "Proc(", "Proc", "Box(", "Set(", "Deque("].any? { |pfx| clean == pfx || clean.starts_with?(pfx) }
+    end
+
     private def expand_splat_args(args : Array(Crystal::ASTNode)) : Array(Crystal::ASTNode)
       return args.dup unless args.any?(&.is_a?(Crystal::Splat))
       out = [] of Crystal::ASTNode
@@ -745,7 +766,10 @@ module Citrine
       extra_proc_arg : Crystal::ASTNode? = nil
       if def_node && (barg_def = def_node.block_arg) && !barg_def.name.empty? && !has_yield_node?(def_node.body)
         if blk = node.block
-          p_args = blk.args.map { |ba| Crystal::Arg.new(ba.name) }
+          proc_in_types = barg_def.restriction.as?(Crystal::ProcNotation).try(&.inputs)
+          p_args = blk.args.map_with_index do |ba, b_idx|
+            Crystal::Arg.new(ba.name, restriction: proc_in_types.try(&.[b_idx]?))
+          end
           extra_proc_arg = Crystal::ProcLiteral.new(Crystal::Def.new("->", p_args, blk.body))
         elsif ba = node.block_arg
           extra_proc_arg = ba

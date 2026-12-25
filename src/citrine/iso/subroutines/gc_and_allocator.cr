@@ -978,13 +978,17 @@ module Citrine
           emitter.ori(A1, A1, (MM::EXC_SAVED_REGS_LIMIT & 0xFFFF).to_i32)
           emitter.call("gc_mark_range")
 
-          # --- 1g. Scan Persistent Tier-1 Init Structs (0x00400000 .. watermark) ---
+          # --- 1g. Scan Persistent & Live In-Frame Tier-1 Scratch Structs (0x00400000 .. max(watermark, scratch_ptr)) ---
+          # At V-Blank (EndDrawing), scratch_ptr (0xA0) is already rewound to watermark (0xF4), avoiding false retention.
+          # During mid-frame auto-GC (Citrine_HeapAlloc), scratch_ptr >= watermark so live in-frame structs stay rooted!
           emitter.lui(T0, 0x7000)
           emitter.lui(A0, (SCRATCH_BASE >> 16).to_i32)
           emitter.lw(A1, 0xF4, T0)
-          emitter.bnez(A1, "gc_scr_wm_ready")
+          emitter.lw(T1, 0xA0, T0)
+          emitter.sltu(T2, A1, T1)
+          emitter.beqz(T2, "gc_scr_wm_ready")
           emitter.nop
-          emitter.lw(A1, 0xA0, T0)
+          emitter.move(A1, T1)
           emitter.label("gc_scr_wm_ready")
           emitter.call("gc_mark_range")
 
@@ -1275,6 +1279,26 @@ module Citrine
           emitter.label("gc_coalesce_free")
           emitter.beqz(S5, "gc_new_free_run")
           emitter.nop
+          # Never coalesce across an active VM context arena watermark (keeps post-watermark free runs reusable!)
+          emitter.lw(T8, MM::SPRAM_CONTEXT_DEPTH, T0)
+          emitter.blez(T8, "gc_do_coalesce")
+          emitter.nop
+          emitter.label("gc_chk_ctx_split")
+          emitter.addiu(T8, T8, -1)
+          emitter.sll(T9, T8, 2)
+          emitter.addu(T9, T0, T9)
+          emitter.lw(T9, MM::SPRAM_CONTEXT_STACK, T9) # W_k (hdr watermark)
+          emitter.sltu(A0, S5, T9)                    # S5 < W_k?
+          emitter.beqz(A0, "gc_chk_ctx_next")
+          emitter.nop
+          emitter.sltu(A0, T9, S4)                    # W_k < S4?
+          emitter.bnez(A0, "gc_new_free_run")
+          emitter.nop
+          emitter.label("gc_chk_ctx_next")
+          emitter.bgtz(T8, "gc_chk_ctx_split")
+          emitter.nop
+
+          emitter.label("gc_do_coalesce")
           # Merge adjacent free chunk into S5: prev_bytes += payload_bytes + 16
           emitter.addiu(T8, T7, 16)
           emitter.lw(T9, -12, S5)

@@ -422,6 +422,7 @@ module Citrine
     @@music_time : Float32 = 0.0_f32
     @@music_duration : Float32 = 0.0_f32
     @@current_music_track : Int32 = 0
+    @@last_sent_hw_vol : Int32 = -1
 
     # -----------------------------------------------------------------------
     # Audio Bus Mixer Controls
@@ -489,6 +490,7 @@ module Citrine
       @@sfx_volume = 1.0_f32
       @@voice_volume = 1.0_f32
       @@muted_buses_mask = 0_u32
+      @@last_sent_hw_vol = -1
     end
 
     def self.set_bus_volume(bus : Symbol | Bus, vol : Number)
@@ -584,9 +586,12 @@ module Citrine
       eff.clamp(0, 255)
     end
 
-    private def self.update_hardware_stream_volume
+    private def self.update_hardware_stream_volume(force : Bool = false)
       eff = compute_effective_volume(Bus::Music, 1.0)
-      Citrine.set_stream_volume(eff)
+      if force || eff != @@last_sent_hw_vol
+        @@last_sent_hw_vol = eff
+        Citrine.set_stream_volume(eff)
+      end
     end
 
     # -----------------------------------------------------------------------
@@ -815,11 +820,15 @@ module Citrine
     def self.set_volume(vol : Int32) : Int32
       clamped = vol.clamp(0, 255)
       @@master_volume = clamped.to_f32 / 255.0_f32
-      update_hardware_stream_volume
+      update_hardware_stream_volume(true)
       clamped
     end
 
     def self.play_cdda(track : Int32) : Bool
+      Citrine.play_cdda_track(track)
+    end
+
+    def self.play_cdda_track(track : Int32) : Bool
       Citrine.play_cdda_track(track)
     end
 

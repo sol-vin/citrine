@@ -52,6 +52,8 @@ cam = Camera3D.new(
   projection: 0
 )
 
+BG_WORLD   = Color.new(16_u8, 20_u8, 32_u8, 255_u8)
+BANNER_COL = Color.new(24_u8, 34_u8, 56_u8, 240_u8)
 spin = 0.0_f32
 
 Citrine.main_loop do
@@ -104,11 +106,14 @@ Citrine.main_loop do
   vram_free = Texture.vram_free_blocks
 
   Citrine.begin_drawing
-  Citrine.clear_background(Color.new(18, 22, 34, 255))
+  Citrine.clear_background(BG_WORLD)
 
   if playing_fmv
+    Citrine.draw_rectangle(0, 0, 640, 38, BANNER_COL)
+    Citrine.draw_text("CVF1 STREAMING FMV  -  PRESS [START] FOR 3D WORLD", 28, 12, 16, Color::Yellow)
     fmv.draw(80, 56, 480, 336)
-    Citrine.draw_text("CVF1 STREAMING FMV (PRESS START FOR 3D WORLD)", 64, 20, 2, Color::Yellow)
+    Citrine.draw_rectangle(0, 410, 640, 38, BANNER_COL)
+    Citrine.draw_text("SECTOR-INTERLEAVED VIDEO + SPU2 ADPCM AUDIO  |  [START]: ENTER ZONE", 36, 424, 10, Color::Cyan)
   else
     Citrine.begin_mode_3d(cam)
     Citrine.draw_grid(12, 1.0_f32)
@@ -122,11 +127,14 @@ Citrine.main_loop do
     shared_prop.draw(Vector3.new(2.0_f32, 0.0_f32, 0.5_f32), 1.0_f32, Color::Cyan)
     Citrine.end_mode_3d
 
-    zone_sign.draw(540, 20, Color::White)
+    Citrine.draw_rectangle(0, 0, 640, 56, BANNER_COL)
     zone_label = active_zone_sym == :downtown ? "ZONE: DOWNTOWN.PAK" : "ZONE: DOCKS.PAK"
-    Citrine.draw_text(zone_label, 20, 18, 2, Color::Green)
-    Citrine.draw_text("HEAD LBA: #{head_lba}  REPLICA LBA: #{prop_lba}", 20, 44, 1, Color::Cyan)
-    Citrine.draw_text("GS FREE BLOCKS: #{vram_free}  [TRIANGLE] SWITCH ZONE  [X] HORN  [START] FMV", 20, 416, 1, Color::LightGray)
+    Citrine.draw_text(zone_label, 20, 10, 16, Color::Green)
+    Citrine.draw_text("OPTICAL HEAD LBA: #{head_lba}   |   NEAREST REPLICA LBA: #{prop_lba}", 20, 34, 10, Color::Cyan)
+    zone_sign.draw(564, 12, Color::White)
+
+    Citrine.draw_rectangle(0, 412, 640, 36, BANNER_COL)
+    Citrine.draw_text("GS FREE BLOCKS: #{vram_free}  |  [TRIANGLE] SWITCH ZONE  |  [X] HORN  |  [START] FMV", 20, 424, 10, Color::LightGray)
   end
 
   Citrine.end_drawing

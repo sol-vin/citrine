@@ -63,7 +63,7 @@ module Citrine
               cls_info.methods[m_name] = m_def
               fn_name = "#{cls_info.name}##{m_name}"
               args = [Crystal::Arg.new("self")] + m_def.args.reject { |a| a.name == "self" }
-              new_def = Crystal::Def.new(fn_name, args, m_def.body)
+              new_def = Crystal::Def.new(fn_name, args, m_def.body, block_arg: m_def.block_arg)
               @program_defs[fn_name] = new_def
             end
           end
@@ -73,7 +73,7 @@ module Citrine
             mod_info.methods.each do |m_name, m_def|
               cls_info.class_methods[m_name] = m_def
               fn_name = "#{cls_info.name}.#{m_name}"
-              new_def = Crystal::Def.new(fn_name, m_def.args, m_def.body)
+              new_def = Crystal::Def.new(fn_name, m_def.args, m_def.body, block_arg: m_def.block_arg)
               @program_defs[fn_name] = new_def
               @program_defs["#{cls_info.name}::#{m_name}"] = new_def
             end
@@ -140,14 +140,14 @@ module Citrine
                   cls_info.methods[m_name] = m_def
                   fn_name = "#{cls_info.name}##{m_name}"
                   args = [Crystal::Arg.new("self")] + m_def.args.reject { |a| a.name == "self" }
-                  new_def = Crystal::Def.new(fn_name, args, m_def.body)
+                  new_def = Crystal::Def.new(fn_name, args, m_def.body, block_arg: m_def.block_arg)
                   @program_defs[fn_name] = new_def
                 end
               else
                 mod_info.methods.each do |m_name, m_def|
                   cls_info.class_methods[m_name] = m_def
                   fn_name = "#{cls_info.name}.#{m_name}"
-                  new_def = Crystal::Def.new(fn_name, m_def.args, m_def.body)
+                  new_def = Crystal::Def.new(fn_name, m_def.args, m_def.body, block_arg: m_def.block_arg)
                   @program_defs[fn_name] = new_def
                   @program_defs["#{cls_info.name}::#{m_name}"] = new_def
                 end

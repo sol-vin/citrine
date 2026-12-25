@@ -216,9 +216,75 @@ module Citrine
           node.else = expand(node_else)
         end
         node
+      when Crystal::Unless
+        node.cond = expand(node.cond)
+        node.then = expand(node.then)
+        if node_else = node.else
+          node.else = expand(node_else)
+        end
+        node
       when Crystal::While
         node.cond = expand(node.cond)
         node.body = expand(node.body)
+        node
+      when Crystal::Until
+        node.cond = expand(node.cond)
+        node.body = expand(node.body)
+        node
+      when Crystal::Case
+        if c_cond = node.cond
+          node.cond = expand(c_cond)
+        end
+        node.whens.each do |w|
+          w.conds = w.conds.map { |wc| expand(wc).as(Crystal::ASTNode) }
+          w.body = expand(w.body)
+        end
+        if c_else = node.else
+          node.else = expand(c_else)
+        end
+        node
+      when Crystal::ExceptionHandler
+        node.body = expand(node.body)
+        node.rescues.try(&.each { |r| r.body = expand(r.body) })
+        if eh_else = node.else
+          node.else = expand(eh_else)
+        end
+        if eh_ens = node.ensure
+          node.ensure = expand(eh_ens)
+        end
+        node
+      when Crystal::OpAssign
+        node.target = expand(node.target)
+        node.value = expand(node.value)
+        node
+      when Crystal::Return, Crystal::Break, Crystal::Next
+        if r_exp = node.exp
+          node.exp = expand(r_exp)
+        end
+        node
+      when Crystal::ArrayLiteral
+        node.elements = node.elements.map { |el| expand(el).as(Crystal::ASTNode) }
+        node
+      when Crystal::TupleLiteral
+        node.elements = node.elements.map { |el| expand(el).as(Crystal::ASTNode) }
+        node
+      when Crystal::HashLiteral
+        node.entries = node.entries.map do |en|
+          Crystal::HashLiteral::Entry.new(expand(en.key), expand(en.value))
+        end
+        node
+      when Crystal::NamedTupleLiteral
+        node.entries = node.entries.map do |en|
+          Crystal::NamedTupleLiteral::Entry.new(en.key, expand(en.value))
+        end
+        node
+      when Crystal::StringInterpolation
+        node.expressions = node.expressions.map { |ex| expand(ex).as(Crystal::ASTNode) }
+        node
+      when Crystal::ProcLiteral
+        if p_body = node.def.body
+          node.def.body = expand(p_body)
+        end
         node
       when Crystal::Call
         if is_macro_call?(node)
@@ -242,6 +308,7 @@ module Citrine
         node.obj = expand(obj)
       end
       node.args = node.args.map { |a| expand(a) }
+      node.named_args.try(&.each { |na| na.value = expand(na.value) })
 
       # Constant folding for .size / .length on ArrayLiteral
       if (node.name == "size" || node.name == "length") && node.args.empty?
@@ -714,7 +781,7 @@ module Citrine
       end
     end
 
-    # Expands citrine_ecs! into contiguous component memory declarations
+    # Expands citrine_ecs! into typed component structs, ID constants, and archetype bitmasks
     private def expand_ecs(call : Crystal::Call) : Crystal::ASTNode
       block = call.block
       return call unless block
@@ -728,13 +795,34 @@ module Citrine
           if child.is_a?(Crystal::Call) && (child.name == "component" || child.name == "entity")
             if first_arg = child.args.first?
               cname = first_arg.to_s
+              bit_shift = component_names.size
               component_names << cname
-              # Assign component ID constant: COMPONENT_<NAME> = id
-              cid_const = Crystal::Assign.new(
+              exprs << Crystal::Assign.new(
                 Crystal::Var.new("COMPONENT_#{cname.upcase}"),
                 Crystal::NumberLiteral.new(component_names.size)
               )
-              exprs << cid_const
+              if bit_shift < 30
+                exprs << Crystal::Assign.new(
+                  Crystal::Var.new("MASK_#{cname.upcase}"),
+                  Crystal::NumberLiteral.new(1 << bit_shift)
+                )
+              end
+              if (nargs = child.named_args) && !nargs.empty? && cname =~ /\A[A-Z]\w*\z/
+                struct_src = String.build do |io|
+                  io << "struct " << cname << "\n"
+                  nargs.each do |na|
+                    io << "  property " << na.name << " : " << na.value.to_s << "\n"
+                  end
+                  io << "  def initialize("
+                  nargs.each_with_index do |na, idx|
+                    io << ", " if idx > 0
+                    io << "@" << na.name << " : " << na.value.to_s
+                  end
+                  io << ")\n  end\nend\n"
+                end
+                struct_ast = expand(parse_macro_generated_code(struct_src, "citrine_ecs!(#{cname})", child))
+                exprs << struct_ast
+              end
             end
           end
         end

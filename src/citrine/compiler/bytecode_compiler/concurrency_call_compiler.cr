@@ -59,18 +59,37 @@ module Citrine
         return dest
       end
 
+      recv_conc_type = infer_expr_type(node.obj)
+      is_chan = recv_conc_type.try { |t| t.starts_with?("Channel") || t.starts_with?("Citrine::Channel") } == true
+
       # Concurrency: ch.try_receive
       if node.name == "try_receive" && node.obj
         ch_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
-        instr_val = Instruction.call_native_raw(dest, ch_reg, NativeId::ChannelTryReceive)
-        instructions << Instruction.new(instr_val)
+        if is_chan && unwrap_element_type(recv_conc_type) == "Int32"
+          cnt_r = allocator.alloc_temp
+          zero_r = allocator.alloc_temp
+          has_r = allocator.alloc_temp
+          instructions << Instruction.new(Instruction.call_native_raw(cnt_r, ch_reg, NativeId::ChannelCount))
+          instructions << Instruction.encode_load_int(zero_r, 0_u16)
+          instructions << Instruction.encode_cmp(CompareSubOp::Gt, has_r, cnt_r, zero_r)
+          j_non_empty = instructions.size
+          instructions << Instruction.encode_jump_if_true(has_r, 0_i16)
+          instructions << Instruction.encode_r_imm(Opcode::LoadImm, LoadImmSubOp::Upper16.value, dest, 0x8000_u16)
+          j_tr_done = instructions.size
+          instructions << Instruction.encode_branch(Opcode::Jump, 0_u8, 0_i16)
+          instructions[j_non_empty] = Instruction.encode_jump_if_true(has_r, (instructions.size - j_non_empty - 1).to_i16)
+          instructions << Instruction.new(Instruction.call_native_raw(dest, ch_reg, NativeId::ChannelTryReceive))
+          instructions[j_tr_done] = Instruction.encode_branch(Opcode::Jump, 0_u8, (instructions.size - j_tr_done - 1).to_i16)
+          [cnt_r, zero_r, has_r].each { |r| allocator.free_temp(r) }
+        else
+          instr_val = Instruction.call_native_raw(dest, ch_reg, NativeId::ChannelTryReceive)
+          instructions << Instruction.new(instr_val)
+        end
         allocator.free_temp(ch_reg)
         return dest
       end
 
       # Concurrency: ch.size / ch.count
-      recv_conc_type = infer_expr_type(node.obj)
-      is_chan = recv_conc_type.try(&.starts_with?("Channel")) == true
       if is_chan && node.obj && (node.name == "size" || node.name == "count") && node.args.empty?
         ch_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
         instr_val = Instruction.call_native_raw(dest, ch_reg, NativeId::ChannelCount)

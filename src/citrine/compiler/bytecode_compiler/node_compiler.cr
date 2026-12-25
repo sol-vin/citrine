@@ -651,6 +651,7 @@ module Citrine
         instructions << Instruction.encode_load_nil(dest)
         loop_start = instructions.size
         cond_type = infer_expr_type(node.cond)
+        truthy_narrow, _ = extract_type_narrowings(node.cond)
         cond_reg = compile_node(node.cond, allocator, instructions, fn)
         br_reg, owns_br = emit_truthy_cond(cond_reg, cond_type, allocator, instructions)
         jump_exit_idx = -1
@@ -664,7 +665,7 @@ module Citrine
         @break_scopes.push(brk_scope)
         @next_scopes.push(nxt_scope)
 
-        body_reg = compile_node(node.body, allocator, instructions, fn)
+        body_reg = with_narrowed_types(truthy_narrow) { compile_node(node.body, allocator, instructions, fn) }
         allocator.free_temp(body_reg)
 
         @break_scopes.pop

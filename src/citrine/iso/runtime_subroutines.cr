@@ -68,6 +68,7 @@ module Citrine
         "Citrine_SpuVoiceControl",
         "Citrine_AudioPlayLbaStream",
         "Citrine_AudioGetFreeMemory",
+        "Citrine_SendSoundCmd",
         "Citrine_PlayCDDA",
         "Citrine_StopCDDA",
         "Citrine_GetCDDAStatus",

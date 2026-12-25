@@ -164,6 +164,7 @@ module Citrine
           emitter.label("strip_has_str")
           emitter.addiu(SP, SP, -32)
           emitter.sw(RA, 28, SP)
+          emitter.sw(A0, 16, SP) # keep 16B-aligned base str rooted across Citrine_StringAlloc
           emitter.label("strip_lead_loop")
           emitter.lbu(T1, 0, A0)
           emitter.beqz(T1, "strip_empty")
@@ -1062,6 +1063,7 @@ module Citrine
           emitter.sw(S2, 32, SP) # result_arr
           emitter.sw(S3, 28, SP) # delim_len
           emitter.sw(S4, 24, SP) # seg_end
+          emitter.sw(A0, 16, SP) # keep 16B-aligned base str rooted across Citrine_StringAlloc
 
           emitter.move(S0, A0)
           emitter.move(S1, A1)
@@ -1087,6 +1089,7 @@ module Citrine
           emitter.addiu(S3, S3, 1)
           emitter.addiu(T2, T2, 1)
           emitter.jump("split_dlen_loop")
+          emitter.nop
           emitter.label("split_dlen_done")
 
           # If delim_len == 0, return single-element array [str]
@@ -1096,6 +1099,7 @@ module Citrine
           emitter.move(A1, S0)
           emitter.call("Citrine_ArrayPush")
           emitter.jump("split_ret")
+          emitter.nop
 
           emitter.label("split_seg_loop")
           emitter.move(S4, S0) # scan ptr
@@ -1118,10 +1122,12 @@ module Citrine
           emitter.addiu(T2, T2, 1)
           emitter.addiu(T3, T3, -1)
           emitter.jump("split_cmp_delim")
+          emitter.nop
 
           emitter.label("split_adv_scan")
           emitter.addiu(S4, S4, 1)
           emitter.jump("split_find_delim")
+          emitter.nop
 
           emitter.label("split_found_delim")
           # Allocate substring S0..S4 (len = S4 - S0)
@@ -1141,6 +1147,7 @@ module Citrine
           emitter.addiu(T1, T1, 1)
           emitter.addiu(T6, T6, -1)
           emitter.jump("split_cpy_seg")
+          emitter.nop
           emitter.label("split_cpy_seg_done")
           emitter.sb(ZERO, 0, T1)
           emitter.move(A0, S2)
@@ -1148,6 +1155,7 @@ module Citrine
           emitter.call("Citrine_ArrayPush")
           emitter.addu(S0, S4, S3) # advance past delimiter
           emitter.jump("split_seg_loop")
+          emitter.nop
 
           emitter.label("split_emit_last")
           emitter.subu(T6, S4, S0)
@@ -1166,6 +1174,7 @@ module Citrine
           emitter.addiu(T1, T1, 1)
           emitter.addiu(T6, T6, -1)
           emitter.jump("split_cpy_last")
+          emitter.nop
           emitter.label("split_cpy_last_done")
           emitter.sb(ZERO, 0, T1)
           emitter.move(A0, S2)
