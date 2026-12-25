@@ -1,8 +1,11 @@
 require "compiler/crystal/syntax"
 require "json"
+require "../parser/error"
 require "../importers/fluorite_media"
 require "../importers/mesh_importer"
+require "../importers/font_importer"
 require "../iso/disc_manifest"
+require "../iso/pak_builder"
 
 module Citrine
   class VarInfo
@@ -34,13 +37,33 @@ module Citrine
 
   class MacroExpander
     getter macros : Hash(String, Crystal::Macro)
+    getter inherited_hooks : Hash(String, Crystal::Macro)
+    getter included_hooks : Hash(String, Crystal::Macro)
     getter constant_arrays : Hash(String, Crystal::ArrayLiteral)
     property current_type : TypeInfo? = nil
+    property current_module_name : String? = nil
     property filename : String? = nil
 
     def initialize(@filename : String? = nil)
       @macros = {} of String => Crystal::Macro
+      @inherited_hooks = {} of String => Crystal::Macro
+      @included_hooks = {} of String => Crystal::Macro
       @constant_arrays = {} of String => Crystal::ArrayLiteral
+    end
+
+    private def parse_macro_generated_code(code_str : String, origin_name : String, call_node : Crystal::ASTNode? = nil) : Crystal::ASTNode
+      return Crystal::Nop.new if code_str.strip.empty?
+      begin
+        Crystal::Parser.new(code_str).parse
+      rescue ex : Crystal::SyntaxException
+        loc = call_node.try(&.location)
+        raise ParseError.new(
+          "Syntax error in expanded macro '#{origin_name}': #{ex.message}\nExpanded source:\n#{code_str}",
+          filename: @filename,
+          line_number: loc.try(&.line_number) || ex.line_number,
+          column_number: loc.try(&.column_number) || ex.column_number
+        )
+      end
     end
 
     def expand(node : Crystal::ASTNode) : Crystal::ASTNode
@@ -49,18 +72,59 @@ module Citrine
         expanded_exprs = [] of Crystal::ASTNode
         node.expressions.each do |child|
           if child.is_a?(Crystal::Macro)
-            @macros[child.name] = child
+            if child.name == "inherited" && (ct = @current_type)
+              @inherited_hooks[ct.name] = child
+              @inherited_hooks[ct.name.split("::").last] = child
+            elsif child.name == "included" && (cm = @current_module_name)
+              @included_hooks[cm] = child
+              @included_hooks[cm.split("::").last] = child
+            else
+              @macros[child.name] = child
+            end
             # Strip macro definition node from runtime AST
             expanded_exprs << Crystal::Nop.new
+          elsif child.is_a?(Crystal::Include)
+            expanded_exprs << child
+            mod_n = child.name.to_s.gsub(/^::/, "")
+            if (hook = (@included_hooks[mod_n]? || @included_hooks[mod_n.split("::").last]?)) && (ct = @current_type)
+              hook_src = String.build { |io| dump_macro_body(hook.body, {"@type.name" => ct.name, "@type" => ct.name}, io) }
+              hook_ast = expand(parse_macro_generated_code(hook_src, "#{mod_n}::included", child))
+              if hook_ast.is_a?(Crystal::Expressions)
+                hook_ast.expressions.each { |he| expanded_exprs << he }
+              else
+                expanded_exprs << hook_ast
+              end
+            end
+          elsif child.is_a?(Crystal::Call) && child.obj.nil? && child.name == "include" && child.args.size == 1
+            expanded_exprs << child
+            mod_n = child.args[0].to_s.gsub(/^::/, "")
+            if (hook = (@included_hooks[mod_n]? || @included_hooks[mod_n.split("::").last]?)) && (ct = @current_type)
+              hook_src = String.build { |io| dump_macro_body(hook.body, {"@type.name" => ct.name, "@type" => ct.name}, io) }
+              hook_ast = expand(parse_macro_generated_code(hook_src, "#{mod_n}::included", child))
+              if hook_ast.is_a?(Crystal::Expressions)
+                hook_ast.expressions.each { |he| expanded_exprs << he }
+              else
+                expanded_exprs << hook_ast
+              end
+            end
           elsif child.is_a?(Crystal::Call) && is_macro_call?(child)
             expanded = expand_call(child)
-            if expanded.is_a?(Crystal::Expressions)
+            if expanded.same?(child)
+              expanded_exprs << expand_call_children(child)
+            elsif expanded.is_a?(Crystal::Expressions)
               expanded.expressions.each { |e| expanded_exprs << expand(e) }
             else
               expanded_exprs << expand(expanded)
             end
           elsif child.is_a?(Crystal::MacroFor)
             expanded = expand_macro_for(child)
+            if expanded.is_a?(Crystal::Expressions)
+              expanded.expressions.each { |e| expanded_exprs << expand(e) }
+            else
+              expanded_exprs << expand(expanded)
+            end
+          elsif child.is_a?(Crystal::MacroIf)
+            expanded = expand_macro_if(child)
             if expanded.is_a?(Crystal::Expressions)
               expanded.expressions.each { |e| expanded_exprs << expand(e) }
             else
@@ -79,11 +143,44 @@ module Citrine
         old_type = @current_type
         @current_type = type_info
 
+        hook_prepend = [] of Crystal::ASTNode
+        if sc = node.superclass
+          sc_n = sc.to_s.gsub(/^::/, "")
+          if hook = (@inherited_hooks[sc_n]? || @inherited_hooks[sc_n.split("::").last]?)
+            hook_src = String.build { |io| dump_macro_body(hook.body, {"@type.name" => cls_name, "@type" => cls_name}, io) }
+            hook_ast = expand(parse_macro_generated_code(hook_src, "#{sc_n}::inherited", node))
+            if hook_ast.is_a?(Crystal::Expressions)
+              hook_prepend.concat(hook_ast.expressions)
+            else
+              hook_prepend << hook_ast
+            end
+          end
+        end
+
         if body = node.body
-          node.body = expand(body)
+          norm_body = body.is_a?(Crystal::Expressions) ? body : Crystal::Expressions.new([body])
+          exp_body = expand(norm_body)
+          if !hook_prepend.empty?
+            existing = exp_body.is_a?(Crystal::Expressions) ? exp_body.as(Crystal::Expressions).expressions : [exp_body]
+            node.body = Crystal::Expressions.new(hook_prepend + existing)
+          else
+            node.body = exp_body
+          end
+        elsif !hook_prepend.empty?
+          node.body = Crystal::Expressions.new(hook_prepend)
         end
 
         @current_type = old_type
+        node
+      when Crystal::ModuleDef
+        mod_name = node.name.to_s
+        old_mod = @current_module_name
+        @current_module_name = mod_name
+        if body = node.body
+          norm_body = body.is_a?(Crystal::Expressions) ? body : Crystal::Expressions.new([body])
+          node.body = expand(norm_body)
+        end
+        @current_module_name = old_mod
         node
       when Crystal::Def
         if body = node.body
@@ -92,6 +189,12 @@ module Citrine
         node
       when Crystal::MacroFor
         expand_macro_for(node)
+      when Crystal::MacroIf
+        expand(expand_macro_if(node))
+      when Crystal::MacroVerbatim
+        raw_src = String.build { |io| dump_verbatim_body(node.exp, io) }
+        return Crystal::Nop.new if raw_src.strip.empty?
+        expand(parse_macro_generated_code(raw_src, "verbatim", node))
       when Crystal::Assign
         node.target = expand(node.target)
         node.value = expand(node.value)
@@ -120,38 +223,41 @@ module Citrine
       when Crystal::Call
         if is_macro_call?(node)
           expanded = expand_call(node)
-          expand(expanded)
+          expanded.same?(node) ? expand_call_children(node) : expand(expanded)
         else
-          # Expand block, receiver, and arguments
-          if block = node.block
-            if body = block.body
-              block.body = expand(body)
-            end
-          end
-          if obj = node.obj
-            node.obj = expand(obj)
-          end
-          node.args = node.args.map { |a| expand(a) }
-
-          # Constant folding for .size / .length on ArrayLiteral
-          if (node.name == "size" || node.name == "length") && node.args.empty?
-            if (obj = node.obj)
-              if obj.is_a?(Crystal::ArrayLiteral)
-                return Crystal::NumberLiteral.new(obj.as(Crystal::ArrayLiteral).elements.size)
-              elsif obj.is_a?(Crystal::Path)
-                target_name = obj.names.last
-                if target_name =~ /^[A-Z]/ && (arr_lit = @constant_arrays[target_name]?)
-                  return Crystal::NumberLiteral.new(arr_lit.elements.size)
-                end
-              end
-            end
-          end
-
-          node
+          expand_call_children(node)
         end
       else
         node
       end
+    end
+
+    private def expand_call_children(node : Crystal::Call) : Crystal::ASTNode
+      if block = node.block
+        if body = block.body
+          block.body = expand(body)
+        end
+      end
+      if obj = node.obj
+        node.obj = expand(obj)
+      end
+      node.args = node.args.map { |a| expand(a) }
+
+      # Constant folding for .size / .length on ArrayLiteral
+      if (node.name == "size" || node.name == "length") && node.args.empty?
+        if (obj = node.obj)
+          if obj.is_a?(Crystal::ArrayLiteral)
+            return Crystal::NumberLiteral.new(obj.as(Crystal::ArrayLiteral).elements.size)
+          elsif obj.is_a?(Crystal::Path)
+            target_name = obj.names.last
+            if target_name =~ /^[A-Z]/ && (arr_lit = @constant_arrays[target_name]?)
+              return Crystal::NumberLiteral.new(arr_lit.elements.size)
+            end
+          end
+        end
+      end
+
+      node
     end
 
     private def prescan_class_body(node : Crystal::ASTNode?, type_info : TypeInfo)
@@ -172,15 +278,19 @@ module Citrine
             type_info.instance_vars << VarInfo.new(vname, "Object") unless type_info.instance_vars.any? { |v| v.name == vname }
           end
         when Crystal::Call
-          if ["property", "getter", "setter"].includes?(child.name) && child.args.size > 0
-            arg0 = child.args[0]
-            if arg0.is_a?(Crystal::TypeDeclaration)
-              vname = arg0.var.to_s.gsub(/^@/, "")
-              tname = arg0.declared_type.to_s
-              type_info.instance_vars << VarInfo.new(vname, tname) unless type_info.instance_vars.any? { |v| v.name == vname }
-            else
-              vname = arg0.to_s.gsub(/^@/, "")
-              type_info.instance_vars << VarInfo.new(vname, "Object") unless type_info.instance_vars.any? { |v| v.name == vname }
+          if ["property", "getter", "setter", "property?", "getter?", "property!", "getter!"].includes?(child.name) && child.args.size > 0
+            child.args.each do |arg_item|
+              if arg_item.is_a?(Crystal::TypeDeclaration)
+                vname = arg_item.var.to_s.gsub(/^@/, "")
+                tname = arg_item.declared_type.to_s
+                type_info.instance_vars << VarInfo.new(vname, tname) unless type_info.instance_vars.any? { |v| v.name == vname }
+              elsif arg_item.is_a?(Crystal::Assign)
+                vname = arg_item.target.to_s.gsub(/^@/, "")
+                type_info.instance_vars << VarInfo.new(vname, "Object") unless type_info.instance_vars.any? { |v| v.name == vname }
+              else
+                vname = arg_item.to_s.gsub(/^@/, "").gsub(/^:/, "")
+                type_info.instance_vars << VarInfo.new(vname, "Object") unless type_info.instance_vars.any? { |v| v.name == vname }
+              end
             end
           end
         when Crystal::Def
@@ -208,7 +318,12 @@ module Citrine
         "bake_stream",
         "bake_stream_album",
         "bake_dvd_video",
+        "bake_video",
+        "bake_font",
+        "bake_pack",
         "bake_spu2_sound",
+        "disc_layout",
+        "zone_id",
         "album_track_count",
         "disc_files",
       ].includes?(call.name)
@@ -231,14 +346,14 @@ module Citrine
 
       is_citrine_bake_macro ||
         is_citrine_media_macro ||
-        call.name.ends_with?("!") ||
-        call.name == "fsm" ||
-        call.name == "citrine_ecs" ||
+        (call.obj.nil? && (call.name == "record" || call.name == "fsm" || call.name == "fsm!" || call.name == "citrine_ecs" || call.name == "citrine_ecs!")) ||
         @macros.has_key?(call.name)
     end
 
     private def expand_call(call : Crystal::Call) : Crystal::ASTNode
       case call.name
+      when "record"
+        expand_record(call)
       when "citrine_ecs!", "citrine_ecs"
         expand_ecs(call)
       when "fsm!", "fsm"
@@ -261,6 +376,16 @@ module Citrine
         expand_bake_stream_album(call)
       when "bake_dvd_video"
         expand_bake_dvd_video(call)
+      when "bake_video"
+        expand_bake_video(call)
+      when "bake_font"
+        expand_bake_font(call)
+      when "bake_pack"
+        expand_bake_pack(call)
+      when "disc_layout"
+        expand_disc_layout(call)
+      when "zone_id"
+        expand_zone_id(call)
       when "bake_spu2_sound"
         expand_bake_spu2_sound(call)
       when "album_track_count"
@@ -306,64 +431,222 @@ module Citrine
         dump_macro_body(mac.body, arg_map, io)
       end
 
-      begin
-        Crystal::Parser.new(code_str).parse
-      rescue
-        # Fallback to empty expressions if parsing fails
-        Crystal::Nop.new
+      parse_macro_generated_code(code_str, mac.name, call)
+    end
+
+    private def format_macro_iter_value(item : Crystal::ASTNode) : String
+      case item
+      when Crystal::StringLiteral then item.value
+      when Crystal::SymbolLiteral then item.value
+      else                             item.to_s
       end
     end
 
     private def expand_macro_for(node : Crystal::MacroFor) : Crystal::ASTNode
       var_name = node.vars.first?.try(&.name) || "item"
       exp_str = node.exp.to_s
+      code_str = String.build do |io|
+        dump_macro_for(node, {} of String => String, io, newline_between: true)
+      end
+      parse_macro_generated_code(code_str, "for #{var_name} in #{exp_str}", node)
+    end
 
-      expanded_exprs = [] of Crystal::ASTNode
+    private def dump_macro_for(
+      node : Crystal::MacroFor,
+      outer_env : Hash(String, String),
+      io : IO,
+      newline_between : Bool = false,
+    )
+      var_name = node.vars.first?.try(&.name) || "item"
+      idx_var_name = node.vars[1]?.try(&.name)
+      exp_str = node.exp.to_s
 
       if (exp_str.includes?("@type.instance_vars") || exp_str.includes?("instance_vars")) && (t = @current_type)
-        t.instance_vars.each do |iv|
-          env = {
-            var_name           => iv.name,
-            "#{var_name}.name" => iv.name,
-            "#{var_name}.type" => iv.type_name,
-            "@type.name"       => t.name,
-          }
-          code_str = String.build do |io|
-            dump_macro_body(node.body, env, io)
-          end
-          begin
-            parsed = Crystal::Parser.new(code_str).parse
-            if parsed.is_a?(Crystal::Expressions)
-              parsed.expressions.each { |e| expanded_exprs << e }
-            else
-              expanded_exprs << parsed
-            end
-          rescue
-          end
+        t.instance_vars.each_with_index do |iv, idx|
+          env = outer_env.dup
+          env[var_name] = iv.name
+          env["#{var_name}.name"] = iv.name
+          env["#{var_name}.id"] = iv.name
+          env["#{var_name}.type"] = iv.type_name
+          env["@type.name"] = t.name
+          env[idx_var_name] = idx.to_s if idx_var_name
+          io << '\n' if newline_between && idx > 0
+          dump_macro_body(node.body, env, io)
         end
       elsif (exp_str.includes?("@type.methods") || exp_str.includes?("methods")) && (t = @current_type)
-        t.methods.each do |m|
-          env = {
-            var_name           => m.name,
-            "#{var_name}.name" => m.name,
-            "@type.name"       => t.name,
-          }
-          code_str = String.build do |io|
+        t.methods.each_with_index do |m, idx|
+          env = outer_env.dup
+          env[var_name] = m.name
+          env["#{var_name}.name"] = m.name
+          env["#{var_name}.id"] = m.name
+          env["@type.name"] = t.name
+          env[idx_var_name] = idx.to_s if idx_var_name
+          io << '\n' if newline_between && idx > 0
+          dump_macro_body(node.body, env, io)
+        end
+      else
+        iter_items : Array(Crystal::ASTNode)? = nil
+        exp_node = node.exp
+        case exp_node
+        when Crystal::ArrayLiteral
+          iter_items = exp_node.elements
+        when Crystal::TupleLiteral
+          iter_items = exp_node.elements
+        when Crystal::RangeLiteral
+          if exp_node.from.is_a?(Crystal::NumberLiteral) && exp_node.to.is_a?(Crystal::NumberLiteral)
+            if (f_i = exp_node.from.as(Crystal::NumberLiteral).value.to_i?) && (t_i = exp_node.to.as(Crystal::NumberLiteral).value.to_i?)
+              rng = exp_node.exclusive? ? (f_i...t_i) : (f_i..t_i)
+              iter_items = rng.map { |v| Crystal::NumberLiteral.new(v).as(Crystal::ASTNode) }
+            end
+          end
+        when Crystal::Path
+          if arr = (@constant_arrays[exp_node.to_s]? || @constant_arrays[exp_node.names.last]?)
+            iter_items = arr.elements
+          end
+        when Crystal::Var
+          if arr = @constant_arrays[exp_node.name]?
+            iter_items = arr.elements
+          end
+        end
+
+        if items = iter_items
+          items.each_with_index do |it, idx|
+            id_s = format_macro_iter_value(it)
+            lit_s = it.to_s
+            env = outer_env.dup
+            env[var_name] = lit_s
+            env["#{var_name}.id"] = id_s
+            env["#{var_name}.name"] = id_s
+            env["#{var_name}.stringify"] = id_s.inspect
+            if t = @current_type
+              env["@type.name"] = t.name
+            end
+            env[idx_var_name] = idx.to_s if idx_var_name
+            io << '\n' if newline_between && idx > 0
             dump_macro_body(node.body, env, io)
           end
-          begin
-            parsed = Crystal::Parser.new(code_str).parse
-            if parsed.is_a?(Crystal::Expressions)
-              parsed.expressions.each { |e| expanded_exprs << e }
-            else
-              expanded_exprs << parsed
-            end
-          rescue
+        end
+      end
+    end
+
+    private def eval_macro_cond(cond : Crystal::ASTNode, env : Hash(String, String) = {} of String => String) : Bool
+      case cond
+      when Crystal::BoolLiteral
+        cond.value
+      when Crystal::NilLiteral
+        false
+      when Crystal::Not
+        !eval_macro_cond(cond.exp, env)
+      when Crystal::And
+        eval_macro_cond(cond.left, env) && eval_macro_cond(cond.right, env)
+      when Crystal::Or
+        eval_macro_cond(cond.left, env) || eval_macro_cond(cond.right, env)
+      when Crystal::Call
+        if cond.obj.nil? && cond.name == "flag?" && cond.args.size == 1
+          flg = cond.args[0].to_s.gsub(/^:/, "").gsub(/^"|"$/, "")
+          return ["ps2", "mips", "r5900", "little_endian", "bits32"].includes?(flg)
+        elsif cond.name == "==" && cond.obj && cond.args.size == 1
+          lhs = eval_macro_atom(cond.obj.not_nil!, env)
+          rhs = eval_macro_atom(cond.args[0], env)
+          return lhs == rhs
+        elsif cond.name == "!=" && cond.obj && cond.args.size == 1
+          lhs = eval_macro_atom(cond.obj.not_nil!, env)
+          rhs = eval_macro_atom(cond.args[0], env)
+          return lhs != rhs
+        elsif cond.name == ">" && cond.obj && cond.args.size == 1
+          l_i = eval_macro_atom(cond.obj.not_nil!, env).to_i? || 0
+          r_i = eval_macro_atom(cond.args[0], env).to_i? || 0
+          return l_i > r_i
+        elsif cond.name == "<" && cond.obj && cond.args.size == 1
+          l_i = eval_macro_atom(cond.obj.not_nil!, env).to_i? || 0
+          r_i = eval_macro_atom(cond.args[0], env).to_i? || 0
+          return l_i < r_i
+        end
+        true
+      else
+        s = eval_macro_atom(cond, env)
+        s != "false" && s != "nil" && !s.empty?
+      end
+    end
+
+    private def eval_macro_atom(node : Crystal::ASTNode, env : Hash(String, String)) : String
+      key = node.to_s
+      return env[key] if env.has_key?(key)
+      case node
+      when Crystal::StringLiteral then node.value
+      when Crystal::SymbolLiteral then node.value
+      when Crystal::NumberLiteral then node.value
+      when Crystal::BoolLiteral   then node.value.to_s
+      when Crystal::Path          then node.names.join("::")
+      when Crystal::Var           then env[node.name]? || node.name
+      when Crystal::Call
+        if node.obj.to_s == "@type"
+          if node.name == "name"
+            return env["@type.name"]? || @current_type.try(&.name) || ""
+          end
+        elsif node.obj.try(&.to_s) == "@type.instance_vars" && node.name == "size"
+          return (@current_type.try(&.instance_vars.size) || 0).to_s
+        elsif node.obj.try(&.to_s) == "@type.methods" && node.name == "size"
+          return (@current_type.try(&.methods.size) || 0).to_s
+        elsif node.obj.is_a?(Crystal::Var) && (node.name == "name" || node.name == "type")
+          v = node.obj.as(Crystal::Var).name
+          return env["#{v}.#{node.name}"]? || ""
+        end
+        key
+      else
+        key
+      end
+    end
+
+    private def expand_macro_if(node : Crystal::MacroIf) : Crystal::ASTNode
+      branch = eval_macro_cond(node.cond) ? node.then : node.else
+      return Crystal::Nop.new if branch.nil? || branch.is_a?(Crystal::Nop)
+      code_str = String.build do |io|
+        dump_macro_body(branch, {} of String => String, io)
+      end
+      parse_macro_generated_code(code_str, "macro if", node)
+    end
+
+    # Expands `record Point, x : Int32, y : Int32 = 0 do ... end` into an immutable value `struct`
+    private def expand_record(call : Crystal::Call) : Crystal::ASTNode
+      return call if call.args.empty?
+      rec_name = call.args[0].to_s
+      body_nodes = [] of Crystal::ASTNode
+      init_args = [] of Crystal::Arg
+
+      call.args[1..-1].each do |field_spec|
+        case field_spec
+        when Crystal::TypeDeclaration
+          fname = field_spec.var.to_s.gsub(/^@/, "")
+          ftype = field_spec.declared_type
+          def_val = field_spec.value
+          getter_decl = Crystal::TypeDeclaration.new(Crystal::Var.new(fname), ftype)
+          body_nodes << Crystal::Call.new(nil, "getter", [getter_decl] of Crystal::ASTNode)
+          init_args << Crystal::Arg.new("@#{fname}", default_value: def_val, restriction: ftype)
+        when Crystal::Assign
+          fname = field_spec.target.to_s.gsub(/^@/, "")
+          def_val = field_spec.value
+          body_nodes << Crystal::Call.new(nil, "getter", [Crystal::Var.new(fname)] of Crystal::ASTNode)
+          init_args << Crystal::Arg.new("@#{fname}", default_value: def_val)
+        else
+          fname = field_spec.to_s.gsub(/^@/, "").gsub(/^:/, "")
+          body_nodes << Crystal::Call.new(nil, "getter", [Crystal::Var.new(fname)] of Crystal::ASTNode)
+          init_args << Crystal::Arg.new("@#{fname}")
+        end
+      end
+
+      body_nodes << Crystal::Def.new("initialize", init_args, Crystal::Nop.new)
+      if blk = call.block
+        if b_body = blk.body
+          if b_body.is_a?(Crystal::Expressions)
+            body_nodes.concat(b_body.expressions)
+          else
+            body_nodes << b_body
           end
         end
       end
 
-      Crystal::Expressions.new(expanded_exprs)
+      Crystal::ClassDef.new(Crystal::Path.new([rec_name]), Crystal::Expressions.new(body_nodes), struct: true)
     end
 
     private def dump_macro_body(node : Crystal::ASTNode, env : Hash(String, String), io : IO)
@@ -392,32 +675,40 @@ module Citrine
           end
         end
       when Crystal::MacroIf
-        cond_str = node.cond.to_s
-        is_true = true
-        env.each do |k, v|
-          cond_str = cond_str.gsub(k, %("#{v}"))
-        end
-        if cond_str.includes?("==")
-          parts = cond_str.split("==").map(&.strip)
-          is_true = (parts[0] == parts[1]) if parts.size == 2
-        elsif cond_str.includes?("!=")
-          parts = cond_str.split("!=").map(&.strip)
-          is_true = (parts[0] != parts[1]) if parts.size == 2
-        end
-        if is_true
+        if eval_macro_cond(node.cond, env)
           dump_macro_body(node.then, env, io)
         elsif node_else = node.else
           dump_macro_body(node_else, env, io)
         end
+      when Crystal::MacroVerbatim
+        dump_verbatim_body(node.exp, io)
       when Crystal::MacroFor
-        expanded = expand_macro_for(node)
-        io << expanded.to_s
+        dump_macro_for(node, env, io)
       when Crystal::Var
         if env.has_key?(node.name)
           io << env[node.name]
         else
           io << node.to_s
         end
+      else
+        io << node.to_s
+      end
+    end
+
+    private def dump_verbatim_body(node : Crystal::ASTNode, io : IO)
+      case node
+      when Crystal::Expressions
+        node.expressions.each { |child| dump_verbatim_body(child, io) }
+      when Crystal::MacroLiteral
+        io << node.value
+      when Crystal::MacroExpression
+        if node.output?
+          io << "{{" << node.exp.to_s << "}}"
+        else
+          io << "{% " << node.exp.to_s << " %}"
+        end
+      when Crystal::MacroVerbatim
+        dump_verbatim_body(node.exp, io)
       else
         io << node.to_s
       end
@@ -525,11 +816,20 @@ module Citrine
       out_target = target_rel || File.basename(src_rel).sub(/\.(png|jpg|jpeg|bmp)$/i, ".cbt")
       out_full = File.join(base_dir, out_target)
 
-      # Convert if source is an image and target is .cbt and target is missing or stale
+      # Convert if source is an image and target is .cbt and target is missing, stale, or mismatched dimensions
       if File.exists?(full_src)
         ext = File.extname(full_src).downcase
         if [".png", ".jpg", ".jpeg", ".bmp"].includes?(ext) && out_full.ends_with?(".cbt")
-          is_stale = !File.exists?(out_full) || (File.info(full_src).modification_time > File.info(out_full).modification_time)
+          dim_mismatch = false
+          if File.exists?(out_full) && File.size(out_full) >= 10
+            hdr = Bytes.new(10)
+            if (File.open(out_full) { |f| f.read_fully?(hdr) } rescue nil) && hdr[0, 4] == "CBT1".to_slice
+              cur_w = IO::ByteFormat::LittleEndian.decode(UInt16, hdr[4, 2]).to_i
+              cur_h = IO::ByteFormat::LittleEndian.decode(UInt16, hdr[6, 2]).to_i
+              dim_mismatch = (cur_w != width || cur_h != height)
+            end
+          end
+          is_stale = !File.exists?(out_full) || dim_mismatch || (File.info(full_src).modification_time > File.info(out_full).modification_time)
           if is_stale
             begin
               Importers::FluoriteMedia.convert_texture(
@@ -1116,6 +1416,201 @@ module Citrine
           tracks_array,
         ] of Crystal::ASTNode
       )
+    end
+
+    private def extract_macro_str(node : Crystal::ASTNode) : String
+      case node
+      when Crystal::StringLiteral then node.value
+      when Crystal::SymbolLiteral then node.value
+      when Crystal::Var           then node.name
+      else                             node.to_s.gsub(/^:/, "").gsub(/^"|"$/, "")
+      end
+    end
+
+    private def expand_zone_id(call : Crystal::Call) : Crystal::ASTNode
+      return Crystal::NumberLiteral.new(0) if call.args.empty?
+      zname = extract_macro_str(call.args[0])
+      zid = Citrine::ISO::DiscManifest.current.zone_id_for(zname)
+      Crystal::NumberLiteral.new(zid.to_i32)
+    end
+
+    # Declarative physical disc LBA layout DSL:
+    # Citrine.disc_layout do
+    #   pack_by_default true
+    #   zone :downtown, pack: "DOWNTOWN.PAK" do
+    #     place "assets/downtown/**"
+    #     replicate "assets/shared/**"
+    #     side_by_side "DOWNTOWN.PAK", "assets/music/downtown.cas"
+    #   end
+    #   loose "assets/config/**"
+    # end
+    private def expand_disc_layout(call : Crystal::Call) : Crystal::ASTNode
+      manifest = Citrine::ISO::DiscManifest.current
+      if blk = call.block
+        stmts = blk.body.is_a?(Crystal::Expressions) ? blk.body.as(Crystal::Expressions).expressions : [blk.body]
+        stmts.each do |stmt|
+          next unless stmt.is_a?(Crystal::Call)
+          case stmt.name
+          when "pack_by_default"
+            if a0 = stmt.args.first?
+              manifest.pack_by_default = (a0.to_s != "false")
+            end
+          when "default_pack"
+            if a0 = stmt.args.first?
+              manifest.default_pack_name = extract_macro_str(a0)
+            end
+          when "loose"
+            stmt.args.each { |a| manifest.add_loose_pattern(extract_macro_str(a)) }
+          when "side_by_side"
+            manifest.add_side_by_side(stmt.args.map { |a| extract_macro_str(a) })
+          when "replicate", "duplicate"
+            next if stmt.args.empty?
+            pat = extract_macro_str(stmt.args[0])
+            stmt.named_args.try(&.each do |na|
+              if (na.name == "across" || na.name == "zones") && na.value.is_a?(Crystal::ArrayLiteral)
+                na.value.as(Crystal::ArrayLiteral).elements.each do |el|
+                  zn = extract_macro_str(el)
+                  zspec = manifest.ensure_zone(zn)
+                  zspec.replicate_patterns << pat unless zspec.replicate_patterns.includes?(pat)
+                end
+              end
+            end)
+          when "zone"
+            next if stmt.args.empty?
+            zname = extract_macro_str(stmt.args[0])
+            pack_name : String? = nil
+            if stmt.args.size > 1 && stmt.args[1].is_a?(Crystal::StringLiteral)
+              pack_name = stmt.args[1].as(Crystal::StringLiteral).value
+            end
+            stmt.named_args.try(&.each do |na|
+              if na.name == "pack"
+                pack_name = extract_macro_str(na.value)
+              end
+            end)
+            zspec = manifest.ensure_zone(zname, pack_name)
+            if zblk = stmt.block
+              zstmts = zblk.body.is_a?(Crystal::Expressions) ? zblk.body.as(Crystal::Expressions).expressions : [zblk.body]
+              zstmts.each do |zs|
+                next unless zs.is_a?(Crystal::Call)
+                case zs.name
+                when "place", "include_files"
+                  zs.args.each { |a| zspec.place_patterns << extract_macro_str(a) }
+                when "replicate", "duplicate"
+                  zs.args.each { |a| zspec.replicate_patterns << extract_macro_str(a) }
+                when "side_by_side"
+                  zs.args.each { |a| zspec.side_by_side_items << extract_macro_str(a) }
+                when "stream"
+                  p_label = zspec.pack_name || "#{zspec.name.upcase}.PAK"
+                  zspec.side_by_side_items << p_label unless zspec.side_by_side_items.includes?(p_label)
+                  zs.args.each { |a| zspec.side_by_side_items << extract_macro_str(a) }
+                end
+              end
+            end
+          end
+        end
+      end
+      Crystal::NilLiteral.new
+    end
+
+    private def expand_bake_pack(call : Crystal::Call) : Crystal::ASTNode
+      return Crystal::StringLiteral.new("") if call.args.size < 2
+      pak_name = extract_macro_str(call.args[0])
+      src_dir_rel = extract_macro_str(call.args[1])
+      zone_name = "default"
+      call.named_args.try(&.each do |na|
+        zone_name = extract_macro_str(na.value) if na.name == "zone"
+      end)
+
+      full_dir = resolve_asset_path(src_dir_rel)
+      base_dir = @filename ? File.dirname(@filename.not_nil!) : "."
+      out_full = File.join(base_dir, pak_name)
+
+      if Dir.exists?(full_dir)
+        raw_items = [] of Tuple(String, Bytes, UInt16)
+        abs_root = File.expand_path(full_dir).gsub('\\', '/').rstrip('/')
+        Dir.glob("#{abs_root}/**/*").sort!.each do |f|
+          next unless File.file?(f)
+          rel = f.gsub('\\', '/')[(abs_root.size + 1)..-1]
+          raw_items << {rel, File.read(f).to_slice, 0_u16}
+        end
+        zid = Citrine::ISO::DiscManifest.current.zone_id_for(zone_name)
+        arch = Citrine::ISO::PakBuilder.build(raw_items, name: pak_name.upcase, zone_id: zid)
+        File.write(out_full, arch.bytes)
+        Citrine::ISO::DiscManifest.current.add_file(out_full, pak_name)
+      end
+      Crystal::StringLiteral.new(pak_name)
+    end
+
+    private def expand_bake_video(call : Crystal::Call) : Crystal::ASTNode
+      return Crystal::StringLiteral.new("") if call.args.empty?
+      src_rel = extract_macro_str(call.args[0])
+      target_rel = (call.args.size > 1 && call.args[1].is_a?(Crystal::StringLiteral)) ? call.args[1].as(Crystal::StringLiteral).value : nil
+      fps = 15
+      width = 320
+      height = 224
+      loop_vid = false
+      call.named_args.try(&.each do |na|
+        case na.name
+        when "fps"    then fps = na.value.to_s.to_i? || fps
+        when "width"  then width = na.value.to_s.to_i? || width
+        when "height" then height = na.value.to_s.to_i? || height
+        when "loop"   then loop_vid = (na.value.to_s == "true")
+        end
+      end)
+
+      full_src = resolve_asset_path(src_rel)
+      base_dir = @filename ? File.dirname(@filename.not_nil!) : "."
+      out_target = target_rel || File.basename(src_rel).sub(/\.(mp4|mkv|avi|mov|webm)$/i, ".cvf")
+      out_full = File.join(base_dir, out_target)
+
+      if File.exists?(full_src) && !full_src.downcase.ends_with?(".cvf")
+        is_stale = !File.exists?(out_full) || (File.info(full_src).modification_time > File.info(out_full).modification_time)
+        if is_stale && Importers::FluoriteMedia.ffmpeg_installed?
+          Importers::FluoriteMedia.convert_to_cvf(full_src, out_full, fps: fps, width: width, height: height, loop_video: loop_vid) rescue nil
+        end
+      end
+
+      asset = Citrine::ISO::DiscManifest.current.add_video(
+        File.exists?(out_full) ? out_full : full_src,
+        out_target,
+        fps: fps,
+        width: width,
+        height: height
+      )
+      Crystal::StringLiteral.new(asset.target_name)
+    end
+
+    private def expand_bake_font(call : Crystal::Call) : Crystal::ASTNode
+      return Crystal::StringLiteral.new("") if call.args.empty?
+      src_rel = extract_macro_str(call.args[0])
+      target_rel = (call.args.size > 1 && call.args[1].is_a?(Crystal::StringLiteral)) ? call.args[1].as(Crystal::StringLiteral).value : nil
+      pt_size = 16
+      call.named_args.try(&.each do |na|
+        pt_size = na.value.to_s.to_i? || pt_size if na.name == "size"
+      end)
+
+      full_src = resolve_asset_path(src_rel)
+      base_dir = @filename ? File.dirname(@filename.not_nil!) : "."
+      out_target = target_rel || File.basename(src_rel).sub(/\.(ttf|otf|fnt)$/i, ".cbf")
+      out_full = File.join(base_dir, out_target)
+
+      if File.exists?(full_src) && !full_src.downcase.ends_with?(".cbf")
+        is_stale = !File.exists?(out_full) || (File.info(full_src).modification_time > File.info(out_full).modification_time)
+        if is_stale
+          begin
+            ext = File.extname(full_src).downcase
+            fnt = ext == ".fnt" ? Importers::FontImporter.import_fnt(File.read(full_src), File.basename(src_rel, ext)) : Importers::FontImporter.import_ttf(File.read(full_src).to_slice, pt_size, File.basename(src_rel, ext))
+            File.write(out_full, fnt.to_cbf)
+          rescue
+          end
+        end
+      end
+
+      asset = Citrine::ISO::DiscManifest.current.add_file(
+        File.exists?(out_full) ? out_full : full_src,
+        out_target
+      )
+      Crystal::StringLiteral.new(asset.target_name)
     end
   end
 end

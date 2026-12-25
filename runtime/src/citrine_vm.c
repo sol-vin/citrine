@@ -63,7 +63,74 @@ static void citrine_value_to_str(Value val, char* out_buf, size_t buf_size) {
     }
 }
 
-static CitrineArray* citrine_array_new(uint32_t capacity, bool is_static) {
+static void citrine_track_alloc(CitrineVM* vm, uint8_t kind, void* ptr) {
+    if (!vm || !ptr) return;
+    CitrineTrackedAlloc* node = (CitrineTrackedAlloc*)malloc(sizeof(CitrineTrackedAlloc));
+    if (!node) return;
+    node->kind = kind;
+    node->context_id = vm->active_context_id;
+    node->ptr = ptr;
+    node->next = vm->tracked_allocs;
+    vm->tracked_allocs = node;
+}
+
+static void citrine_free_tracked_node(CitrineTrackedAlloc* node) {
+    if (!node) return;
+    if (node->ptr) {
+        switch (node->kind) {
+            case CITRINE_ALLOC_ARRAY: {
+                CitrineArray* arr = (CitrineArray*)node->ptr;
+                if (arr->elements) free(arr->elements);
+                free(arr);
+                break;
+            }
+            case CITRINE_ALLOC_MEMIO: {
+                CitrineMemoryIO* io = (CitrineMemoryIO*)node->ptr;
+                if (io->buffer) free(io->buffer);
+                free(io);
+                break;
+            }
+            case CITRINE_ALLOC_OBJECT: {
+                CitrineObject* obj = (CitrineObject*)node->ptr;
+                if (obj->fields) free(obj->fields);
+                free(obj);
+                break;
+            }
+            case CITRINE_ALLOC_BOX:
+            default:
+                free(node->ptr);
+                break;
+        }
+    }
+    free(node);
+}
+
+static void citrine_free_tracked_for_context(CitrineVM* vm, uint16_t context_id) {
+    if (!vm || context_id == 0) return;
+    CitrineTrackedAlloc** cur = &vm->tracked_allocs;
+    while (*cur) {
+        if ((*cur)->context_id == context_id) {
+            CitrineTrackedAlloc* doomed = *cur;
+            *cur = doomed->next;
+            citrine_free_tracked_node(doomed);
+        } else {
+            cur = &((*cur)->next);
+        }
+    }
+}
+
+static void citrine_free_all_tracked(CitrineVM* vm) {
+    if (!vm) return;
+    CitrineTrackedAlloc* cur = vm->tracked_allocs;
+    vm->tracked_allocs = NULL;
+    while (cur) {
+        CitrineTrackedAlloc* next = cur->next;
+        citrine_free_tracked_node(cur);
+        cur = next;
+    }
+}
+
+static CitrineArray* citrine_array_new(CitrineVM* vm, uint32_t capacity, bool is_static) {
     if (capacity == 0) capacity = 4;
     CitrineArray* arr = (CitrineArray*)calloc(1, sizeof(CitrineArray));
     if (!arr) return NULL;
@@ -71,6 +138,11 @@ static CitrineArray* citrine_array_new(uint32_t capacity, bool is_static) {
     arr->size = is_static ? capacity : 0;
     arr->is_static = is_static;
     arr->elements = (Value*)calloc(capacity, sizeof(Value));
+    if (!arr->elements) {
+        free(arr);
+        return NULL;
+    }
+    citrine_track_alloc(vm, CITRINE_ALLOC_ARRAY, arr);
     return arr;
 }
 
@@ -125,7 +197,7 @@ static void citrine_array_set(CitrineArray* arr, int32_t index, Value val) {
     arr->elements[index] = val;
 }
 
-static CitrineMemoryIO* citrine_memory_io_new(size_t capacity) {
+static CitrineMemoryIO* citrine_memory_io_new(CitrineVM* vm, size_t capacity) {
     if (capacity == 0) capacity = 64;
     CitrineMemoryIO* io = (CitrineMemoryIO*)calloc(1, sizeof(CitrineMemoryIO));
     if (!io) return NULL;
@@ -133,6 +205,11 @@ static CitrineMemoryIO* citrine_memory_io_new(size_t capacity) {
     io->size = 0;
     io->pos = 0;
     io->buffer = (char*)calloc(capacity, 1);
+    if (!io->buffer) {
+        free(io);
+        return NULL;
+    }
+    citrine_track_alloc(vm, CITRINE_ALLOC_MEMIO, io);
     return io;
 }
 
@@ -167,12 +244,21 @@ static const char* citrine_memory_io_to_s(CitrineMemoryIO* io) {
     return io->buffer;
 }
 
-static CitrineObject* citrine_object_new(uint32_t class_id, uint32_t field_count) {
+static CitrineObject* citrine_object_new(CitrineVM* vm, uint32_t class_id, uint32_t field_count) {
     CitrineObject* obj = (CitrineObject*)calloc(1, sizeof(CitrineObject));
     if (!obj) return NULL;
     obj->class_id = class_id;
     obj->field_count = field_count;
-    obj->fields = (field_count > 0) ? (Value*)calloc(field_count, sizeof(Value)) : NULL;
+    if (field_count > 0) {
+        obj->fields = (Value*)calloc(field_count, sizeof(Value));
+        if (!obj->fields) {
+            free(obj);
+            return NULL;
+        }
+    } else {
+        obj->fields = NULL;
+    }
+    citrine_track_alloc(vm, CITRINE_ALLOC_OBJECT, obj);
     return obj;
 }
 
@@ -307,6 +393,7 @@ CitrineVM* citrine_vm_create(const uint8_t* cbc_data, size_t cbc_size) {
 
 void citrine_vm_destroy(CitrineVM* vm) {
     if (!vm) return;
+    citrine_free_all_tracked(vm);
     if (vm->functions) free(vm->functions);
     if (vm->frame_arena.buffer) free(vm->frame_arena.buffer);
     if (vm->context_arena.buffer) free(vm->context_arena.buffer);
@@ -328,7 +415,10 @@ void citrine_vm_switch_context(CitrineVM* vm, uint16_t context_id, uint32_t subs
         return;
     }
 
-    // 1. Zero-GC Memory Reclamation: Reset context arena
+    // 1. Zero-GC Memory Reclamation: Reclaim tracked heap allocations & reset context arena
+    if (vm->active_context_id != 0) {
+        citrine_free_tracked_for_context(vm, vm->active_context_id);
+    }
     vm->context_arena.offset = 0;
 
     // 2. Update active context & subsystems
@@ -338,6 +428,9 @@ void citrine_vm_switch_context(CitrineVM* vm, uint16_t context_id, uint32_t subs
 
 void citrine_vm_clear_context(CitrineVM* vm) {
     if (!vm) return;
+    if (vm->active_context_id != 0) {
+        citrine_free_tracked_for_context(vm, vm->active_context_id);
+    }
     vm->context_arena.offset = 0;
     vm->active_context_id = 0;
     vm->active_subsystems = 1; // SUBSYS_CORE
@@ -2195,7 +2288,7 @@ static void native_dispatch(CitrineVM* vm, uint16_t native_id, Value* args, uint
 
         case 120: { // ArrayNew(capacity)
             uint32_t cap = (args[0].type == VAL_INT32 && args[0].as.i > 0) ? (uint32_t)args[0].as.i : 4;
-            CitrineArray* arr = citrine_array_new(cap, false);
+            CitrineArray* arr = citrine_array_new(vm, cap, false);
             out_ret->type = VAL_OBJECT;
             out_ret->as.ptr = arr;
             break;
@@ -2244,7 +2337,7 @@ static void native_dispatch(CitrineVM* vm, uint16_t native_id, Value* args, uint
 
         case 130: { // StaticArrayNew(size, [default_val])
             uint32_t sz = (args[0].type == VAL_INT32 && args[0].as.i > 0) ? (uint32_t)args[0].as.i : 1;
-            CitrineArray* arr = citrine_array_new(sz, true);
+            CitrineArray* arr = citrine_array_new(vm, sz, true);
             if (arr) {
                 Value def_val = { .type = VAL_NIL, .flags = 0, .as = { .i = 0 } };
                 if (args[1].type != VAL_NIL) def_val = args[1];
@@ -2277,7 +2370,7 @@ static void native_dispatch(CitrineVM* vm, uint16_t native_id, Value* args, uint
         case 140: { // MemoryIONew([capacity_or_str])
             size_t cap = 64;
             if (args[0].type == VAL_INT32 && args[0].as.i > 0) cap = (size_t)args[0].as.i;
-            CitrineMemoryIO* io = citrine_memory_io_new(cap);
+            CitrineMemoryIO* io = citrine_memory_io_new(vm, cap);
             if (args[0].type == VAL_STRING && args[0].as.str) {
                 citrine_memory_io_write(io, args[0].as.str, strlen(args[0].as.str));
             }
@@ -2345,7 +2438,7 @@ static void native_dispatch(CitrineVM* vm, uint16_t native_id, Value* args, uint
         case 150: { // ObjectNew(class_id, field_count)
             uint32_t cid = (uint32_t)args[0].as.i;
             uint32_t fcount = (uint32_t)args[1].as.i;
-            CitrineObject* obj = citrine_object_new(cid, fcount);
+            CitrineObject* obj = citrine_object_new(vm, cid, fcount);
             out_ret->type = VAL_OBJECT;
             out_ret->as.ptr = obj;
             break;
@@ -2379,6 +2472,7 @@ static void native_dispatch(CitrineVM* vm, uint16_t native_id, Value* args, uint
             Value* box_ptr = (Value*)calloc(1, sizeof(Value));
             if (box_ptr) {
                 *box_ptr = args[0];
+                citrine_track_alloc(vm, CITRINE_ALLOC_BOX, box_ptr);
                 out_ret->type = VAL_OBJECT;
                 out_ret->as.ptr = box_ptr;
             } else {

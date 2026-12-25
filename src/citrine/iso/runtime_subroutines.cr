@@ -1,5 +1,6 @@
 require "../mips/mips_emitter"
 require "./pad_runtime_payload"
+require "./citrine_io_irx_builder"
 require "./subroutines/*"
 
 module Citrine
@@ -19,6 +20,8 @@ module Citrine
         "Citrine_DrawRectangle",
         "Citrine_DrawCircle",
         "Citrine_DrawLine",
+        "Citrine_DrawTriangle",
+        "Citrine_DrawQuad",
         "Citrine_DrawText",
         "Citrine_BeginMode3D",
         "Citrine_EndMode3D",
@@ -32,8 +35,22 @@ module Citrine
         "Citrine_UnloadModel",
         "Citrine_DrawTriangle3D",
         "Citrine_DrawBillboard",
+        "Citrine_GLBegin",
+        "Citrine_GLEnd",
+        "Citrine_GLVertex",
+        "Citrine_GLColor",
+        "Citrine_GLPushMatrix",
+        "Citrine_GLPopMatrix",
+        "Citrine_GLTranslate",
+        "Citrine_GLScale",
+        "Citrine_GLLoadIdentity",
         "Citrine_LoadTexture",
         "Citrine_DrawTexture",
+        "Citrine_UnloadTexture",
+        "Citrine_UploadTextureRaw",
+        "Citrine_UpdateTextureRaw",
+        "Citrine_TextureQuery",
+        "Citrine_SetPalette",
         "Citrine_ButtonDown",
         "Citrine_ButtonPressed",
         "Citrine_ButtonReleased",
@@ -46,6 +63,11 @@ module Citrine
         "Citrine_LoadSound",
         "Citrine_PlaySound",
         "Citrine_StopSound",
+        "Citrine_UnloadSound",
+        "Citrine_SpuUploadRaw",
+        "Citrine_SpuVoiceControl",
+        "Citrine_AudioPlayLbaStream",
+        "Citrine_AudioGetFreeMemory",
         "Citrine_PlayCDDA",
         "Citrine_StopCDDA",
         "Citrine_GetCDDAStatus",
@@ -55,10 +77,42 @@ module Citrine
         "Citrine_ResumeStream",
         "Citrine_CdvdSeekEntropy",
         "citrine_vm_panic",
+        "Citrine_FrameAdvance",
+        "Citrine_UafTrap",
+        "Citrine_PointerMalloc",
+        "Citrine_PointerMallocAtomic",
+        "Citrine_PointerFree",
+        "Citrine_PromoteScratchIfNeeded",
+        "Citrine_ContextSet",
+        "Citrine_ContextClear",
+        "Citrine_MemoryStats",
+        "Citrine_GCEnable",
+        "Citrine_GCDisable",
+        "Citrine_GCStats",
+        "Citrine_GCCycle",
         "Citrine_ObjectNew",
         "Citrine_ObjectGetField",
         "Citrine_ObjectSetField",
         "Citrine_StructCopy",
+        "Citrine_StructEq",
+        "Citrine_SpaceshipCmp",
+        "Citrine_TypeIsA",
+        "Citrine_MemoryIONew",
+        "Citrine_MemoryIOWriteByte",
+        "Citrine_MemoryIOWrite",
+        "Citrine_MemoryIOPuts",
+        "Citrine_MemoryIOToS",
+        "Citrine_MemoryIORewind",
+        "Citrine_MemoryIOPos",
+        "Citrine_MemoryIOSize",
+        "Citrine_MemoryIOClear",
+        "Citrine_MathSin",
+        "Citrine_MathCos",
+        "Citrine_MathTan",
+        "Citrine_MathAtan2",
+        "Citrine_MathPow",
+        "Citrine_VU0BatchTransform",
+        "Citrine_VU0BatchDot",
         "Citrine_ArrayNew",
         "Citrine_StaticArrayNew",
         "Citrine_ArrayGet",
@@ -67,7 +121,19 @@ module Citrine
         "Citrine_ArrayPop",
         "Citrine_ArrayClear",
         "Citrine_ArraySize",
+        "Citrine_ArrayDeleteAt",
+        "Citrine_ArraySort",
+        "Citrine_HashNew",
+        "Citrine_HashGet",
+        "Citrine_HashGetNil",
+        "Citrine_HashSet",
+        "Citrine_HashDelete",
+        "Citrine_HashHasKey",
+        "Citrine_HashKeys",
+        "Citrine_HashValues",
+        "Citrine_HashSize",
         "Citrine_ToString",
+        "Citrine_ValEq",
         "Citrine_StringAlloc",
         "Citrine_StrCmp",
         "Citrine_StringStrip",
@@ -77,9 +143,57 @@ module Citrine
         "Citrine_StringEndsWith",
         "Citrine_StringIncludes",
         "Citrine_StringConcat",
+        "Citrine_StringSplit",
+        "Citrine_StringSlice",
+        "Citrine_StringReplace",
+        "Citrine_StringByteAt",
+        "Citrine_StringToI",
+        "Citrine_StringToF",
+        "Citrine_StringChomp",
+        "Citrine_RegexNew",
+        "Citrine_RegexMatch",
         "Citrine_FiberSpawn",
         "Citrine_FiberYield",
         "Citrine_StepFibers",
+        "Citrine_ChannelNew",
+        "Citrine_ChannelSend",
+        "Citrine_ChannelRecv",
+        "Citrine_ChannelTryRecv",
+        "Citrine_ExcPush",
+        "Citrine_ExcPop",
+        "Citrine_ExcRaise",
+        "Citrine_ProcNew",
+        "Citrine_ProcCall",
+        "Citrine_PeripheralProbe",
+        "Citrine_McGetInfo",
+        "Citrine_McFormat",
+        "Citrine_McWriteIconSys",
+        "Citrine_BlockReadSectors",
+        "Citrine_BlockWriteSectors",
+        "Citrine_Fat32Format",
+        "Citrine_Fat32FreeSpaceKB",
+        "Citrine_FsReadFile",
+        "Citrine_FsReadChunk",
+        "Citrine_CdvdReadSectors",
+        "Citrine_VfsControl",
+        "Citrine_FsWriteFile",
+        "Citrine_FsExists",
+        "Citrine_FsSize",
+        "Citrine_FsDelete",
+        "Citrine_FsMkdir",
+        "Citrine_FsListDir",
+        "Citrine_UsbPollHid",
+        "Citrine_UsbKeyQuery",
+        "Citrine_UsbMouseQuery",
+        "Citrine_NetMacString",
+        "Citrine_NetConfigure",
+        "Citrine_NetGetIpString",
+        "Citrine_UdpOpen",
+        "Citrine_UdpSendTo",
+        "Citrine_UdpRecv",
+        "Citrine_TcpConnect",
+        "Citrine_TcpSend",
+        "Citrine_TcpRecvOrClose",
       ]
 
       # Emits DMAC Channel 2 wait loop
@@ -122,10 +236,10 @@ module Citrine
         emitter.nop
       end
 
-      # Emits console logging routine: EE SIO UART output and PCSX2 SYSCALL_print (0x75)
+      # Emits console logging routine: PCSX2 SYSCALL_print (0x75) for RDRAM strings (preserving full ASCII 0x20..0x7E
+      # including '~' without duplicate output) and EE SIO UART (0x1000f180) fallback for SPRAM strings.
       def self.emit_debug_puts(emitter : MipsEmitter)
         emitter.label("debug_puts")
-        # Guard against NULL pointer
         emitter.bnez(A0, "debug_puts_not_null")
         emitter.nop
         emitter.jr(RA)
@@ -137,46 +251,32 @@ module Citrine
         emitter.sw(S0, 24, SP)
         emitter.sw(A0, 20, SP)
 
-        # 1. Output string to EE SIO (UART at 0x1000f180) byte-by-byte
-        emitter.lui(T8, 0x1000)
-        emitter.ori(T8, T8, 0xf180)
+        # Measure last character to check whether trailing '\n' is needed
         emitter.move(S0, A0)
-        emitter.move(T5, ZERO) # last char seen
-
-        emitter.label("sio_loop")
+        emitter.move(T5, ZERO)
+        emitter.label("dbg_scan_loop")
         emitter.lbu(T6, 0, S0)
-        emitter.beqz(T6, "sio_done")
+        emitter.beqz(T6, "dbg_scan_done")
         emitter.nop
-        emitter.sb(T6, 0, T8)
         emitter.move(T5, T6)
         emitter.addiu(S0, S0, 1)
-        emitter.j("sio_loop")
+        emitter.j("dbg_scan_loop")
         emitter.nop
+        emitter.label("dbg_scan_done")
 
-        emitter.label("sio_done")
-        # Ensure trailing newline in UART SIO if not present
-        emitter.ori(T6, ZERO, 0x0A)
-        emitter.beq(T5, T6, "sio_skip_nl")
-        emitter.nop
-        emitter.sb(T6, 0, T8)
-        emitter.label("sio_skip_nl")
-
-        # 2. Syscall 0x75 (PCSX2 SYSCALL_print) - only for main RAM (< 0x02000000)
+        # Main RDRAM (< 0x02000000): use Syscall 0x75 so '~' (0x7E) is preserved and lines are emitted once
         emitter.lw(A0, 20, SP)
         emitter.lui(T7, 0x0200)
         emitter.sltu(T7, A0, T7)
-        emitter.beqz(T7, "sio_no_syscall")
+        emitter.beqz(T7, "dbg_sio_fallback")
         emitter.nop
         emitter.ori(V1, ZERO, 0x75)
         emitter.syscall_inst
         emitter.nop
-
-        # If string didn't have trailing newline, send newline to Syscall 0x75 to flush PCSX2 buffer
         emitter.ori(T6, ZERO, 0x0A)
-        emitter.beq(T5, T6, "sio_no_syscall")
+        emitter.beq(T5, T6, "dbg_puts_ret")
         emitter.nop
         emitter.jump("after_dbg_nl")
-        emitter.nop
         emitter.label("dbg_puts_nl_str")
         emitter.emit_string("\n")
         emitter.label("after_dbg_nl")
@@ -184,35 +284,135 @@ module Citrine
         emitter.ori(V1, ZERO, 0x75)
         emitter.syscall_inst
         emitter.nop
+        emitter.jump("dbg_puts_ret")
 
-        emitter.label("sio_no_syscall")
+        # SPRAM (>= 0x70000000): fallback to EE SIO UART (0x1000f180)
+        emitter.label("dbg_sio_fallback")
+        emitter.lui(T8, 0x1000)
+        emitter.ori(T8, T8, 0xf180)
+        emitter.lw(S0, 20, SP)
+        emitter.label("sio_loop")
+        emitter.lbu(T6, 0, S0)
+        emitter.beqz(T6, "sio_done")
+        emitter.nop
+        emitter.sb(T6, 0, T8)
+        emitter.addiu(S0, S0, 1)
+        emitter.j("sio_loop")
+        emitter.nop
+        emitter.label("sio_done")
+        emitter.ori(T6, ZERO, 0x0A)
+        emitter.beq(T5, T6, "dbg_puts_ret")
+        emitter.nop
+        emitter.sb(T6, 0, T8)
 
+        emitter.label("dbg_puts_ret")
         emitter.lw(RA, 28, SP)
         emitter.lw(S0, 24, SP)
         emitter.jr(RA)
         emitter.addiu(SP, SP, 32)
       end
 
-      # Emits all native API stubs with real SPRAM controller queries and SPU2 audio commands
+      # Emits hardware SPRAM & Stack Canary validator:
+      #   0x70000000 == 0xDEADBEEF (Primary SPRAM Canary)
+      #   0x70003000 == 0xCAFEBABE (Mid SPRAM Canary)
+      #   0x70003FFC == 0xDEADC0DE (End SPRAM Canary)
+      #   0x01F00000 == 0xBEEFCAFE (Main EE Stack Bottom Canary)
+      def self.emit_canary_check(emitter : MipsEmitter, canary_err_addr : UInt32)
+        emitter.label("Citrine_CheckCanary")
+        emitter.lui(T0, 0x7000)
+        emitter.lw(T1, 0, T0)
+        emitter.lui(T2, 0xDEAD)
+        emitter.ori(T2, T2, 0xBEEF)
+        emitter.bne(T1, T2, "canary_corrupted_trap")
+        emitter.nop
+        emitter.lw(T1, 0x3000, T0)
+        emitter.lui(T2, 0xCAFE)
+        emitter.ori(T2, T2, 0xBABE)
+        emitter.bne(T1, T2, "canary_corrupted_trap")
+        emitter.nop
+        emitter.lw(T1, 0x3FFC, T0)
+        emitter.lui(T2, 0xDEAD)
+        emitter.ori(T2, T2, 0xC0DE)
+        emitter.bne(T1, T2, "canary_corrupted_trap")
+        emitter.nop
+        emitter.lui(T0, 0x01F0)
+        emitter.lw(T1, 0, T0)
+        emitter.lui(T2, 0xBEEF)
+        emitter.ori(T2, T2, 0xCAFE)
+        emitter.bne(T1, T2, "canary_corrupted_trap")
+        emitter.nop
+        emitter.jr(RA)
+        emitter.nop
+
+        emitter.label("canary_corrupted_trap")
+        emitter.addiu(SP, SP, -32)
+        emitter.sw(RA, 28, SP)
+        if canary_err_addr > 0_u32
+          emitter.li(A0, canary_err_addr)
+          emitter.call("debug_puts")
+          emitter.li(A0, canary_err_addr)
+          emitter.call("citrine_vm_panic")
+        end
+        emitter.lw(RA, 28, SP)
+        emitter.jr(RA)
+        emitter.addiu(SP, SP, 32)
+      end
+
+      STUB_SET = STUB_NAMES.to_set
+
+      # Maps internal cross-subroutine helper labels to the top-level STUB_NAMES entry that defines them.
+      def self.resolve_stub_owner(label : String) : String?
+        return label if STUB_SET.includes?(label)
+        return "Citrine_FrameAdvance" if label == "Citrine_FrameRetreat"
+        return "Citrine_PointerMalloc" if label == "Citrine_HeapAlloc"
+        return "Citrine_HashNew" if label == "citrine_hash_compute"
+        return "Citrine_StepFibers" if label == "citrine_fiber_exit"
+        return "Citrine_BeginMode3D" if label == "Citrine_Project3D"
+        return "Citrine_RegexMatch" if label.starts_with?("Citrine_Regex")
+        return "Citrine_PeripheralProbe" if label.starts_with?("cio_") || label.starts_with?("fat32_") || label.starts_with?("str_iop_")
+        return "Citrine_NetMacString" if label.starts_with?("net_")
+        return "Citrine_UploadTextureRaw" if label.starts_with?("gs_tex_")
+        return "Citrine_LoadSound" if label.starts_with?("spu_sfx_")
+        nil
+      end
+
+      # Emits a single native API stub on demand
+      def self.emit_single_stub(
+        sname : String,
+        emitter : MipsEmitter,
+        profile : ProgramProfile? = nil,
+        digit_table_addr : UInt32 = 0_u32,
+        sched_addr : UInt32 = 0_u32,
+        button_msg_addrs : Hash(String, UInt32) = Hash(String, UInt32).new,
+        font_table_addr : UInt32 = 0_u32,
+        texture_table_addr : UInt32 = 0_u32,
+      )
+        return if emitter.labels.has_key?(sname)
+        emitter.label(sname)
+        handled = emit_input_stub(sname, emitter, profile, button_msg_addrs) ||
+                  emit_graphics_stub(sname, emitter, profile, digit_table_addr, font_table_addr, texture_table_addr, sched_addr, button_msg_addrs) ||
+                  emit_audio_stub(sname, emitter, profile) ||
+                  emit_gc_stub(sname, emitter, profile) ||
+                  emit_objects_stub(sname, emitter, profile) ||
+                  emit_collections_stub(sname, emitter, profile) ||
+                  emit_strings_stub(sname, emitter, profile) ||
+                  emit_concurrency_stub(sname, emitter, profile, sched_addr) ||
+                  emit_peripherals_stub(sname, emitter, profile)
+
+        unless handled
+          emitter.addiu(SP, SP, -32)
+          emitter.sw(RA, 28, SP)
+          emitter.ori(V0, ZERO, 0)
+          emitter.lw(RA, 28, SP)
+          emitter.jr(RA)
+          emitter.addiu(SP, SP, 32)
+        end
+      end
+
+      # Emits all native API stubs (used for standalone full-symbol runner templates)
       def self.emit_native_stubs(emitter : MipsEmitter, profile : ProgramProfile? = nil, digit_table_addr : UInt32 = 0_u32, sched_addr : UInt32 = 0_u32, button_msg_addrs : Hash(String, UInt32) = Hash(String, UInt32).new, font_table_addr : UInt32 = 0_u32, texture_table_addr : UInt32 = 0_u32)
         STUB_NAMES.each do |sname|
-          emitter.label(sname)
-          handled = emit_input_stub(sname, emitter, profile, button_msg_addrs) ||
-                    emit_graphics_stub(sname, emitter, profile, digit_table_addr, font_table_addr, texture_table_addr, sched_addr, button_msg_addrs) ||
-                    emit_audio_stub(sname, emitter, profile) ||
-                    emit_objects_stub(sname, emitter, profile) ||
-                    emit_collections_stub(sname, emitter, profile) ||
-                    emit_strings_stub(sname, emitter, profile) ||
-                    emit_concurrency_stub(sname, emitter, profile, sched_addr)
-
-          unless handled
-            emitter.addiu(SP, SP, -32)
-            emitter.sw(RA, 28, SP)
-            emitter.ori(V0, ZERO, 0)
-            emitter.lw(RA, 28, SP)
-            emitter.jr(RA)
-            emitter.addiu(SP, SP, 32)
-          end
+          emit_single_stub(sname, emitter, profile, digit_table_addr, sched_addr, button_msg_addrs, font_table_addr, texture_table_addr)
         end
       end
 

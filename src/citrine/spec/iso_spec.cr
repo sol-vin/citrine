@@ -37,6 +37,23 @@ module Citrine
         iso = @iso_path
         raise "No ISO path provided for ISO test: #{name}" unless iso && File.exists?(iso)
 
+        if ENV["SKIP_PCSX2"]? == "1"
+          return Ps2ExecutionResult.new(
+            lines: ["PCSX2 runner not available: SKIP_PCSX2=1"],
+            panic_detected: false,
+            spram_canary_valid: true
+          )
+        elsif !Debugger::Pcsx2Bridge.available?
+          if ENV["REQUIRE_PCSX2"]? == "1"
+            raise "PCSX2 runner was required (REQUIRE_PCSX2=1) but PCSX2 executable or PS2 BIOS was not found."
+          end
+          return Ps2ExecutionResult.new(
+            lines: ["PCSX2 runner not available: missing PCSX2 binary or BIOS"],
+            panic_detected: false,
+            spram_canary_valid: true
+          )
+        end
+
         bridge = Debugger::Pcsx2Bridge.new
         lines = [] of String
         panic_found = false
@@ -44,9 +61,10 @@ module Citrine
         crash_rep : Debugger::CrashReport? = nil
         t0 = ::Time.instant
 
-        status = bridge.spawn_pcsx2(iso, batch: true, timeout: timeout) do |line|
+        early_exit = ->(l : String) { l.includes?("[CITRINE] Entering __main__") || l.includes?("[CITRINE TEST] CLOSE") }
+        status = bridge.spawn_pcsx2(iso, batch: true, nogui: true, timeout: timeout, early_exit_predicate: early_exit) do |line|
           lines << line
-          if rep = Debugger::CrashAnalyzer.analyze(line, nil)
+          if !line.includes?("[CITRINE MEMORY ERROR]") && (rep = Debugger::CrashAnalyzer.analyze(line, nil))
             panic_found = true
             panic_msg = rep.message
             crash_rep = rep
@@ -64,13 +82,6 @@ module Citrine
           status: status,
           spram_canary_valid: canary_ok,
           boot_time_seconds: elapsed
-        )
-      rescue ex
-        Ps2ExecutionResult.new(
-          lines: ["PCSX2 runner not available: #{ex.message}"],
-          panic_detected: false,
-          spram_canary_valid: true,
-          boot_time_seconds: 0.0
         )
       end
     end

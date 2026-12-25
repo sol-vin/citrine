@@ -1,0 +1,893 @@
+require "compiler/crystal/syntax"
+require "./types"
+
+module Citrine
+  class BytecodeCompiler
+    # Pre-pass over class constructors, call sites, and method bodies to infer
+    # `@ivar` field types and method return types idiomatically from Crystal ASTs
+    # without any variable-name substring guessing.
+    private def infer_program_types(program : ParsedProgram)
+      # 1. Infer @ivar types from assignments inside class definitions & methods
+      @classes.each do |cls_name, cls_info|
+        old_cls = @current_class
+        @current_class = cls_info
+        cls_info.methods.each do |m_name, m_def|
+          old_vars = @var_types.dup
+          m_def.args.each do |arg|
+            clean_arg = arg.name.gsub(/^@/, "")
+            if res = arg.restriction
+              t_s = normalize_type_name(res.to_s)
+              @var_types[clean_arg] = t_s
+              if arg.name.starts_with?("@")
+                cls_info.field_types[clean_arg] ||= t_s
+              end
+            elsif def_v = arg.default_value
+              if inf = infer_expr_type(def_v)
+                @var_types[clean_arg] = inf
+                if arg.name.starts_with?("@")
+                  cls_info.field_types[clean_arg] ||= inf
+                end
+              end
+            end
+          end
+          scan_ivar_assignments(m_def.body, cls_info)
+          @var_types = old_vars
+        end
+        @current_class = old_cls
+      end
+
+      # 2. Infer untyped constructor parameter / @ivar types from `ClassName.new(...)` call sites
+      all_roots = program.top_level_nodes + @program_defs.values.map(&.body)
+      all_roots.each do |root|
+        scan_constructor_calls(root)
+      end
+
+      # 3. Propagate inferred @ivar types to synthesized getters and infer method return types
+      2.times do
+        @classes.each do |cls_name, cls_info|
+          old_cls = @current_class
+          @current_class = cls_info
+          cls_info.field_types.each do |fname, ftype|
+            if cls_info.methods.has_key?(fname)
+              cls_info.method_return_types[fname] ||= ftype
+            end
+          end
+          cls_info.methods.each do |m_name, m_def|
+            next if m_name == "initialize" || cls_info.method_return_types.has_key?(m_name)
+            old_vars = @var_types.dup
+            m_def.args.each do |arg|
+              clean_arg = arg.name.gsub(/^@/, "")
+              if res = arg.restriction
+                @var_types[clean_arg] = normalize_type_name(res.to_s)
+              end
+            end
+            if ret_t = infer_expr_type(m_def.body)
+              cls_info.method_return_types[m_name] = ret_t
+            end
+            @var_types = old_vars
+          end
+          @current_class = old_cls
+        end
+      end
+    end
+
+    private def scan_ivar_assignments(node : Crystal::ASTNode?, cls_info : ClassInfo)
+      return unless node
+      case node
+      when Crystal::Expressions
+        node.expressions.each { |e| scan_ivar_assignments(e, cls_info) }
+      when Crystal::Assign
+        if node.target.is_a?(Crystal::InstanceVar)
+          clean = node.target.as(Crystal::InstanceVar).name.gsub(/^@/, "")
+          if inf = infer_expr_type(node.value)
+            cls_info.field_types[clean] ||= inf
+          end
+        elsif node.target.is_a?(Crystal::Var)
+          if inf = infer_expr_type(node.value)
+            @var_types[node.target.as(Crystal::Var).name] = inf
+          end
+        end
+      when Crystal::If
+        scan_ivar_assignments(node.then, cls_info)
+        scan_ivar_assignments(node.else, cls_info)
+      when Crystal::Unless
+        scan_ivar_assignments(node.then, cls_info)
+        scan_ivar_assignments(node.else, cls_info)
+      when Crystal::While
+        scan_ivar_assignments(node.body, cls_info)
+      end
+    end
+
+    private def scan_constructor_calls(node : Crystal::ASTNode?)
+      return unless node
+      case node
+      when Crystal::Expressions
+        node.expressions.each { |e| scan_constructor_calls(e) }
+      when Crystal::Assign
+        if node.target.is_a?(Crystal::Var)
+          if inf = infer_expr_type(node.value)
+            @var_types[node.target.as(Crystal::Var).name] ||= inf
+          end
+        end
+        scan_constructor_calls(node.value)
+      when Crystal::ArrayLiteral
+        node.elements.each { |e| scan_constructor_calls(e) }
+      when Crystal::If
+        scan_constructor_calls(node.cond)
+        scan_constructor_calls(node.then)
+        scan_constructor_calls(node.else)
+      when Crystal::While
+        scan_constructor_calls(node.cond)
+        scan_constructor_calls(node.body)
+      when Crystal::Call
+        node.args.each { |a| scan_constructor_calls(a) }
+        if blk = node.block
+          scan_constructor_calls(blk.body)
+        end
+        if node.name == "new" && (recv = node.obj)
+          cname = normalize_type_name(recv.to_s)
+          if cls_info = (@classes[cname]? || @classes[cname.split("::").last]?)
+            if init_def = cls_info.methods["initialize"]?
+              init_def.args.each_with_index do |param, idx|
+                arg_expr = node.args[idx]?
+                next unless arg_expr
+                if arg_t = infer_expr_type(arg_expr)
+                  clean_p = param.name.gsub(/^@/, "")
+                  if param.name.starts_with?("@") || cls_info.fields.has_key?(clean_p) || cls_info.fields.has_key?("@#{clean_p}")
+                    cls_info.field_types[clean_p] ||= arg_t
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+
+    private def normalize_type_name(raw : String) : String
+      s = raw.strip
+      s = s[2..-1] if s.starts_with?("::")
+      case s
+      when "Bytes"
+        "Slice(UInt8)"
+      when "File::Stream", "Citrine::File::Stream"
+        "FileStream"
+      when "Char"
+        "Char"
+      when "Int", "Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64"
+        "Int32"
+      when "Float", "Float32", "Float64"
+        "Float32"
+      else
+        if s.includes?("->")
+          arrows = s.split("->").map(&.strip)
+          if arrows.size == 2
+            lhs_parts = arrows[0].empty? ? [] of String : arrows[0].gsub(/^\(|\)$/, "").split(",").map { |p| normalize_type_name(p) }
+            rhs_t = normalize_type_name(arrows[1])
+            return "Proc(#{(lhs_parts + [rhs_t]).join(", ")})"
+          end
+        end
+        if paren = s.index('(')
+          if s.ends_with?(")")
+            g_base = s[0...paren].strip
+            if generic_template_exists?(g_base)
+              t_args = split_top_level_type_args(s[(paren + 1)...-1])
+              return ensure_generic_instantiated(g_base, t_args)
+            end
+          elsif s.ends_with?(")?")
+            g_base = s[0...paren].strip
+            if generic_template_exists?(g_base)
+              t_args = split_top_level_type_args(s[(paren + 1)...-2])
+              return "#{ensure_generic_instantiated(g_base, t_args)}?"
+            end
+          end
+        end
+        s
+      end
+    end
+
+    private def raw_container_elem_type(container_type : String?) : String?
+      return nil unless container_type
+      return "UInt8" if container_type == "Bytes"
+      if md = container_type.match(/\A(?:Array|StaticArray|Pointer|Channel|Box|Slice)\((.+)\)\z/)
+        inner = md[1].strip
+        inner = inner[2..-1] if inner.starts_with?("::")
+        inner
+      else
+        nil
+      end
+    end
+
+    private def pointer_element_stride(ptr_type : String?) : Int32
+      case raw_container_elem_type(ptr_type)
+      when "UInt8", "Int8"   then 1
+      when "UInt16", "Int16" then 2
+      else                        4
+      end
+    end
+
+    private def pointer_get_op(ptr_type : String?) : NativeId
+      case raw_container_elem_type(ptr_type)
+      when "Int8"   then NativeId::PointerGetI8
+      when "UInt8"  then NativeId::PointerGetU8
+      when "Int16"  then NativeId::PointerGetI16
+      when "UInt16" then NativeId::PointerGetU16
+      else               NativeId::PointerGet
+      end
+    end
+
+    private def is_nilable_int_type?(t : String?) : Bool
+      return false unless t
+      clean = t.strip
+      clean == "Int32?" || clean == "Int32 | Nil" || clean == "Nil | Int32"
+    end
+
+    private def pointer_is_atomic?(ptr_type : String?) : Bool
+      elem = raw_container_elem_type(ptr_type)
+      return false unless elem
+      ["UInt8", "Int8", "UInt16", "Int16", "Int32", "UInt32", "Int64", "UInt64", "Int", "Float32", "Float64", "Float", "Bool"].includes?(elem)
+    end
+
+    private def is_float_type?(t : String?) : Bool
+      t == "Float32" || t == "Float64" || t == "Float"
+    end
+
+    private def is_ambiguous_number_type?(t : String?) : Bool
+      return false unless t
+      return true if t == "Number"
+      if t.includes?("|")
+        has_int = t.includes?("Int") || t.includes?("Number")
+        has_flt = t.includes?("Float") || t.includes?("Number")
+        return has_int && has_flt
+      end
+      false
+    end
+
+    private def merge_branch_types(t_type : String?, e_type : String?) : String?
+      return e_type if t_type.nil?
+      return t_type if e_type.nil?
+      return t_type if t_type == e_type
+      if t_type == "Nil"
+        return e_type.ends_with?("?") || e_type.includes?("Nil") ? e_type : "#{e_type}?"
+      end
+      if e_type == "Nil"
+        return t_type.ends_with?("?") || t_type.includes?("Nil") ? t_type : "#{t_type}?"
+      end
+      t_num = is_float_type?(t_type) || t_type == "Int32" || is_ambiguous_number_type?(t_type)
+      e_num = is_float_type?(e_type) || e_type == "Int32" || is_ambiguous_number_type?(e_type)
+      return "Number" if t_num && e_num
+      t_type
+    end
+
+    private def is_string_type?(t : String?) : Bool
+      t == "String"
+    end
+
+    private def is_bool_type?(t : String?) : Bool
+      t == "Bool"
+    end
+
+    # In Crystal, only `false` (Bool) and `nil` (Nil) are falsy; all numbers (including 0 and 0.0),
+    # strings, arrays, structs, and non-nilable objects are truthy.
+    private def is_always_truthy_type?(t : String?) : Bool
+      return false if t.nil? || t.empty?
+      return false if t == "Bool" || t == "Nil" || t == "Object" || t == "Value"
+      return false if t.includes?("?") || t.includes?("Nil") || t.includes?("|")
+      t == "Int32" || t == "Float32" || t == "Char" || t == "String" || t.starts_with?("Array") || t.starts_with?("Hash") || t.starts_with?("Tuple") || t.starts_with?("NamedTuple") || t.starts_with?("Slice") || t.starts_with?("Range")
+    end
+
+    private def split_top_level_type_args(inner : String) : Array(String)
+      parts = [] of String
+      depth = 0
+      start = 0
+      inner.each_char_with_index do |ch, i|
+        if ch == '('
+          depth += 1
+        elsif ch == ')'
+          depth -= 1
+        elsif ch == ',' && depth == 0
+          parts << inner[start...i].strip
+          start = i + 1
+        end
+      end
+      parts << inner[start..-1].strip if start <= inner.size
+      parts
+    end
+
+    private def unwrap_element_type(container_type : String?) : String?
+      return nil unless container_type
+      return "Int32" if container_type == "Bytes"
+      if md = container_type.match(/\A(?:Array|StaticArray|Pointer|Channel|Box|Slice|Range)\((.+)\)\z/)
+        parts = split_top_level_type_args(md[1])
+        return normalize_type_name(parts.first) unless parts.empty?
+      elsif md = container_type.match(/\AHash\((.+)\)\z/)
+        parts = split_top_level_type_args(md[1])
+        return normalize_type_name(parts[1]) if parts.size >= 2
+      end
+      nil
+    end
+
+    private def tuple_or_array_elem_type(container_type : String?, index : Int32) : String?
+      return nil unless container_type
+      if md = container_type.match(/\ATuple\((.+)\)\z/)
+        parts = split_top_level_type_args(md[1])
+        return parts[index]?.try { |p| normalize_type_name(p) }
+      end
+      unwrap_element_type(container_type)
+    end
+
+    private def named_tuple_field_type(nt_type : String?, key : String) : String?
+      return nil unless nt_type
+      if md = nt_type.match(/\ANamedTuple\((.+)\)\z/)
+        split_top_level_type_args(md[1]).each do |entry|
+          if colon = entry.index(':')
+            k = entry[0...colon].strip
+            v = entry[(colon + 1)..-1].strip
+            return normalize_type_name(v) if k == key
+          end
+        end
+      end
+      nil
+    end
+
+    private def hash_key_val_types(hash_type : String?) : Tuple(String, String)?
+      return nil unless hash_type
+      if md = hash_type.match(/\AHash\((.+)\)\z/)
+        parts = split_top_level_type_args(md[1])
+        if parts.size >= 2
+          return {normalize_type_name(parts[0]), normalize_type_name(parts[1])}
+        end
+      end
+      nil
+    end
+
+    private def user_type_defines_method?(recv_node : Crystal::ASTNode?, method_name : String) : Bool
+      return false unless recv_node
+      rt = infer_expr_type(recv_node)
+      return false unless rt
+      clean = rt.split("(").first.strip
+      clean = clean[2..-1] if clean.starts_with?("::")
+      curr : String? = clean
+      seen = Set(String).new
+      while curr && !seen.includes?(curr)
+        seen << curr
+        if cls = (@classes[curr]? || @classes[curr.split("::").last]?)
+          return true if cls.methods.has_key?(method_name) || @program_defs.has_key?("#{cls.name}##{method_name}")
+          curr = cls.superclass_name
+        else
+          break
+        end
+      end
+      false
+    end
+
+    private def infer_expr_type(node : Crystal::ASTNode?, depth : Int32 = 0) : String?
+      return nil if node.nil? || depth > 8
+
+      case node
+      when Crystal::NilLiteral, Crystal::Nop
+        "Nil"
+      when Crystal::BoolLiteral, Crystal::Not, Crystal::IsA, Crystal::RespondsTo
+        "Bool"
+      when Crystal::StringLiteral, Crystal::StringInterpolation, Crystal::SymbolLiteral
+        "String"
+      when Crystal::CharLiteral
+        "Char"
+      when Crystal::RegexLiteral
+        "Regex"
+      when Crystal::NumberLiteral
+        if node.kind == :f32 || node.kind == :f64 || node.value.includes?(".")
+          "Float32"
+        else
+          "Int32"
+        end
+      when Crystal::Var
+        if node.name == "self" && (cls = @current_class)
+          cls.name
+        else
+          @var_types[node.name]?.try { |t| normalize_type_name(t) }
+        end
+      when Crystal::Global
+        @var_types[node.name]?.try { |t| normalize_type_name(t) }
+      when Crystal::Self
+        @current_class.try(&.name)
+      when Crystal::InstanceVar
+        clean = node.name.gsub(/^@/, "")
+        if cls = @current_class
+          if ft = cls.field_types[clean]?
+            return normalize_type_name(ft)
+          end
+        end
+        @var_types[node.name]?.try { |t| normalize_type_name(t) }
+      when Crystal::ClassVar
+        raw_scope = @current_class.try(&.name) || @current_namespace || ""
+        scope = raw_scope.split("::").last
+        if cvt = (@class_var_types["#{scope}::#{node.name}"]? || @class_var_types["#{raw_scope}::#{node.name}"]?)
+          return normalize_type_name(cvt)
+        end
+        @var_types[node.name]?.try { |t| normalize_type_name(t) }
+      when Crystal::Path
+        full = node.names.join("::")
+        if vt = @var_types[full]? || @var_types[node.names.last]?
+          return normalize_type_name(vt)
+        end
+        if cnode = @program_constants[full]? || @program_constants[node.names.last]?
+          return infer_expr_type(cnode, depth + 1)
+        end
+        if full == "PI" || full == "Math::PI" || full == "TAU" || full == "Math::TAU" || full == "E" || full == "Math::E" || full.starts_with?("Float32::") || full.starts_with?("Float64::")
+          return "Float32"
+        end
+        if full.starts_with?("Color::") || full.starts_with?("Citrine::Color::")
+          return "Color"
+        end
+        if node.names.size >= 2
+          ename = node.names[0...-1].join("::")
+          return ename if @enums.has_key?(ename)
+        end
+        nil
+      when Crystal::ArrayLiteral
+        if nm = node.name
+          nm_s = nm.to_s.gsub(/^::/, "")
+          if nm_s != "Array" && nm_s != "StaticArray"
+            if nm.is_a?(Crystal::Generic)
+              return normalize_type_name(nm.to_s)
+            elsif generic_template_exists?(nm_s)
+              elem_t = node.of ? normalize_type_name(node.of.to_s) : (infer_expr_type(node.elements.first?, depth + 1) || "Int32")
+              return ensure_generic_instantiated(nm_s, [elem_t])
+            else
+              return normalize_type_name(nm_s)
+            end
+          end
+        end
+        if of_type = node.of
+          "Array(#{normalize_type_name(of_type.to_s)})"
+        elsif first = node.elements.first?
+          if elem_t = infer_expr_type(first, depth + 1)
+            "Array(#{elem_t})"
+          else
+            "Array"
+          end
+        else
+          "Array"
+        end
+      when Crystal::MagicConstant
+        if node.name.magic_line? || node.name.magic_end_line?
+          "Int32"
+        else
+          "String"
+        end
+      when Crystal::SizeOf, Crystal::InstanceSizeOf, Crystal::AlignOf, Crystal::InstanceAlignOf, Crystal::OffsetOf
+        "Int32"
+      when Crystal::TypeOf
+        infer_typeof_string(node)
+      when Crystal::Select
+        node.whens.each do |w|
+          if wt = infer_expr_type(w.body, depth + 1)
+            return wt if wt != "Nil"
+          end
+        end
+        infer_expr_type(node.else, depth + 1)
+      when Crystal::TupleLiteral
+        types = node.elements.map { |el| infer_expr_type(el, depth + 1) || "Object" }
+        "Tuple(#{types.join(", ")})"
+      when Crystal::NamedTupleLiteral
+        entries = node.entries.map { |en| "#{en.key}: #{infer_expr_type(en.value, depth + 1) || "Object"}" }
+        "NamedTuple(#{entries.join(", ")})"
+      when Crystal::HashLiteral
+        if of_entry = node.of
+          "Hash(#{normalize_type_name(of_entry.key.to_s)}, #{normalize_type_name(of_entry.value.to_s)})"
+        elsif first = node.entries.first?
+          kt = infer_expr_type(first.key, depth + 1) || "Object"
+          vt = infer_expr_type(first.value, depth + 1) || "Object"
+          "Hash(#{kt}, #{vt})"
+        else
+          "Hash"
+        end
+      when Crystal::RangeLiteral
+        "Range(#{infer_expr_type(node.from, depth + 1) || "Int32"})"
+      when Crystal::ProcLiteral
+        pdef = node.def
+        arg_ts = pdef.args.map { |a| a.restriction ? normalize_type_name(a.restriction.to_s) : "Object" }
+        ret_t = pdef.return_type ? normalize_type_name(pdef.return_type.to_s) : (infer_expr_type(pdef.body, depth + 1) || "Object")
+        "Proc(#{(arg_ts + [ret_t]).join(", ")})"
+      when Crystal::ProcPointer
+        "Proc"
+      when Crystal::PointerOf
+        "Pointer(#{infer_expr_type(node.exp, depth + 1) || "Int32"})"
+      when Crystal::ExceptionHandler
+        infer_expr_type(node.else || node.body, depth + 1)
+      when Crystal::Expressions
+        infer_expr_type(node.expressions.last?, depth + 1)
+      when Crystal::Assign
+        infer_expr_type(node.value, depth + 1)
+      when Crystal::Cast
+        normalize_type_name(node.to.to_s)
+      when Crystal::NilableCast
+        nt = normalize_type_name(node.to.to_s)
+        nt.ends_with?("?") || nt.includes?("Nil") ? nt : "#{nt}?"
+      when Crystal::If
+        t_type = infer_expr_type(node.then, depth + 1)
+        e_type = infer_expr_type(node.else, depth + 1)
+        merge_branch_types(t_type, e_type)
+      when Crystal::Unless
+        t_type = infer_expr_type(node.then, depth + 1)
+        e_type = infer_expr_type(node.else, depth + 1)
+        merge_branch_types(t_type, e_type)
+      when Crystal::Case
+        node.whens.each do |w|
+          if wt = infer_expr_type(w.body, depth + 1)
+            return wt if wt != "Nil"
+          end
+        end
+        infer_expr_type(node.else, depth + 1)
+      when Crystal::Call
+        infer_call_type(node, depth + 1)
+      else
+        nil
+      end
+    end
+
+    private def infer_call_type(node : Crystal::Call, depth : Int32) : String?
+      obj_s = node.obj ? normalize_type_name(node.obj.to_s) : ""
+
+      # PS2 Hardware Peripherals, File/Dir I/O, VFS, and SMAP Sockets
+      if obj_s == "File" || obj_s == "Citrine::File"
+        case node.name
+        when "read"                                                then return "String"
+        when "read?"                                               then return "String?"
+        when "read_bytes"                                          then return "Slice(UInt8)"
+        when "read_lines"                                          then return "Array(String)"
+        when "write", "size", "read_at"                            then return "Int32"
+        when "exists?", "file?", "directory?", "delete", "delete?" then return "Bool"
+        when "open"
+          if blk = node.block
+            return infer_expr_type(blk.body, depth + 1)
+          end
+          return "FileStream"
+        end
+      elsif obj_s == "VFS" || obj_s == "Citrine::VFS"
+        case node.name
+        when "resolve_lba", "last_optical_lba", "last_optical_lba=", "set_last_optical_lba",
+             "set_active_zone", "active_zone=", "active_zone", "last_resolved_size", "read_sectors"
+          return "Int32"
+        when "install_to_hdd", "hdd_cache_enabled?", "hdd_cache_enabled=", "clear_hdd_cache!", "host_override="
+          return "Bool"
+        end
+      elsif (obj_s == "Float32" || obj_s == "Float") && node.name == "from_bits"
+        return "Float32"
+      elsif node.name == "unsafe_as" && node.args.size == 1
+        return normalize_type_name(node.args[0].to_s)
+      elsif (obj_s == "VideoStream" || obj_s == "Citrine::VideoStream") && (node.name == "open" || node.name == "load")
+        return @classes.has_key?("Citrine::VideoStream") ? "Citrine::VideoStream" : "VideoStream"
+      elsif (obj_s == "Font" || obj_s == "Citrine::Font") && node.name == "load"
+        return @classes.has_key?("Citrine::Font") ? "Citrine::Font" : "Font"
+      elsif obj_s == "Texture" || obj_s == "Citrine::Texture"
+        case node.name
+        when "load"                                        then return "Texture"
+        when "vram_free_blocks", "tbp0", "cbp", "width", "height" then return "Int32"
+        when "valid?"                                      then return "Bool"
+        end
+      elsif (obj_s == "Model" || obj_s == "Citrine::Model") && node.name == "load"
+        return @classes.has_key?("Citrine::Model") ? "Citrine::Model" : "Model"
+      elsif (obj_s.empty? || obj_s == "Citrine") && node.name == "load_model"
+        return @classes.has_key?("Citrine::Model") ? "Citrine::Model" : "Model"
+      elsif (obj_s == "Sound" || obj_s == "Citrine::Sound" || obj_s == "Audio::Sound" || obj_s == "Citrine::Audio::Sound") && node.name == "load"
+        return @classes.has_key?("Citrine::Audio::Sound") ? "Citrine::Audio::Sound" : "Sound"
+      elsif obj_s == "Assets" || obj_s == "Citrine::Assets"
+        case node.name
+        when "texture" then return "Texture"
+        when "model"   then return @classes.has_key?("Citrine::Model") ? "Citrine::Model" : "Model"
+        when "font"    then return @classes.has_key?("Citrine::Font") ? "Citrine::Font" : "Font"
+        when "sound"   then return @classes.has_key?("Citrine::Audio::Sound") ? "Citrine::Audio::Sound" : "Sound"
+        when "enter_zone" then return "Int32"
+        end
+      elsif obj_s == "Dir" || obj_s == "Citrine::Dir"
+        case node.name
+        when "exists?", "mkdir", "mkdir_p" then return "Bool"
+        when "children", "entries"         then return "Array(String)"
+        end
+      elsif obj_s == "MemoryCard" || obj_s == "Citrine::MemoryCard"
+        case node.name
+        when "present?", "formatted?", "format", "write_icon_sys", "save", "exists?", "delete" then return "Bool"
+        when "free_space", "free_bytes", "card_type"                                           then return "Int32"
+        when "save_path"                                                                       then return "String"
+        when "load"                                                                            then return "String?"
+        when "list"                                                                            then return "Array(String)"
+        end
+      elsif obj_s == "HDD" || obj_s == "Citrine::HDD"
+        case node.name
+        when "present?", "format_fat32", "format"                                         then return "Bool"
+        when "total_sectors", "capacity_mb", "free_space_kb", "read_sectors", "write_sectors" then return "Int32"
+        end
+      elsif obj_s == "USB" || obj_s == "Citrine::USB"
+        case node.name
+        when "present?", "keyboard_connected?", "mouse_connected?", "mass_storage_connected?", "format_fat32", "format"
+          return "Bool"
+        when "ohci_revision", "mass_total_sectors", "mass_capacity_mb", "free_space_kb", "read_sectors", "write_sectors", "poll"
+          return "Int32"
+        end
+      elsif obj_s == "Keyboard" || obj_s == "Input::Keyboard" || obj_s == "Citrine::Input::Keyboard"
+        case node.name
+        when "connected?", "key_down?", "key_pressed?", "key_released?" then return "Bool"
+        when "poll", "modifiers"                                        then return "Int32"
+        end
+      elsif obj_s == "Mouse" || obj_s == "Input::Mouse" || obj_s == "Citrine::Input::Mouse"
+        case node.name
+        when "connected?", "button_down?"                    then return "Bool"
+        when "poll", "x", "y", "delta_x", "delta_y", "buttons", "wheel" then return "Int32"
+        end
+      elsif obj_s == "FireWire" || obj_s == "Citrine::FireWire" || obj_s == "ILink" || obj_s == "Citrine::ILink"
+        case node.name
+        when "present?"           then return "Bool"
+        when "controller_version" then return "Int32"
+        end
+      elsif obj_s == "Net" || obj_s == "Citrine::Net"
+        case node.name
+        when "present?", "dhcp!", "configure"                      then return "Bool"
+        when "mac_address", "ip_address", "gateway", "subnet_mask" then return "String"
+        end
+      elsif (obj_s == "UDPSocket" || obj_s == "UdpSocket" || obj_s == "Net::UdpSocket" || obj_s == "Citrine::Net::UdpSocket") && node.name == "new"
+        return "UDPSocket"
+      elsif (obj_s == "TCPSocket" || obj_s == "TcpSocket" || obj_s == "Net::TcpSocket" || obj_s == "Citrine::Net::TcpSocket") && node.name == "new"
+        return "TCPSocket"
+      end
+
+      if node.obj
+        sock_t = infer_expr_type(node.obj, depth)
+        if sock_t == "UDPSocket" || sock_t == "UdpSocket" || sock_t == "Net::UdpSocket" || sock_t == "Citrine::Net::UdpSocket"
+          case node.name
+          when "receive"                     then return "String"
+          when "send_to", "send", "bind", "close" then return "Int32"
+          end
+        elsif sock_t == "TCPSocket" || sock_t == "TcpSocket" || sock_t == "Net::TcpSocket" || sock_t == "Citrine::Net::TcpSocket"
+          case node.name
+          when "receive", "gets"        then return "String"
+          when "connect", "connected?"  then return "Bool"
+          when "send", "<<", "close"    then return "Int32"
+          end
+        end
+      end
+
+      case node.name
+      when "to_s", "strip", "downcase", "upcase", "chomp", "replace", "gsub", "sub", "join", "sprintf", "read_string"
+        return "String"
+      when "chr"
+        return "Char"
+      when "split"
+        return "Array(String)"
+      when "read_f32"
+        return "Float32"
+      when "read_u8", "read_byte", "read_u16", "read_i16", "read_i32", "read_u32", "read_u16_be", "read_i32_be", "read_slice", "tell", "seek"
+        return "Int32"
+      when "eof?", "closed?"
+        return "Bool"
+      when "keys"
+        if kv = hash_key_val_types(infer_expr_type(node.obj, depth))
+          return "Array(#{kv[0]})"
+        end
+        return "Array(String)"
+      when "values"
+        if kv = hash_key_val_types(infer_expr_type(node.obj, depth))
+          return "Array(#{kv[1]})"
+        end
+        return "Array"
+      when "to_a", "compact", "reverse!"
+        unless user_type_defines_method?(node.obj, node.name)
+          rt = infer_expr_type(node.obj, depth)
+          if rt && rt.starts_with?("Range")
+            return "Array(#{unwrap_element_type(rt) || "Int32"})"
+          end
+          return rt || "Array"
+        end
+      when "sort!"
+        return infer_expr_type(node.obj, depth) || "Array" unless user_type_defines_method?(node.obj, node.name)
+      when "round", "floor", "ceil", "trunc"
+        unless user_type_defines_method?(node.obj, node.name)
+          rt = infer_expr_type(node.obj, depth)
+          return is_float_type?(rt) ? "Float32" : "Int32"
+        end
+      when "to_f", "to_f32", "to_f64", "get_delta_time", "get_analog", "analog_x", "analog_y", "left_stick_x", "left_stick_y", "right_stick_x", "right_stick_y"
+        return "Float32"
+      when "player", "pad"
+        return "Controller"
+      when "index", "=~"
+        return "Int32?" unless user_type_defines_method?(node.obj, node.name)
+      when "to_i", "to_i8", "to_i16", "to_i32", "to_i64", "to_u8", "to_u16", "to_u32", "to_u64", "ord", "byte_at", "bytesize", "size", "length", "count", "capacity", "arity", "pos", "address", "heap_size", "free_bytes", "unmapped_bytes", "total_bytes", "<=>", "sign"
+        return "Int32"
+      when "call"
+        rt = infer_expr_type(node.obj, depth)
+        if rt && (md = rt.match(/\AProc\((.+)\)\z/))
+          parts = split_top_level_type_args(md[1])
+          return normalize_type_name(parts.last) unless parts.empty?
+        end
+        return nil
+      when "from_value", "from_value?"
+        return obj_s if @enums.has_key?(obj_s)
+        return nil
+      when "stats"
+        return "GC::Stats" if obj_s == "GC" || obj_s.ends_with?("::GC")
+        return "Int32"
+      when "==", "!=", "<", "<=", ">", ">=", "===", "!", "nil?", "empty?", "includes?", "has_key?", "any?", "all?", "none?", "excludes_end?", "even?", "odd?", "zero?", "positive?", "negative?", "ascii_number?", "ascii_letter?", "ascii_whitespace?", "starts_with?", "ends_with?", "matches?", "button_down?", "button_pressed?", "button_released?", "is_pressed?", "is_down?", "is_released?", "window_open?"
+        return "Bool"
+      when "sin", "cos", "tan", "sqrt", "atan2", "hypot"
+        return "Float32"
+      when "**"
+        lt = infer_expr_type(node.obj, depth)
+        rt = infer_expr_type(node.args.first?, depth)
+        return (is_float_type?(lt) || is_float_type?(rt)) ? "Float32" : "Int32"
+      when "abs", "clamp"
+        return infer_expr_type(node.obj, depth)
+      when "min", "max"
+        if obj_s == "Math" || obj_s.ends_with?("::Math")
+          lt = infer_expr_type(node.args[0]?, depth)
+          rt = infer_expr_type(node.args[1]?, depth)
+          return (is_float_type?(lt) || is_float_type?(rt)) ? "Float32" : (lt || rt || "Int32")
+        end
+        return unwrap_element_type(infer_expr_type(node.obj, depth)) || "Int32"
+      when "sum"
+        return unwrap_element_type(infer_expr_type(node.obj, depth)) || "Int32"
+      when "new"
+        if obj_s == "Bytes" || obj_s == "Slice(UInt8)"
+          return "Slice(UInt8)"
+        elsif obj_s.starts_with?("Slice")
+          if elem = raw_container_elem_type(obj_s)
+            return "Slice(#{elem})"
+          elsif arg_t = infer_expr_type(node.args[1]?, depth)
+            return "Slice(#{arg_t})"
+          end
+          return "Slice(Int32)"
+        elsif obj_s.starts_with?("Hash")
+          return obj_s
+        elsif obj_s.starts_with?("Box") && !generic_template_exists?(obj_s.split("(").first)
+          if elem = unwrap_element_type(obj_s)
+            return "Box(#{elem})"
+          elsif arg_t = infer_expr_type(node.args.first?, depth)
+            return "Box(#{arg_t})"
+          end
+          return "Box"
+        elsif generic_template_exists?(obj_s) && (prog = @program)
+          if tmpl = (prog.generic_structs[obj_s]? || prog.generic_structs[obj_s.split("::").last]?)
+            inferred_targs = (tmpl.type_vars || [] of String).map_with_index do |_, idx|
+              infer_expr_type(node.args[idx]?, depth + 1) || "Int32"
+            end
+            return ensure_generic_instantiated(obj_s, inferred_targs)
+          end
+        end
+        return normalize_type_name(obj_s) unless obj_s.empty?
+      when "malloc", "open"
+        if obj_s == "GC" || obj_s.ends_with?("::GC")
+          return "Pointer(Void)"
+        end
+        return obj_s.starts_with?("Pointer") ? obj_s : "Pointer(Int32)"
+      when "malloc_atomic"
+        return "Pointer(UInt8)"
+      when "box"
+        if elem = unwrap_element_type(obj_s)
+          return "Box(#{elem})"
+        elsif arg_t = infer_expr_type(node.args.first?, depth)
+          return "Box(#{arg_t})"
+        end
+        return "Box"
+      when "unbox"
+        if elem = unwrap_element_type(obj_s)
+          return elem
+        elsif arg_t = infer_expr_type(node.args.first?, depth)
+          return unwrap_element_type(arg_t)
+        end
+        return nil
+      when "[]", "[]?", "first", "last", "pop", "delete", "delete_at", "find", "begin", "end", "fetch", "receive", "try_receive", "value"
+        recv_t = infer_expr_type(node.obj, depth)
+        if recv_t == "String" && (node.name == "[]" || node.name == "[]?")
+          if node.args.size == 2 || node.args.first?.is_a?(Crystal::RangeLiteral) || infer_expr_type(node.args.first?, depth).try(&.starts_with?("Range"))
+            return "String"
+          end
+          return node.name == "[]?" ? "Char?" : "Char"
+        end
+        if recv_t && recv_t.starts_with?("NamedTuple") && (node.name == "[]" || node.name == "[]?")
+          key_arg = node.args.first?
+          key_s = case key_arg
+                  when Crystal::SymbolLiteral then key_arg.value
+                  when Crystal::StringLiteral then key_arg.value
+                  else                             nil
+                  end
+          if key_s && (ft = named_tuple_field_type(recv_t, key_s))
+            return ft
+          end
+        end
+        if recv_t && recv_t.starts_with?("Tuple") && (node.name == "[]" || node.name == "[]?")
+          if node.args.first?.is_a?(Crystal::NumberLiteral)
+            if idx_v = node.args.first.as(Crystal::NumberLiteral).value.to_i?
+              if te = tuple_or_array_elem_type(recv_t, idx_v)
+                return te
+              end
+            end
+          end
+        end
+        if elem_t = unwrap_element_type(recv_t)
+          if node.name == "[]?" && recv_t && (recv_t.starts_with?("Array") || recv_t.starts_with?("Hash") || recv_t.starts_with?("Slice"))
+            return elem_t.ends_with?("?") ? elem_t : "#{elem_t}?"
+          end
+          return elem_t
+        end
+        if recv_t == "Citrine::Audio::Album" || recv_t == "Album" || recv_t == "Audio::Album"
+          return "Track"
+        end
+      when "to_unsafe"
+        recv_t = infer_expr_type(node.obj, depth)
+        if raw_e = raw_container_elem_type(recv_t)
+          return "Pointer(#{raw_e})"
+        end
+        return "Pointer(UInt8)"
+      when "tracks"
+        return "Array(Track)"
+      when "map"
+        if blk = node.block
+          if mapped_t = infer_expr_type(blk.body, depth + 1)
+            return "Array(#{mapped_t})"
+          end
+        end
+        return infer_expr_type(node.obj, depth) || "Array"
+      when "select", "find_all", "reject"
+        rt = infer_expr_type(node.obj, depth)
+        if rt && rt.starts_with?("Range")
+          return "Array(#{unwrap_element_type(rt) || "Int32"})"
+        end
+        return rt || "Array"
+      when "+", "-", "*", "/"
+        if node.args.empty?
+          return infer_expr_type(node.obj, depth)
+        end
+        lt = infer_expr_type(node.obj, depth)
+        rt = infer_expr_type(node.args.first?, depth)
+        if node.name == "+" && (is_string_type?(lt) || is_string_type?(rt))
+          return "String"
+        end
+        if is_float_type?(lt) || is_float_type?(rt)
+          return "Float32"
+        end
+        return lt || rt || "Int32"
+      when "//", "%", "&", "|", "^", "<<", ">>", "&+", "&-", "&*"
+        unless user_type_defines_method?(node.obj, node.name)
+          if node.name == "<<"
+            lt = infer_expr_type(node.obj, depth)
+            return lt if lt && (lt.starts_with?("Array") || lt.includes?("IO"))
+          end
+          return "Int32"
+        end
+      end
+
+      # User class / module method lookup
+      if recv = node.obj
+        if recv_t = infer_expr_type(recv, depth)
+          base_cls = recv_t.split("(").first
+          curr : String? = base_cls
+          seen_cls = Set(String).new
+          while curr && !seen_cls.includes?(curr)
+            seen_cls << curr
+            cls_info = @classes[curr]? || @classes[curr.split("::").last]?
+            if cls_info
+              if mrt = cls_info.method_return_types[node.name]?
+                return normalize_type_name(mrt)
+              end
+              if ft = cls_info.field_types[node.name]?
+                return normalize_type_name(ft)
+              end
+            end
+            curr = cls_info.try(&.superclass_name)
+          end
+        end
+      end
+
+      # Free function lookup
+      cand_fn = obj_s.empty? ? node.name : "#{obj_s}.#{node.name}"
+      if def_node = (@program_defs[cand_fn]? || @program_defs[node.name]?)
+        if rt = def_node.return_type
+          return normalize_type_name(rt.to_s)
+        end
+        return infer_expr_type(def_node.body, depth)
+      end
+
+      nil
+    end
+  end
+end

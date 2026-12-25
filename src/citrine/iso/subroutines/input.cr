@@ -36,30 +36,59 @@ module Citrine
           emitter.andi(V0, V0, 1)
           emitter.jr(RA)
           emitter.nop
-        when "Citrine_GetAnalog"   # A0 = port, A1 = axis (0=LX, 1=LY, 2=RX, 3=RY)
+        when "Citrine_GetAnalog"   # A0 = port, A1 = axis (0=LX, 1=LY, 2=RX, 3=RY) -> V0 = IEEE-754 Float32 (-1.0..1.0)
           emitter.sll(T1, A0, 4)   # port * 16
           emitter.sll(T2, A0, 2)   # port * 4
           emitter.addu(T1, T1, T2) # port * 20
           emitter.lui(T0, 0x7000)
           emitter.addu(T0, T0, T1)
-          emitter.lw(V0, 32, T0)  # load word from 0x70000020
-          emitter.andi(A1, A1, 3) # clamp axis 0..3
-          emitter.sll(T3, A1, 3)  # axis * 8 bits
-          emitter.srlv(V0, V0, T3)
-          emitter.andi(V0, V0, 0xFF) # 8-bit unsigned analog position (0..255)
+          emitter.lw(T2, 32, T0) # load word from 0x70000020 / 0x70000034
+          emitter.beqz(T2, "analog_zero")
+          emitter.nop
+          emitter.andi(A1, A1, 3)
+          emitter.sll(T3, A1, 3)
+          emitter.srlv(T2, T2, T3)
+          emitter.andi(T2, T2, 0xFF)
+          emitter.addiu(T2, T2, -128) # centered -128..+127
+          # Deadzone |T2| < 8 -> 0.0f
+          emitter.bgez(T2, "analog_abs_ok")
+          emitter.move(T4, T2)
+          emitter.subu(T4, ZERO, T2)
+          emitter.label("analog_abs_ok")
+          emitter.sltiu(T4, T4, 8)
+          emitter.bnez(T4, "analog_zero")
+          emitter.nop
+          emitter.mtc1(T2, F1)
+          emitter.cvt_s_w(F1, F1)
+          emitter.lui(T5, 0x3C01)
+          emitter.ori(T5, T5, 0x0204) # 1.0f / 127.0f
+          emitter.mtc1(T5, F2)
+          emitter.mul_s(F0, F1, F2)
+          # Clamp min -1.0f (0xBF800000)
+          emitter.lui(T5, 0xBF80)
+          emitter.mtc1(T5, F3)
+          emitter.c_lt_s(F0, F3)
+          emitter.bc1f("analog_done")
+          emitter.nop
+          emitter.mov_s(F0, F3)
+          emitter.label("analog_done")
+          emitter.mfc1(V0, F0)
+          emitter.jr(RA)
+          emitter.nop
+          emitter.label("analog_zero")
+          emitter.move(V0, ZERO)
           emitter.jr(RA)
           emitter.nop
         when "Citrine_SetRumble" # A0 = port, A1 = small_motor, A2 = large_motor
-          emitter.sll(T1, A0, 4)
-          emitter.sll(T2, A0, 2)
-          emitter.addu(T1, T1, T2)
+          emitter.andi(T1, A0, 1)
+          emitter.sll(T1, T1, 2) # port * 4
           emitter.lui(T0, 0x7000)
           emitter.addu(T0, T0, T1)
           emitter.andi(A1, A1, 1)
           emitter.andi(A2, A2, 0xFF)
           emitter.sll(A2, A2, 8)
           emitter.or_(A1, A1, A2)
-          emitter.sw(A1, 36, T0) # 0x70000024
+          emitter.sw(A1, 0x50, T0) # 0x70000050 + port*4 (isolated from Port 1 buttons at 0x70000024!)
           emitter.move(V0, ZERO)
           emitter.jr(RA)
           emitter.nop

@@ -13,9 +13,11 @@ require "./citrine/cli/new_command"
 require "./citrine/cli/debug_command"
 require "./citrine/cli/tui_dashboard"
 require "./citrine/cli/iso_command"
+require "./citrine/cli/pack_command"
 require "./citrine/cli/test_command"
 require "./citrine/cli/import_command"
 require "./citrine/cli/mem_check_command"
+require "./citrine/cli/inspect_command"
 require "./citrine/docs"
 
 # The `Citrine` module is the primary namespace and entry point for the Citrine PlayStation 2 toolkit.
@@ -99,13 +101,15 @@ module Citrine
     Commands:
       ui, tui                           Launch interactive Opal Terminal Dashboard
       compile <file.cr> [-o <out.cbc>]  Compile Crystal game code to Citrine Bytecode
-      iso <file.cr | file.cbc> [-o iso] Package bytecode into bootable PS2 ISO9660 disc
+      iso <file.cr | file.cbc> [-o iso] Package bytecode into bootable PS2 ISO9660 disc (--map, --loose)
+      pack <dir> [-o <archive.pak>]     Build or inspect 2,048B sector-aligned .PAK archives
       run [file.cr | file.cbc | iso]    Compile, build ISO, and boot in PCSX2
       debug <file.cbc> [--port <port>]  Launch radare2 debugging session on PCSX2 GDB stub
       mem-check [file] [--gdb <port>]   Audit memory leaks, canary integrity, and safety
       test [spec_path | --headless]     Run PS2 automated test suite & headless PCSX2 regression battery
       import <type> <file> [options]    Import & optimize media via Fluorite (video, audio, textures)
       disasm <file.cbc>                 Disassemble bytecode and inspect symbols
+      inspect <elf|iso> [--gif|--disasm] Validate PS2 ELF sections, GS GIF packets, and MIPS code
       monitor [--port <port>]           Connect live telemetry monitor to PS2 / PCSX2
       new <project_name>                Scaffold a new Citrine PS2 project
       version                           Display Citrine version
@@ -134,6 +138,8 @@ module Citrine
       CLI::CompileCommand.run(args[1..])
     when "iso", "build-iso"
       CLI::IsoCommand.run(args[1..])
+    when "pack"
+      CLI::PackCommand.run(args[1..])
     when "run"
       CLI::RunCommand.run(args[1..])
     when "debug"
@@ -146,6 +152,8 @@ module Citrine
       CLI::ImportCommand.run(args[1..])
     when "disasm"
       CLI::DisasmCommand.run(args[1..])
+    when "inspect"
+      CLI::InspectCommand.run(args[1..])
     when "monitor"
       CLI::MonitorCommand.run(args[1..])
     when "new"

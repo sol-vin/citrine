@@ -5,6 +5,59 @@ require "../register_alloc"
 
 module Citrine
   class BytecodeCompiler
+    # Resolves the most specific overloaded function key in `@function_indices` for `base_name`
+    # matching all inferred argument types (`$arity$T0_T1_...`), partial `Any` wildcards, `$arity$T0`, `$arity`, or `base_name`.
+    private def resolve_overloaded_callee(base_name : String, call_args : Array(Crystal::ASTNode), named_count : Int32 = 0) : String?
+      supplied_arity = call_args.size + named_count
+      arg_tags = call_args.map { |a| overload_param_tag(infer_expr_type(a)) }
+
+      if supplied_arity > 0 && call_args.size == supplied_arity
+        exact_key = "#{base_name}$#{supplied_arity}$#{arg_tags.join("_")}"
+        return exact_key if @function_indices.has_key?(exact_key)
+
+        # Match partial wildcard overloads (e.g., `def f(x : Int32, y)` -> `$2$Int32_Any`)
+        prefix = "#{base_name}$#{supplied_arity}$"
+        best_key : String? = nil
+        best_score = -1
+        @function_indices.each_key do |k|
+          next unless k.starts_with?(prefix)
+          suffix = k[prefix.size..-1]
+          parts = suffix.split("_")
+          next unless parts.size == supplied_arity
+          score = 0
+          ok = true
+          parts.each_with_index do |pt, idx|
+            at = arg_tags[idx]
+            if pt == "Any"
+              score += 1
+            elsif pt == at
+              score += 4
+            elsif at == "Any"
+              score += 1
+            else
+              ok = false
+              break
+            end
+          end
+          if ok && score > best_score
+            best_score = score
+            best_key = k
+          end
+        end
+        return best_key if best_key
+
+        if arg_tags[0] != "Any"
+          t0_key = "#{base_name}$#{supplied_arity}$#{arg_tags[0]}"
+          return t0_key if @function_indices.has_key?(t0_key)
+        end
+      end
+
+      arity_key = "#{base_name}$#{supplied_arity}"
+      return arity_key if @function_indices.has_key?(arity_key)
+      return base_name if @function_indices.has_key?(base_name)
+      nil
+    end
+
     private def compile_oop_call(
       node : Crystal::Call,
       allocator : RegisterAllocator,
@@ -13,8 +66,82 @@ module Citrine
       dest : UInt8,
       obj_str : String,
     ) : UInt8?
+      # Exception raising: raise / raise("msg") / raise(CustomError.new("msg"))
+      if node.name == "raise" && (node.obj.nil? || obj_str == "Citrine")
+        exc_reg = if node.args.empty?
+                    er = allocator.alloc_temp
+                    instructions << Instruction.new(Instruction.call_native_raw(er, 0_u8, NativeId::ExcGetCurrent))
+                    er
+                  else
+                    arg0 = node.args[0]
+                    arg0_t = infer_expr_type(arg0)
+                    if is_string_type?(arg0_t) && @classes.has_key?("Exception")
+                      exc_new = Crystal::Call.new(Crystal::Path.new(["Exception"]), "new", [arg0])
+                      compile_node(exc_new, allocator, instructions, fn)
+                    else
+                      compile_node(arg0, allocator, instructions, fn)
+                    end
+                  end
+        instructions << Instruction.new(Instruction.call_native_raw(dest, exc_reg, NativeId::ExcRaise))
+        allocator.free_temp(exc_reg)
+        instructions << Instruction.encode_load_nil(dest)
+        return dest
+      end
+
+      # First-class Proc#call and Proc#arity
+      if node.name == "call" && node.obj && !user_type_defines_method?(node.obj, "call")
+        proc_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+        arg_regs = node.args.map { |a| compile_node(a, allocator, instructions, fn) }
+        seq_base = allocator.alloc_contiguous(arg_regs.size + 2)
+        instructions << Instruction.encode_abc(Opcode::Move, seq_base, proc_reg, 0_u8)
+        instructions << Instruction.encode_load_int((seq_base + 1).to_u8, arg_regs.size.to_u16)
+        arg_regs.each_with_index do |ar, i|
+          instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 2 + i).to_u8, ar, 0_u8)
+        end
+        instructions << Instruction.new(Instruction.call_native_raw(dest, seq_base, NativeId::ProcCall))
+        allocator.free_temp(proc_reg)
+        arg_regs.each { |ar| allocator.free_temp(ar) }
+        (arg_regs.size + 2).times { |i| allocator.free_temp((seq_base + i).to_u8) }
+        return dest
+      end
+
+      if node.name == "arity" && node.obj && node.args.empty? && !user_type_defines_method?(node.obj, "arity")
+        proc_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+        seq_b = allocator.alloc_contiguous(2)
+        instructions << Instruction.encode_abc(Opcode::Move, seq_b, proc_reg, 0_u8)
+        instructions << Instruction.encode_load_int((seq_b + 1).to_u8, 1_u16)
+        instructions << Instruction.new(Instruction.call_native_raw(dest, seq_b, NativeId::ObjectGetField))
+        allocator.free_temp(proc_reg)
+        allocator.free_temp(seq_b)
+        allocator.free_temp((seq_b + 1).to_u8)
+        return dest
+      end
+
+      # Resolve generic constructor: Pair(Int32, String).new(...) or type-inferred Boxed.new(42)
+      eff_obj_str = obj_str
+      if node.name == "new"
+        if node.obj.is_a?(Crystal::Generic)
+          g_node = node.obj.as(Crystal::Generic)
+          g_base = g_node.name.to_s.gsub(/^::/, "")
+          if generic_template_exists?(g_base)
+            eff_obj_str = ensure_generic_instantiated(g_base, g_node.type_vars.map(&.to_s))
+          end
+        elsif generic_template_exists?(obj_str) && (prog = @program)
+          if tmpl = (prog.generic_structs[obj_str]? || prog.generic_structs[obj_str.split("::").last]?)
+            inferred_targs = (tmpl.type_vars || [] of String).map_with_index do |_, idx|
+              infer_expr_type(node.args[idx]?) || "Int32"
+            end
+            eff_obj_str = ensure_generic_instantiated(obj_str, inferred_targs)
+          end
+        else
+          norm_o = normalize_type_name(obj_str)
+          eff_obj_str = norm_o if @classes.has_key?(norm_o)
+        end
+      end
+
       # Class instantiation: Foo.new(...)
-      if @classes.has_key?(obj_str) && node.name == "new"
+      if @classes.has_key?(eff_obj_str) && node.name == "new"
+        obj_str = eff_obj_str
         cls_info = @classes[obj_str]
         if cls_info.is_abstract
           panic_str = "Cannot instantiate abstract class #{obj_str}"
@@ -27,10 +154,29 @@ module Citrine
           allocator.free_temp(p_reg)
           return dest
         end
+        fin_idx : Int32? = nil
+        fin_cls : String? = cls_info.name
+        seen_fin = Set(String).new
+        while fin_cls && !seen_fin.includes?(fin_cls)
+          seen_fin << fin_cls
+          if fidx = @function_indices["#{fin_cls}#finalize"]?
+            fin_idx = fidx
+            break
+          end
+          fin_cls = @classes[fin_cls]?.try(&.superclass_name)
+        end
+
         cid_reg = allocator.alloc_temp
         cnt_reg = allocator.alloc_temp
         is_struct_reg = allocator.alloc_temp
-        instructions << Instruction.encode_load_int(cid_reg, cls_info.class_id.to_u16)
+        if fin_idx && !cls_info.is_struct
+          add_string("citrine:fin:#{cls_info.class_id}:#{fin_idx}")
+          flagged_cid = cls_info.class_id | 0x40000000_u32
+          c_idx = add_constant(ConstValue.new(ConstType::Int32, int_val: flagged_cid.to_i32!, uint_val: flagged_cid))
+          instructions << Instruction.encode_ab_imm(Opcode::LoadConst, cid_reg, c_idx.to_u16)
+        else
+          instructions << Instruction.encode_load_int(cid_reg, cls_info.class_id.to_u16)
+        end
         f_count = cls_info.fields.size > 0 ? cls_info.fields.size : 1
         instructions << Instruction.encode_load_int(cnt_reg, f_count.to_u16)
         instructions << Instruction.encode_load_int(is_struct_reg, cls_info.is_struct ? 1_u16 : 0_u16)
@@ -45,12 +191,39 @@ module Citrine
         allocator.free_temp(is_struct_reg)
         3.times { |i| allocator.free_temp((seq_base + i).to_u8) }
 
-        # Call initialize if present
-        init_name = "#{obj_str}#initialize"
-        if init_idx = @functions.index { |f| f.name == init_name }
-          call_base = allocator.alloc_call_frame(node.args.size + 2)
+        # Apply default property/field initializers (`property hp : Int32 = 100`) before `initialize` runs!
+        cls_info.field_defaults.each do |fname, def_expr|
+          f_idx = cls_info.field_index(fname)
+          dv_reg = compile_node(def_expr, allocator, instructions, fn)
+          seq_d = allocator.alloc_contiguous(3)
+          instructions << Instruction.encode_abc(Opcode::Move, seq_d, dest, 0_u8)
+          instructions << Instruction.encode_load_int((seq_d + 1).to_u8, f_idx.to_u16)
+          instructions << Instruction.encode_abc(Opcode::Move, (seq_d + 2).to_u8, dv_reg, 0_u8)
+          dummy_d = allocator.alloc_temp
+          instructions << Instruction.new(Instruction.call_native_raw(dummy_d, seq_d, NativeId::ObjectSetField))
+          allocator.free_temp(dv_reg)
+          allocator.free_temp(dummy_d)
+          3.times { |i| allocator.free_temp((seq_d + i).to_u8) }
+        end
+
+        # Call initialize if present (walking superclass hierarchy when subclass inherits initialize!)
+        named_cnt = node.named_args.try(&.size) || 0
+        init_name : String? = nil
+        walk_init_cls : String? = obj_str
+        seen_init = Set(String).new
+        while walk_init_cls && !seen_init.includes?(walk_init_cls)
+          seen_init << walk_init_cls
+          if found_init = resolve_overloaded_callee("#{walk_init_cls}#initialize", node.args, named_cnt)
+            init_name = found_init
+            break
+          end
+          walk_init_cls = @classes[walk_init_cls]?.try(&.superclass_name)
+        end
+        if init_name && (init_idx = @function_indices[init_name]?)
+          effective_init_args = bind_call_arguments(node, @program_defs[init_name]?)
+          call_base = allocator.alloc_call_frame(effective_init_args.size + 2)
           instructions << Instruction.encode_abc(Opcode::Move, (call_base + 1).to_u8, dest, 0_u8)
-          node.args.each_with_index do |arg, i|
+          effective_init_args.each_with_index do |arg, i|
             arg_reg = compile_node(arg, allocator, instructions, fn)
             target_reg = (call_base + 2_u8 + i.to_u8).to_u8
             instructions << Instruction.encode_abc(Opcode::Move, target_reg, arg_reg, 0_u8)
@@ -58,28 +231,69 @@ module Citrine
           end
           dummy_dest = call_base
           instructions << Instruction.encode_ab_imm(Opcode::Call, dummy_dest, init_idx.to_u16)
-          (node.args.size + 1).times { |i| allocator.free_temp((call_base + 1_u8 + i.to_u8).to_u8) }
+          (effective_init_args.size + 1).times { |i| allocator.free_temp((call_base + 1_u8 + i.to_u8).to_u8) }
           allocator.free_temp(dummy_dest)
         end
         return dest
       end
 
       # Yield / with self yield block inlining
-      block_target_name : String? = nil
-      if !obj_str.empty?
-        @classes.each do |cname, _|
-          cand = "#{cname}##{node.name}"
-          if @program_defs.has_key?(cand)
-            block_target_name = cand
-            break
+      if block = node.block
+        block_target_name : String? = nil
+        if node.obj
+          if recv_t = infer_expr_type(node.obj)
+            curr_c : String? = recv_t.split("(").first.strip
+            seen_c = Set(String).new
+            while curr_c && !seen_c.includes?(curr_c)
+              seen_c << curr_c
+              short_c = curr_c.split("::").last
+              [curr_c, short_c].each do |cn|
+                cand = "#{cn}##{node.name}"
+                if @program_defs.has_key?(cand)
+                  block_target_name = cand
+                  break
+                end
+              end
+              break if block_target_name
+              curr_c = (@classes[curr_c]? || @classes[short_c]?).try(&.superclass_name)
+            end
+          end
+          if block_target_name.nil? && !obj_str.empty?
+            ["#{obj_str}.#{node.name}", "#{obj_str}::#{node.name}", "#{obj_str}##{node.name}"].each do |cand|
+              if @program_defs.has_key?(cand)
+                block_target_name = cand
+                break
+              end
+            end
+          end
+          if block_target_name.nil? && !obj_str.empty?
+            @classes.each_key do |cname|
+              cand = "#{cname}##{node.name}"
+              if @program_defs.has_key?(cand)
+                block_target_name = cand
+                break
+              end
+            end
+          end
+        elsif cur_cls = @current_class
+          curr_c = cur_cls.name
+          seen_c = Set(String).new
+          while curr_c && !seen_c.includes?(curr_c)
+            seen_c << curr_c
+            cand = "#{curr_c}##{node.name}"
+            if @program_defs.has_key?(cand)
+              block_target_name = cand
+              break
+            end
+            curr_c = @classes[curr_c]?.try(&.superclass_name)
           end
         end
-      end
-      block_target_name ||= node.name if @program_defs.has_key?(node.name)
+        block_target_name ||= node.name if @program_defs.has_key?(node.name)
 
-      if block_target_name && (def_node = @program_defs[block_target_name]?) && (block = node.block)
-        if has_yield_node?(def_node.body)
-          return inline_block_call(node, def_node, block, allocator, instructions, fn)
+        if block_target_name && (def_node = @program_defs[block_target_name]?)
+          if has_yield_node?(def_node.body)
+            return inline_block_call(node, def_node, block, allocator, instructions, fn)
+          end
         end
       end
 
@@ -94,9 +308,11 @@ module Citrine
         # Look up method in ancestor classes
         super_f_idx : Int32? = nil
         curr_sc : String? = sc_name
-        while curr_sc
+        seen_sc = Set(String).new
+        while curr_sc && !seen_sc.includes?(curr_sc)
+          seen_sc << curr_sc
           cand = "#{curr_sc}##{m_name}"
-          if idx = @functions.index { |f| f.name == cand }
+          if idx = @function_indices[cand]?
             super_f_idx = idx
             break
           end
@@ -108,11 +324,16 @@ module Citrine
         end
 
         self_reg = @current_self_reg || allocator.get_local("self") || 0_u8
+        super_args = if node.args.empty? && !node.has_parentheses?
+                       @current_method_arg_names.map { |an| Crystal::Var.new(an).as(Crystal::ASTNode) }
+                     else
+                       node.args
+                     end
 
-        call_base = allocator.alloc_call_frame(node.args.size + 2)
+        call_base = allocator.alloc_call_frame(super_args.size + 2)
         instructions << Instruction.encode_abc(Opcode::Move, (call_base + 1).to_u8, self_reg, 0_u8)
 
-        node.args.each_with_index do |arg, i|
+        super_args.each_with_index do |arg, i|
           arg_reg = compile_node(arg, allocator, instructions, fn)
           target_reg = (call_base + 2_u8 + i.to_u8).to_u8
           instructions << Instruction.encode_abc(Opcode::Move, target_reg, arg_reg, 0_u8)
@@ -121,91 +342,135 @@ module Citrine
 
         dest_call = call_base
         instructions << Instruction.encode_ab_imm(Opcode::Call, dest_call, super_f_idx.to_u16)
-        (node.args.size + 1).times { |i| allocator.free_temp((dest_call + 1_u8 + i.to_u8).to_u8) }
+        (super_args.size + 1).times { |i| allocator.free_temp((dest_call + 1_u8 + i.to_u8).to_u8) }
         instructions << Instruction.encode_abc(Opcode::Move, dest, dest_call, 0_u8)
         allocator.free_temp(dest_call)
         return dest
       end
 
-      # Instance method call: obj.method(args...)
-      if node.obj && !node.obj.is_a?(Crystal::Path)
-        recv_type : String? = nil
-        case recv_node = node.obj
-        when Crystal::Var
-          if recv_node.name == "self" && @current_class
-            recv_type = @current_class.try(&.name)
-          else
-            recv_type = @var_types[recv_node.name]?
-          end
-        when Crystal::Self
-          if @current_class
-            recv_type = @current_class.try(&.name)
-          end
-        when Crystal::Call
-          if (recv_node.name == "new" || recv_node.name == "malloc") && (r_obj = recv_node.obj)
-            recv_type = r_obj.to_s
-          elsif recv_node.name == "as" && recv_node.args.size > 0
-            recv_type = recv_node.args.first.to_s
-          end
-        when Crystal::Cast
-          recv_type = recv_node.to.to_s
-        when Crystal::NilableCast
-          recv_type = recv_node.to.to_s
-        end
+      # Instance method call: obj.method(args...) with polymorphic subclass dispatch
+      if node.obj && !node.obj.is_a?(Crystal::Path) && !(node.obj.is_a?(Crystal::Self) && @current_class.nil?)
+        recv_type = infer_expr_type(node.obj)
 
         matched_method : String? = nil
+        base_cls_info : ClassInfo? = nil
+        exp_args_probe = node.args.any?(&.is_a?(Crystal::Splat)) ? expand_splat_args(node.args) : node.args
+        named_cnt_probe = node.named_args.try(&.size) || 0
         if recv_type
           clean_recv = recv_type.split("(").first.strip
           clean_recv = clean_recv[2..-1] if clean_recv.starts_with?("::")
+          base_cls_info = @classes[clean_recv]? || @classes[clean_recv.split("::").last]?
           curr_cls : String? = clean_recv
-          while curr_cls
-            cand = "#{curr_cls}##{node.name}"
-            if @functions.any? { |f| f.name == cand }
-              matched_method = cand
+          seen_cls = Set(String).new
+          while curr_cls && !seen_cls.includes?(curr_cls)
+            seen_cls << curr_cls
+            if found_m = resolve_overloaded_callee("#{curr_cls}##{node.name}", exp_args_probe, named_cnt_probe)
+              matched_method = found_m
               break
             end
-            curr_cls = @classes[curr_cls]?.try(&.superclass_name)
+            curr_cls = (@classes[curr_cls]? || @classes[curr_cls.split("::").last]?).try(&.superclass_name)
           end
         end
 
-        unless matched_method
-          @classes.each do |cname, _|
-            cand = "#{cname}##{node.name}"
-            if @functions.any? { |f| f.name == cand }
-              matched_method = cand
-              break
+        # Collect overriding subclass candidates (most-derived first) for polymorphic virtual dispatch
+        poly_candidates = [] of Tuple(UInt32, Int32)
+        if base_cls_info
+          subclasses = @classes.values.select do |c|
+            c.class_id != base_cls_info.class_id && c.ancestor_ids(@classes).includes?(base_cls_info.class_id)
+          end
+          subclasses.sort_by! { |c| -c.ancestor_ids(@classes).size }
+          subclasses.each do |sub_c|
+            if (sub_key = resolve_overloaded_callee("#{sub_c.name}##{node.name}", exp_args_probe, named_cnt_probe)) && (sub_f_idx = @function_indices[sub_key]?)
+              poly_candidates << {sub_c.class_id, sub_f_idx} if sub_key != matched_method
             end
           end
-        end
-
-        if matched_method && (f_idx = @functions.index { |f| f.name == matched_method })
-          effective_args = node.args.dup
-          if def_node = @program_defs[matched_method]?
-            raw_params = def_node.args.reject { |a| a.name == "self" }
-            if effective_args.size < raw_params.size
-              raw_params[effective_args.size..-1].each do |param|
-                if def_val = param.default_value
-                  effective_args << def_val
-                end
+        elsif matched_method.nil? && @instance_method_names.includes?(node.name)
+          # Untyped receiver (e.g. element from heterogeneous Array): check all classes implementing #method
+          impl_classes = @classes.values.select { |c| @function_indices.has_key?("#{c.name}##{node.name}") }
+          impl_classes.sort_by! { |c| -c.ancestor_ids(@classes).size }
+          if impl_classes.size == 1
+            matched_method = "#{impl_classes[0].name}##{node.name}"
+          elsif impl_classes.size > 1
+            matched_method = "#{impl_classes.last.name}##{node.name}"
+            impl_classes[0...-1].each do |ic|
+              if ic_idx = @function_indices["#{ic.name}##{node.name}"]?
+                poly_candidates << {ic.class_id, ic_idx}
               end
             end
           end
+        end
+
+        if matched_method && (f_idx = @function_indices[matched_method]?)
+          effective_args = bind_call_arguments(node, @program_defs[matched_method]?)
 
           obj_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
-          call_base = allocator.alloc_call_frame(effective_args.size + 2)
-          dest_call = call_base
-          instructions << Instruction.encode_abc(Opcode::Move, (dest_call + 1).to_u8, obj_reg, 0_u8)
-          allocator.free_temp(obj_reg)
-          effective_args.each_with_index do |arg, i|
-            arg_reg = compile_node(arg, allocator, instructions, fn)
-            target_reg = (dest_call + 2_u8 + i.to_u8).to_u8
-            instructions << Instruction.encode_abc(Opcode::Move, target_reg, arg_reg, 0_u8)
-            allocator.free_temp(arg_reg)
+          arg_regs = effective_args.map { |arg| compile_node(arg, allocator, instructions, fn) }
+
+          if poly_candidates.empty?
+            call_base = allocator.alloc_call_frame(arg_regs.size + 2)
+            dest_call = call_base
+            instructions << Instruction.encode_abc(Opcode::Move, (dest_call + 1).to_u8, obj_reg, 0_u8)
+            arg_regs.each_with_index do |ar, i|
+              instructions << Instruction.encode_abc(Opcode::Move, (dest_call + 2 + i).to_u8, ar, 0_u8)
+            end
+            instructions << Instruction.encode_ab_imm(Opcode::Call, dest_call, f_idx.to_u16)
+            (arg_regs.size + 1).times { |i| allocator.free_temp((dest_call + 1 + i).to_u8) }
+            instructions << Instruction.encode_abc(Opcode::Move, dest, dest_call, 0_u8)
+            allocator.free_temp(dest_call)
+          else
+            end_jumps = [] of Int32
+            poly_candidates.each do |(sub_cid, sub_f_idx)|
+              tid_reg = allocator.alloc_temp
+              instructions << Instruction.encode_load_int(tid_reg, sub_cid.to_u16)
+              seq_base = allocator.alloc_contiguous(2)
+              instructions << Instruction.encode_abc(Opcode::Move, seq_base, obj_reg, 0_u8)
+              instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, tid_reg, 0_u8)
+              chk_reg = allocator.alloc_temp
+              instructions << Instruction.new(Instruction.call_native_raw(chk_reg, seq_base, NativeId::TypeIsA))
+              allocator.free_temp(tid_reg)
+              allocator.free_temp(seq_base)
+              allocator.free_temp((seq_base + 1).to_u8)
+
+              skip_idx = instructions.size
+              instructions << Instruction.encode_jump_if_false(chk_reg, 0_i16)
+              allocator.free_temp(chk_reg)
+
+              call_base = allocator.alloc_call_frame(arg_regs.size + 2)
+              dest_call = call_base
+              instructions << Instruction.encode_abc(Opcode::Move, (dest_call + 1).to_u8, obj_reg, 0_u8)
+              arg_regs.each_with_index do |ar, i|
+                instructions << Instruction.encode_abc(Opcode::Move, (dest_call + 2 + i).to_u8, ar, 0_u8)
+              end
+              instructions << Instruction.encode_ab_imm(Opcode::Call, dest_call, sub_f_idx.to_u16)
+              (arg_regs.size + 1).times { |i| allocator.free_temp((dest_call + 1 + i).to_u8) }
+              instructions << Instruction.encode_abc(Opcode::Move, dest, dest_call, 0_u8)
+              allocator.free_temp(dest_call)
+
+              end_jumps << instructions.size
+              instructions << Instruction.encode_branch(Opcode::Jump, 0_u8, 0_i16)
+              instructions[skip_idx] = Instruction.encode_jump_if_false(chk_reg, (instructions.size - skip_idx - 1).to_i16)
+            end
+
+            # Fallback to base implementation
+            call_base = allocator.alloc_call_frame(arg_regs.size + 2)
+            dest_call = call_base
+            instructions << Instruction.encode_abc(Opcode::Move, (dest_call + 1).to_u8, obj_reg, 0_u8)
+            arg_regs.each_with_index do |ar, i|
+              instructions << Instruction.encode_abc(Opcode::Move, (dest_call + 2 + i).to_u8, ar, 0_u8)
+            end
+            instructions << Instruction.encode_ab_imm(Opcode::Call, dest_call, f_idx.to_u16)
+            (arg_regs.size + 1).times { |i| allocator.free_temp((dest_call + 1 + i).to_u8) }
+            instructions << Instruction.encode_abc(Opcode::Move, dest, dest_call, 0_u8)
+            allocator.free_temp(dest_call)
+
+            end_pos = instructions.size
+            end_jumps.each do |ej|
+              instructions[ej] = Instruction.encode_branch(Opcode::Jump, 0_u8, (end_pos - ej - 1).to_i16)
+            end
           end
-          instructions << Instruction.encode_ab_imm(Opcode::Call, dest_call, f_idx.to_u16)
-          (effective_args.size + 1).times { |i| allocator.free_temp((dest_call + 1_u8 + i.to_u8).to_u8) }
-          instructions << Instruction.encode_abc(Opcode::Move, dest, dest_call, 0_u8)
-          allocator.free_temp(dest_call)
+
+          allocator.free_temp(obj_reg)
+          arg_regs.each { |ar| allocator.free_temp(ar) }
           return dest
         end
       end
@@ -261,33 +526,101 @@ module Citrine
         end
       end
 
-      # Implicit self instance method call: func(args...) within a class instance method
+      # Implicit self instance method call: func(args...) within a class instance method (with virtual dispatch!)
       if node.obj.nil? && (cls = @current_class) && (self_reg = @current_self_reg)
         self_cls : String? = cls.name
         matched_self_method : String? = nil
-        while self_cls
-          cand = "#{self_cls}##{node.name}"
-          if @functions.any? { |f| f.name == cand }
-            matched_self_method = cand
+        exp_self_probe = node.args.any?(&.is_a?(Crystal::Splat)) ? expand_splat_args(node.args) : node.args
+        named_self_cnt = node.named_args.try(&.size) || 0
+        seen_self = Set(String).new
+        while self_cls && !seen_self.includes?(self_cls)
+          seen_self << self_cls
+          if found_sm = resolve_overloaded_callee("#{self_cls}##{node.name}", exp_self_probe, named_self_cnt)
+            matched_self_method = found_sm
             break
           end
           self_cls = @classes[self_cls]?.try(&.superclass_name)
         end
 
-        if matched_self_method && (f_idx = @functions.index { |f| f.name == matched_self_method })
-          call_base = allocator.alloc_call_frame(node.args.size + 2)
-          dest_call = call_base
-          instructions << Instruction.encode_abc(Opcode::Move, (dest_call + 1).to_u8, self_reg, 0_u8)
-          node.args.each_with_index do |arg, i|
-            arg_reg = compile_node(arg, allocator, instructions, fn)
-            target_reg = (dest_call + 2_u8 + i.to_u8).to_u8
-            instructions << Instruction.encode_abc(Opcode::Move, target_reg, arg_reg, 0_u8)
-            allocator.free_temp(arg_reg)
+        if matched_self_method && (f_idx = @function_indices[matched_self_method]?)
+          effective_self_args = bind_call_arguments(node, @program_defs[matched_self_method]?)
+          arg_regs = effective_self_args.map { |arg| compile_node(arg, allocator, instructions, fn) }
+
+          # Check if subclasses of `cls` override `node.name` for polymorphic virtual dispatch on `self`
+          self_poly = [] of Tuple(UInt32, Int32)
+          subclasses = @classes.values.select do |c|
+            c.class_id != cls.class_id && c.ancestor_ids(@classes).includes?(cls.class_id)
           end
-          instructions << Instruction.encode_ab_imm(Opcode::Call, dest_call, f_idx.to_u16)
-          (node.args.size + 1).times { |i| allocator.free_temp((dest_call + 1_u8 + i.to_u8).to_u8) }
-          instructions << Instruction.encode_abc(Opcode::Move, dest, dest_call, 0_u8)
-          allocator.free_temp(dest_call)
+          subclasses.sort_by! { |c| -c.ancestor_ids(@classes).size }
+          subclasses.each do |sub_c|
+            if (sub_key = resolve_overloaded_callee("#{sub_c.name}##{node.name}", exp_self_probe, named_self_cnt)) && (sub_f_idx = @function_indices[sub_key]?)
+              self_poly << {sub_c.class_id, sub_f_idx} if sub_f_idx != f_idx
+            end
+          end
+
+          if self_poly.empty?
+            call_base = allocator.alloc_call_frame(arg_regs.size + 2)
+            dest_call = call_base
+            instructions << Instruction.encode_abc(Opcode::Move, (dest_call + 1).to_u8, self_reg, 0_u8)
+            arg_regs.each_with_index do |ar, i|
+              instructions << Instruction.encode_abc(Opcode::Move, (dest_call + 2 + i).to_u8, ar, 0_u8)
+            end
+            instructions << Instruction.encode_ab_imm(Opcode::Call, dest_call, f_idx.to_u16)
+            (arg_regs.size + 1).times { |i| allocator.free_temp((dest_call + 1 + i).to_u8) }
+            instructions << Instruction.encode_abc(Opcode::Move, dest, dest_call, 0_u8)
+            allocator.free_temp(dest_call)
+          else
+            end_jumps = [] of Int32
+            self_poly.each do |(sub_cid, sub_f_idx)|
+              tid_reg = allocator.alloc_temp
+              instructions << Instruction.encode_load_int(tid_reg, sub_cid.to_u16)
+              seq_base = allocator.alloc_contiguous(2)
+              instructions << Instruction.encode_abc(Opcode::Move, seq_base, self_reg, 0_u8)
+              instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, tid_reg, 0_u8)
+              chk_reg = allocator.alloc_temp
+              instructions << Instruction.new(Instruction.call_native_raw(chk_reg, seq_base, NativeId::TypeIsA))
+              allocator.free_temp(tid_reg)
+              allocator.free_temp(seq_base)
+              allocator.free_temp((seq_base + 1).to_u8)
+
+              skip_idx = instructions.size
+              instructions << Instruction.encode_jump_if_false(chk_reg, 0_i16)
+              allocator.free_temp(chk_reg)
+
+              call_base = allocator.alloc_call_frame(arg_regs.size + 2)
+              dest_call = call_base
+              instructions << Instruction.encode_abc(Opcode::Move, (dest_call + 1).to_u8, self_reg, 0_u8)
+              arg_regs.each_with_index do |ar, i|
+                instructions << Instruction.encode_abc(Opcode::Move, (dest_call + 2 + i).to_u8, ar, 0_u8)
+              end
+              instructions << Instruction.encode_ab_imm(Opcode::Call, dest_call, sub_f_idx.to_u16)
+              (arg_regs.size + 1).times { |i| allocator.free_temp((dest_call + 1 + i).to_u8) }
+              instructions << Instruction.encode_abc(Opcode::Move, dest, dest_call, 0_u8)
+              allocator.free_temp(dest_call)
+
+              end_jumps << instructions.size
+              instructions << Instruction.encode_branch(Opcode::Jump, 0_u8, 0_i16)
+              instructions[skip_idx] = Instruction.encode_jump_if_false(chk_reg, (instructions.size - skip_idx - 1).to_i16)
+            end
+
+            call_base = allocator.alloc_call_frame(arg_regs.size + 2)
+            dest_call = call_base
+            instructions << Instruction.encode_abc(Opcode::Move, (dest_call + 1).to_u8, self_reg, 0_u8)
+            arg_regs.each_with_index do |ar, i|
+              instructions << Instruction.encode_abc(Opcode::Move, (dest_call + 2 + i).to_u8, ar, 0_u8)
+            end
+            instructions << Instruction.encode_ab_imm(Opcode::Call, dest_call, f_idx.to_u16)
+            (arg_regs.size + 1).times { |i| allocator.free_temp((dest_call + 1 + i).to_u8) }
+            instructions << Instruction.encode_abc(Opcode::Move, dest, dest_call, 0_u8)
+            allocator.free_temp(dest_call)
+
+            end_pos = instructions.size
+            end_jumps.each do |ej|
+              instructions[ej] = Instruction.encode_branch(Opcode::Jump, 0_u8, (end_pos - ej - 1).to_i16)
+            end
+          end
+
+          arg_regs.each { |ar| allocator.free_temp(ar) }
           return dest
         end
       end
@@ -299,6 +632,8 @@ module Citrine
                            node.name
                          end
 
+      exp_free_probe = node.args.any?(&.is_a?(Crystal::Splat)) ? expand_splat_args(node.args) : node.args
+      named_free_cnt = node.named_args.try(&.size) || 0
       func_idx = nil
       if !obj_str.empty?
         parts = obj_str.split("::")
@@ -306,7 +641,7 @@ module Citrine
           cand_prefix = parts[i..-1].join("::")
           [".", "::"].each do |sep|
             cand_name = "#{cand_prefix}#{sep}#{node.name}"
-            if idx = @functions.index { |f| f.name == cand_name }
+            if (found_k = resolve_overloaded_callee(cand_name, exp_free_probe, named_free_cnt)) && (idx = @function_indices[found_k]?)
               func_idx = idx
               break
             end
@@ -321,7 +656,7 @@ module Citrine
           cand_prefix = parts[0..(parts.size - 1 - i)].join("::")
           [".", "::"].each do |sep|
             cand_name = "#{cand_prefix}#{sep}#{node.name}"
-            if idx = @functions.index { |f| f.name == cand_name }
+            if (found_k = resolve_overloaded_callee(cand_name, exp_free_probe, named_free_cnt)) && (idx = @function_indices[found_k]?)
               func_idx = idx
               break
             end
@@ -330,9 +665,15 @@ module Citrine
         end
       end
 
-      func_idx ||= @functions.index { |f| f.name == target_func_name } ||
-                   @functions.index { |f| f.name == "#{obj_str}::#{node.name}" } ||
-                   @functions.index { |f| f.name == node.name }
+      if func_idx.nil?
+        [target_func_name, "#{obj_str}::#{node.name}", node.name].each do |cand_b|
+          next if cand_b.starts_with?("::")
+          if (found_k = resolve_overloaded_callee(cand_b, exp_free_probe, named_free_cnt)) && (idx = @function_indices[found_k]?)
+            func_idx = idx
+            break
+          end
+        end
+      end
 
       if func_idx
         func_name = @functions[func_idx].name
@@ -341,17 +682,7 @@ module Citrine
                    @program_defs[target_func_name]? ||
                    @program_defs["#{obj_str}::#{node.name}"]?
 
-        effective_args = node.args.dup
-        if def_node
-          raw_params = def_node.args.reject { |a| a.name == "self" }
-          if effective_args.size < raw_params.size
-            raw_params[effective_args.size..-1].each do |param|
-              if def_val = param.default_value
-                effective_args << def_val
-              end
-            end
-          end
-        end
+        effective_args = bind_call_arguments(node, def_node)
 
         call_base = allocator.alloc_call_frame(effective_args.size + 1)
         dest_call = call_base
@@ -370,6 +701,138 @@ module Citrine
 
       instructions << Instruction.encode_load_nil(dest)
       dest
+    end
+
+    private def expand_splat_args(args : Array(Crystal::ASTNode)) : Array(Crystal::ASTNode)
+      return args.dup unless args.any?(&.is_a?(Crystal::Splat))
+      out = [] of Crystal::ASTNode
+      args.each do |arg|
+        if arg.is_a?(Crystal::Splat)
+          inner = arg.exp
+          while inner.is_a?(Crystal::Expressions) && inner.expressions.size == 1
+            inner = inner.expressions.first
+          end
+          if inner.is_a?(Crystal::TupleLiteral) || inner.is_a?(Crystal::ArrayLiteral)
+            out.concat(inner.elements)
+          elsif (inner_t = infer_expr_type(inner)) && (md = inner_t.match(/\ATuple\((.+)\)\z/))
+            elem_types = split_top_level_type_args(md[1])
+            next if elem_types.empty?
+            @inline_counter += 1
+            tmp_name = "__splat_#{@inline_counter}"
+            @var_types[tmp_name] = inner_t
+            elem_types.size.times do |idx|
+              get_call = Crystal::Call.new(Crystal::Var.new(tmp_name), "[]", [Crystal::NumberLiteral.new(idx)] of Crystal::ASTNode)
+              if idx == 0
+                assign_tmp = Crystal::Assign.new(Crystal::Var.new(tmp_name), inner)
+                out << Crystal::Expressions.new([assign_tmp, get_call] of Crystal::ASTNode)
+              else
+                out << get_call
+              end
+            end
+          else
+            compile_error("Splat argument '*#{inner}' in method call requires a statically-sized Tuple expression", arg)
+          end
+        else
+          out << arg
+        end
+      end
+      out
+    end
+
+    # Binds positional arguments, splat arguments (`*tuple`), variadic rest parameters (`*rest`),
+    # Crystal named arguments (`foo: bar`), and parameter default values into the callee's sequence.
+    private def bind_call_arguments(node : Crystal::Call, def_node : Crystal::Def?) : Array(Crystal::ASTNode)
+      extra_proc_arg : Crystal::ASTNode? = nil
+      if def_node && (barg_def = def_node.block_arg) && !barg_def.name.empty? && !has_yield_node?(def_node.body)
+        if blk = node.block
+          p_args = blk.args.map { |ba| Crystal::Arg.new(ba.name) }
+          extra_proc_arg = Crystal::ProcLiteral.new(Crystal::Def.new("->", p_args, blk.body))
+        elsif ba = node.block_arg
+          extra_proc_arg = ba
+        end
+      elsif ba = node.block_arg
+        extra_proc_arg = ba
+      end
+
+      expanded_args = expand_splat_args(node.args.reject(&.is_a?(Crystal::DoubleSplat)))
+      dsplat_nodes = node.args.select(Crystal::DoubleSplat)
+
+      unless def_node
+        res_args = expanded_args
+        res_args << extra_proc_arg if extra_proc_arg
+        return res_args
+      end
+
+      raw_params = def_node.args.reject { |a| a.name == "self" }
+      supplied_positional = expanded_args
+
+      # Handle variadic rest parameter (`def foo(a, *rest, b)`) if present on def_node
+      has_self_lead = def_node.args.first?.try(&.name) == "self"
+      raw_splat_idx = def_node.splat_index.try { |si| has_self_lead ? si - 1 : si }
+      if raw_splat_idx && raw_splat_idx >= 0 && raw_splat_idx < raw_params.size
+        has_synth_blk = extra_proc_arg && def_node.block_arg.try { |ba| !ba.name.empty? }
+        non_blk_params = has_synth_blk ? raw_params[0...-1] : raw_params
+        post_count = non_blk_params.size - raw_splat_idx - 1
+        post_count = 0 if post_count < 0
+        rest_end = supplied_positional.size - post_count
+        rest_end = raw_splat_idx if rest_end < raw_splat_idx
+        prefix_args = raw_splat_idx > 0 ? supplied_positional[0...::Math.min(raw_splat_idx, supplied_positional.size)] : [] of Crystal::ASTNode
+        rest_elems = rest_end <= supplied_positional.size ? supplied_positional[raw_splat_idx...rest_end] : [] of Crystal::ASTNode
+        suffix_args = rest_end < supplied_positional.size ? supplied_positional[rest_end..-1] : [] of Crystal::ASTNode
+        supplied_positional = prefix_args + [Crystal::ArrayLiteral.new(rest_elems).as(Crystal::ASTNode)] + suffix_args
+      end
+
+      supplied_positional << extra_proc_arg if extra_proc_arg
+      named = node.named_args
+      return supplied_positional if (named.nil? || named.empty?) && dsplat_nodes.empty? && supplied_positional.size >= raw_params.size
+
+      named_map = Hash(String, Crystal::ASTNode).new
+      dsplat_inits = [] of Crystal::ASTNode
+      dsplat_nodes.each do |ds|
+        inner_ds = ds.exp
+        while inner_ds.is_a?(Crystal::Expressions) && inner_ds.expressions.size == 1
+          inner_ds = inner_ds.expressions.first
+        end
+        if inner_ds.is_a?(Crystal::NamedTupleLiteral)
+          inner_ds.entries.each { |en| named_map[en.key] = en.value }
+        elsif (ds_t = infer_expr_type(inner_ds)) && (md = ds_t.match(/\ANamedTuple\((.+)\)\z/))
+          @inline_counter += 1
+          ds_tmp = "__dsplat_#{@inline_counter}"
+          @var_types[ds_tmp] = ds_t
+          dsplat_inits << Crystal::Assign.new(Crystal::Var.new(ds_tmp), inner_ds)
+          entries_meta = split_top_level_type_args(md[1])
+          entries_meta.each do |em|
+            if col = em.index(':')
+              k_name = em[0...col].strip
+              named_map[k_name] = Crystal::Call.new(Crystal::Var.new(ds_tmp), "[]", [Crystal::SymbolLiteral.new(k_name)] of Crystal::ASTNode)
+            end
+          end
+        end
+      end
+      named.try(&.each { |na| named_map[na.name] = na.value })
+
+      bound = Array(Crystal::ASTNode).new(raw_params.size)
+      raw_params.each_with_index do |param, idx|
+        clean_p = param.name.gsub(/^@/, "")
+        ext_p = param.external_name.gsub(/^@/, "")
+        if idx < supplied_positional.size
+          bound << supplied_positional[idx]
+        elsif extra_proc_arg && def_node.block_arg.try(&.name) == clean_p
+          bound << extra_proc_arg
+        elsif named_map.has_key?(clean_p)
+          bound << named_map[clean_p]
+        elsif named_map.has_key?(ext_p)
+          bound << named_map[ext_p]
+        elsif def_val = param.default_value
+          bound << def_val
+        else
+          bound << Crystal::NilLiteral.new
+        end
+      end
+      if !dsplat_inits.empty? && !bound.empty?
+        bound[0] = Crystal::Expressions.new(dsplat_inits + [bound[0]])
+      end
+      bound
     end
   end
 end

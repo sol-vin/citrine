@@ -29,12 +29,9 @@ module Citrine
       end
 
       # IO::Memory methods
-      is_io = (io_obj = node.obj) && (
-        (io_obj.is_a?(Crystal::Var) && @var_types[io_obj.name]?.try { |t| t.includes?("Memory") || t.includes?("IO") }) ||
-        (io_obj.is_a?(Crystal::Call) && io_obj.name == "new" && io_obj.obj.to_s.includes?("Memory")) ||
-        (io_obj.is_a?(Crystal::Var) && (io_obj.name.downcase.includes?("mem") || io_obj.name.downcase.includes?("io")))
-      )
-      if node.obj && is_io && ["to_s", "write_byte", "write", "print", "puts", "rewind", "pos", "clear"].includes?(node.name)
+      io_type = infer_expr_type(node.obj)
+      is_io = io_type.try { |it| it.includes?("Memory") || it == "IO" } == true
+      if node.obj && is_io && ["to_s", "write_byte", "write", "print", "puts", "rewind", "pos", "size", "clear"].includes?(node.name)
         native_op = case node.name
                     when "write_byte"     then NativeId::MemoryIOWriteByte
                     when "write", "print" then NativeId::MemoryIOWrite
@@ -42,10 +39,11 @@ module Citrine
                     when "to_s"           then NativeId::MemoryIOToS
                     when "rewind"         then NativeId::MemoryIORewind
                     when "pos"            then NativeId::MemoryIOPos
+                    when "size"           then NativeId::MemoryIOSize
                     when "clear"          then NativeId::MemoryIOClear
                     else                       nil
                     end
-        if native_op && (node.name == "to_s" || node.name == "rewind" || node.name == "pos" || node.name == "clear" || !node.args.empty?)
+        if native_op && (node.name == "to_s" || node.name == "rewind" || node.name == "pos" || node.name == "size" || node.name == "clear" || !node.args.empty?)
           io_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
           if node.args.empty?
             instr_val = Instruction.call_native_raw(dest, io_reg, native_op)
@@ -66,25 +64,39 @@ module Citrine
         end
       end
 
-      # Pointer value dereference or Enum value getter: ptr.value / enum.value
+      # Pointer value dereference, Box value, or Enum value getter: ptr.value / box.value / enum.value
       if node.name == "value" && node.obj && node.args.empty?
         obj = node.obj.not_nil!
-        is_pointer = (obj.is_a?(Crystal::Var) && @var_types[obj.name]?.try(&.starts_with?("Pointer"))) ||
-                     (obj.is_a?(Crystal::Call) && obj.name == "malloc")
-        if !is_pointer
-          obj_reg = compile_node(obj, allocator, instructions, fn)
-          instructions << Instruction.encode_abc(Opcode::Move, dest, obj_reg, 0_u8)
-          allocator.free_temp(obj_reg)
+        return nil if user_type_defines_method?(obj, "value")
+        recv_t = infer_expr_type(obj)
+        if recv_t && recv_t.starts_with?("Box")
+          ptr_reg = compile_node(obj, allocator, instructions, fn)
+          instr_val = Instruction.call_native_raw(dest, ptr_reg, NativeId::BoxUnbox)
+          instructions << Instruction.new(instr_val)
+          allocator.free_temp(ptr_reg)
           return dest
         end
+        is_pointer = (recv_t && recv_t.starts_with?("Pointer")) ||
+                     (obj.is_a?(Crystal::Call) && (obj.name == "malloc" || obj.name == "malloc_atomic")) ||
+                     obj.is_a?(Crystal::PointerOf)
+        if !is_pointer
+          if recv_t && @enums.has_key?(recv_t)
+            obj_reg = compile_node(obj, allocator, instructions, fn)
+            instructions << Instruction.encode_abc(Opcode::Move, dest, obj_reg, 0_u8)
+            allocator.free_temp(obj_reg)
+            return dest
+          end
+          return nil
+        end
 
+        get_op = pointer_get_op(recv_t)
         ptr_reg = compile_node(obj, allocator, instructions, fn)
         zero_reg = allocator.alloc_temp
         instructions << Instruction.encode_load_int(zero_reg, 0_u16)
         seq_base = allocator.alloc_contiguous(2)
         instructions << Instruction.encode_abc(Opcode::Move, seq_base, ptr_reg, 0_u8)
         instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, zero_reg, 0_u8)
-        instr_val = Instruction.call_native_raw(dest, seq_base, NativeId::PointerGet)
+        instr_val = Instruction.call_native_raw(dest, seq_base, get_op)
         instructions << Instruction.new(instr_val)
         allocator.free_temp(ptr_reg)
         allocator.free_temp(zero_reg)
@@ -94,7 +106,13 @@ module Citrine
       end
 
       # Pointer value assignment: ptr.value = val
-      if node.name == "value=" && node.obj && node.args.size == 1
+      if node.name == "value=" && node.obj && node.args.size == 1 && !user_type_defines_method?(node.obj, "value=")
+        recv_t = infer_expr_type(node.obj)
+        set_op = case pointer_element_stride(recv_t)
+                 when 1 then NativeId::PointerSetU8
+                 when 2 then NativeId::PointerSetU16
+                 else        NativeId::PointerSet
+                 end
         ptr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
         zero_reg = allocator.alloc_temp
         instructions << Instruction.encode_load_int(zero_reg, 0_u16)
@@ -103,7 +121,7 @@ module Citrine
         instructions << Instruction.encode_abc(Opcode::Move, seq_base, ptr_reg, 0_u8)
         instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, zero_reg, 0_u8)
         instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 2).to_u8, val_reg, 0_u8)
-        instr_val = Instruction.call_native_raw(dest, seq_base, NativeId::PointerSet)
+        instr_val = Instruction.call_native_raw(dest, seq_base, set_op)
         instructions << Instruction.new(instr_val)
         allocator.free_temp(ptr_reg)
         allocator.free_temp(zero_reg)
@@ -121,18 +139,94 @@ module Citrine
         return dest
       end
 
-      # Pointer(T).malloc(size)
+      # Pointer(T).malloc(size, [fill_val]) or Pointer(T).malloc(size) { |i| ... }
       if obj_str.starts_with?("Pointer") && node.name == "malloc"
-        size_reg = if node.args.size > 0
-                     compile_node(node.args[0], allocator, instructions, fn)
-                   else
-                     r = allocator.alloc_temp
-                     instructions << Instruction.encode_load_int(r, 1_u16)
-                     r
-                   end
-        instr_val = Instruction.call_native_raw(dest, size_reg, NativeId::PointerMalloc)
-        instructions << Instruction.new(instr_val)
-        allocator.free_temp(size_reg)
+        count_reg = if node.args.size > 0
+                      compile_node(node.args[0], allocator, instructions, fn)
+                    else
+                      r = allocator.alloc_temp
+                      instructions << Instruction.encode_load_int(r, 1_u16)
+                      r
+                    end
+        stride = pointer_element_stride(obj_str)
+        if stride == 4 && pointer_is_atomic?(obj_str)
+          instr_val = Instruction.call_native_raw(dest, count_reg, NativeId::PointerMalloc)
+          instructions << Instruction.new(instr_val)
+        else
+          bytes_reg = if stride == 1
+                        count_reg
+                      else
+                        br = allocator.alloc_temp
+                        st_reg = allocator.alloc_temp
+                        instructions << Instruction.encode_load_int(st_reg, stride.to_u16)
+                        instructions << Instruction.encode_rrr(Opcode::Mul, MulSubOp::MulLo.value, br, count_reg, st_reg)
+                        allocator.free_temp(st_reg)
+                        br
+                      end
+          alloc_op = pointer_is_atomic?(obj_str) ? NativeId::PointerMallocAtomic : NativeId::PointerMallocBytes
+          instr_val = Instruction.call_native_raw(dest, bytes_reg, alloc_op)
+          instructions << Instruction.new(instr_val)
+          allocator.free_temp(bytes_reg) if bytes_reg != count_reg
+        end
+
+        set_op = case stride
+                 when 1 then NativeId::PointerSetU8
+                 when 2 then NativeId::PointerSetU16
+                 else        NativeId::PointerSet
+                 end
+
+        # Optional fill argument: Pointer(T).malloc(size, value) or block initializer Pointer(T).malloc(size) { |i| ... }
+        if node.args.size >= 2 || node.block
+          iter_reg = allocator.alloc_temp
+          instructions << Instruction.encode_load_int(iter_reg, 0_u16)
+          fill_val_static = node.args.size >= 2 ? compile_node(node.args[1], allocator, instructions, fn) : nil
+
+          block_idx_reg = if (blk = node.block) && (ba = blk.args.first?)
+                            allocator.allocate_local(ba.name)
+                          else
+                            nil
+                          end
+
+          loop_start = instructions.size
+          cond_reg = allocator.alloc_temp
+          instructions << Instruction.encode_cmp(CompareSubOp::Lt, cond_reg, iter_reg, count_reg)
+          exit_j = instructions.size
+          instructions << Instruction.encode_jump_if_false(cond_reg, 0_i16)
+
+          elem_val_reg = if blk = node.block
+                           if bir = block_idx_reg
+                             instructions << Instruction.encode_abc(Opcode::Move, bir, iter_reg, 0_u8)
+                           end
+                           compile_node(blk.body, allocator, instructions, fn)
+                         else
+                           fill_val_static.not_nil!
+                         end
+
+          seq_base = allocator.alloc_contiguous(3)
+          instructions << Instruction.encode_abc(Opcode::Move, seq_base, dest, 0_u8)
+          instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, iter_reg, 0_u8)
+          instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 2).to_u8, elem_val_reg, 0_u8)
+          dummy_dst = allocator.alloc_temp
+          instructions << Instruction.new(Instruction.call_native_raw(dummy_dst, seq_base, set_op))
+          allocator.free_temp(dummy_dst)
+          3.times { |k| allocator.free_temp((seq_base + k).to_u8) }
+          allocator.free_temp(elem_val_reg) if node.block
+
+          one_reg = allocator.alloc_temp
+          instructions << Instruction.encode_load_int(one_reg, 1_u16)
+          instructions << Instruction.encode_abc(Opcode::Add, iter_reg, iter_reg, one_reg)
+          allocator.free_temp(one_reg)
+          instructions << Instruction.encode_branch(Opcode::Jump, 0_u8, (loop_start - instructions.size - 1).to_i16)
+          instructions[exit_j] = Instruction.encode_jump_if_false(cond_reg, (instructions.size - exit_j - 1).to_i16)
+
+          allocator.free_temp(cond_reg)
+          allocator.free_temp(iter_reg)
+          if fvs = fill_val_static
+            allocator.free_temp(fvs)
+          end
+        end
+
+        allocator.free_temp(count_reg)
         return dest
       end
 
@@ -145,10 +239,23 @@ module Citrine
                      instructions << Instruction.encode_load_int(r, 1_u16)
                      r
                    end
+        stride = pointer_element_stride(obj_str)
+        bytes_reg = if stride == 1
+                      size_reg
+                    else
+                      br = allocator.alloc_temp
+                      st_reg = allocator.alloc_temp
+                      instructions << Instruction.encode_load_int(st_reg, stride.to_u16)
+                      instructions << Instruction.encode_rrr(Opcode::Mul, MulSubOp::MulLo.value, br, size_reg, st_reg)
+                      allocator.free_temp(st_reg)
+                      allocator.free_temp(size_reg)
+                      br
+                    end
         ptr_reg = allocator.alloc_temp
-        instr_val = Instruction.call_native_raw(ptr_reg, size_reg, NativeId::PointerMalloc)
+        alloc_op = pointer_is_atomic?(obj_str) ? NativeId::PointerMallocAtomic : NativeId::PointerMallocBytes
+        instr_val = Instruction.call_native_raw(ptr_reg, bytes_reg, alloc_op)
         instructions << Instruction.new(instr_val)
-        allocator.free_temp(size_reg)
+        allocator.free_temp(bytes_reg)
 
         old_local_reg : UInt8? = nil
         old_var_type : String? = nil
@@ -159,7 +266,7 @@ module Citrine
           old_local_reg = allocator.local_map[block_arg.name]?
           old_var_type = @var_types[block_arg.name]?
           allocator.local_map[block_arg.name] = ptr_reg
-          @var_types[block_arg.name] = "Pointer"
+          @var_types[block_arg.name] = obj_str
         end
 
         body_dest = compile_node(block.body, allocator, instructions, fn)
@@ -188,8 +295,12 @@ module Citrine
         return dest
       end
 
-      # Pointer(T).new(addr)
-      if obj_str.starts_with?("Pointer") && node.name == "new" && node.args.size > 0
+      # Pointer(T).new(addr) or Pointer(T).null
+      if obj_str.starts_with?("Pointer") && (node.name == "new" || node.name == "null")
+        if node.name == "null" || node.args.empty?
+          instructions << Instruction.encode_load_int(dest, 0_u16)
+          return dest
+        end
         addr_reg = compile_node(node.args[0], allocator, instructions, fn)
         instr_val = Instruction.call_native_raw(dest, addr_reg, NativeId::PointerNew)
         instructions << Instruction.new(instr_val)
@@ -197,8 +308,8 @@ module Citrine
         return dest
       end
 
-      # Box(T).box(val)
-      if obj_str.starts_with?("Box") && node.name == "box" && node.args.size > 0
+      # Box(T).box(val) or Box(T).new(val)
+      if (obj_str == "Box" || obj_str.starts_with?("Box(")) && !generic_template_exists?("Box") && (node.name == "box" || node.name == "new") && node.args.size > 0
         val_reg = compile_node(node.args[0], allocator, instructions, fn)
         instr_val = Instruction.call_native_raw(dest, val_reg, NativeId::BoxNew)
         instructions << Instruction.new(instr_val)
@@ -207,7 +318,7 @@ module Citrine
       end
 
       # Box(T).unbox(ptr)
-      if obj_str.starts_with?("Box") && node.name == "unbox" && node.args.size > 0
+      if (obj_str == "Box" || obj_str.starts_with?("Box(")) && !generic_template_exists?("Box") && node.name == "unbox" && node.args.size > 0
         ptr_reg = compile_node(node.args[0], allocator, instructions, fn)
         instr_val = Instruction.call_native_raw(dest, ptr_reg, NativeId::BoxUnbox)
         instructions << Instruction.new(instr_val)
@@ -286,9 +397,10 @@ module Citrine
         return dest
       end
 
-      # Pointer.free(ptr) or ptr.free
-      if (node.name == "free") && ((obj_str.starts_with?("Pointer") && node.args.size > 0) || node.obj)
-        ptr_target = (obj_str.starts_with?("Pointer") && node.args.size > 0) ? node.args[0] : node.obj.not_nil!
+      # Pointer.free(ptr), GC.free(ptr), or ptr.free
+      is_static_free = (obj_str.starts_with?("Pointer") || obj_str == "GC" || obj_str.ends_with?("::GC")) && node.args.size > 0
+      if (node.name == "free") && (is_static_free || (node.obj && node.args.empty?))
+        ptr_target = is_static_free ? node.args[0] : node.obj.not_nil!
         ptr_reg = compile_node(ptr_target, allocator, instructions, fn)
         seq_base = allocator.alloc_contiguous(1)
         instructions << Instruction.encode_abc(Opcode::Move, seq_base, ptr_reg, 0_u8)
@@ -299,14 +411,79 @@ module Citrine
         return dest
       end
 
-      # GC.collect
-      if (obj_str == "GC" || obj_str.ends_with?("::GC")) && node.name == "collect"
-        zero_reg = allocator.alloc_temp
-        instructions << Instruction.encode_load_int(zero_reg, 0_u16)
-        instr_val = Instruction.call_native_raw(dest, zero_reg, NativeId::GCCycle)
-        instructions << Instruction.new(instr_val)
-        allocator.free_temp(zero_reg)
-        return dest
+      # GC module API: GC.collect, GC.enable, GC.disable, GC.stats, GC.malloc, GC.malloc_atomic, GC.free
+      if obj_str == "GC" || obj_str.ends_with?("::GC")
+        case node.name
+        when "collect"
+          zero_reg = allocator.alloc_temp
+          instructions << Instruction.encode_load_int(zero_reg, 0_u16)
+          instructions << Instruction.new(Instruction.call_native_raw(dest, zero_reg, NativeId::GCCycle))
+          allocator.free_temp(zero_reg)
+          return dest
+        when "enable"
+          zero_reg = allocator.alloc_temp
+          instructions << Instruction.encode_load_int(zero_reg, 0_u16)
+          instructions << Instruction.new(Instruction.call_native_raw(dest, zero_reg, NativeId::GCEnable))
+          allocator.free_temp(zero_reg)
+          return dest
+        when "disable"
+          zero_reg = allocator.alloc_temp
+          instructions << Instruction.encode_load_int(zero_reg, 0_u16)
+          instructions << Instruction.new(Instruction.call_native_raw(dest, zero_reg, NativeId::GCDisable))
+          allocator.free_temp(zero_reg)
+          return dest
+        when "stats"
+          zero_reg = allocator.alloc_temp
+          instructions << Instruction.encode_load_int(zero_reg, 0_u16)
+          instructions << Instruction.new(Instruction.call_native_raw(dest, zero_reg, NativeId::GCStats))
+          allocator.free_temp(zero_reg)
+          return dest
+        when "malloc"
+          sz_reg = node.args.empty? ? begin
+            r = allocator.alloc_temp
+            instructions << Instruction.encode_load_int(r, 16_u16)
+            r
+          end : compile_node(node.args[0], allocator, instructions, fn)
+          instructions << Instruction.new(Instruction.call_native_raw(dest, sz_reg, NativeId::PointerMallocBytes))
+          allocator.free_temp(sz_reg)
+          return dest
+        when "malloc_atomic"
+          sz_reg = node.args.empty? ? begin
+            r = allocator.alloc_temp
+            instructions << Instruction.encode_load_int(r, 16_u16)
+            r
+          end : compile_node(node.args[0], allocator, instructions, fn)
+          instructions << Instruction.new(Instruction.call_native_raw(dest, sz_reg, NativeId::PointerMallocAtomic))
+          allocator.free_temp(sz_reg)
+          return dest
+        when "free"
+          if node.args.size > 0
+            ptr_reg = compile_node(node.args[0], allocator, instructions, fn)
+            seq_base = allocator.alloc_contiguous(1)
+            instructions << Instruction.encode_abc(Opcode::Move, seq_base, ptr_reg, 0_u8)
+            instructions << Instruction.new(Instruction.call_native_raw(dest, seq_base, NativeId::PointerFree))
+            allocator.free_temp(ptr_reg)
+            allocator.free_temp(seq_base)
+            return dest
+          end
+        end
+      end
+
+      # GC::Stats field accessors: stats.heap_size / .free_bytes / .unmapped_bytes / .total_bytes
+      if node.obj && node.args.empty? && ["heap_size", "free_bytes", "unmapped_bytes", "total_bytes"].includes?(node.name)
+        recv_t = infer_expr_type(node.obj)
+        if recv_t == "GC::Stats" || (node.obj.is_a?(Crystal::Call) && node.obj.as(Crystal::Call).name == "stats")
+          f_idx = case node.name
+                  when "heap_size"      then 0_u8
+                  when "free_bytes"     then 1_u8
+                  when "unmapped_bytes" then 2_u8
+                  else                       3_u8
+                  end
+          st_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+          instructions << Instruction.encode_rrr(Opcode::Collection, CollectionSubOp::FieldGet.value, dest, st_reg, f_idx)
+          allocator.free_temp(st_reg)
+          return dest
+        end
       end
 
       nil

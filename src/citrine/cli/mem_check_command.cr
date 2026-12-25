@@ -5,11 +5,15 @@ require "../compiler/bytecode_compiler"
 require "../iso/elf_builder"
 require "../iso/iso_builder"
 require "../debugger/pcsx2_bridge"
+require "../debugger/pine_client"
 require "../debugger/crash_analyzer"
+require "../runtime/memory_map"
 
 module Citrine
   module CLI
     class MemCheckCommand
+      alias MM = Citrine::Runtime::MemoryMap
+
       def self.run(args : Array(String))
         target = args.reject(&.starts_with?("-")).first?
 
@@ -30,7 +34,7 @@ module Citrine
 
         puts "[Citrine MemCheck] Memory Leak & Safety Auditor"
         puts "[Citrine MemCheck] Target ISO: #{iso_path}"
-        puts "[Citrine MemCheck] GDB Stub Port: #{gdb_port}"
+        puts "[Citrine MemCheck] PINE / GDB Port: #{gdb_port}"
         puts "[Citrine MemCheck] Run Timeout: #{timeout_sec}s"
 
         bridge = Debugger::Pcsx2Bridge.new
@@ -41,11 +45,10 @@ module Citrine
           puts "[Citrine MemCheck] Generated radare2 memory audit script: #{r2_script_path}"
         end
 
-        unless bridge.pcsx2_path
-          puts "\n[Citrine MemCheck] Notice: PCSX2 executable not found in standard paths."
-          puts "[Citrine MemCheck] Performing bytecode simulated hardware memory audit..."
-          run_simulated_audit(target || "main.cr")
-          return
+        unless bridge.pcsx2_path && bridge.bios_installed?
+          STDERR.puts "\n[Citrine MemCheck] ERROR: Live PCSX2 executable or PS2 BIOS not found."
+          STDERR.puts "[Citrine MemCheck] Run 'pwsh scripts/setup-dev.ps1' to provision PCSX2 + BIOS before running mem-check."
+          exit(1)
         end
 
         puts "[Citrine MemCheck] Launching PCSX2 in supervised memory auditing mode..."
@@ -58,48 +61,74 @@ module Citrine
         scratch_rewinds = 0
         canary_valid = true
 
-        # In parallel, query GDB stub after emulator warms up
-        canary_checked_via_gdb = false
+        latest_telemetry : Debugger::PineClient::TelemetrySnapshot? = nil
         gdb_canary_val : UInt32? = nil
+        sampling_active = true
 
         spawn do
-          sleep 2.5.seconds
-          if val = bridge.inspect_spram_canary_gdb(gdb_port)
-            canary_checked_via_gdb = true
-            gdb_canary_val = val
-            canary_valid = (val == 0xDEADBEEF_u32)
+          # Wait until CITRINE.ELF enters __main__ (or up to 10s fallback) before sampling PINE
+          waited = 0.0
+          while sampling_active && waited < 10.0
+            break if log_lines.any? { |l| l.includes?("Entering __main__") }
+            sleep 0.05.seconds
+            waited += 0.05
+          end
+
+          if sampling_active
+            sleep 0.6.seconds
+            pine = Debugger::PineClient.new(slot: gdb_port)
+            while sampling_active
+              if snap = pine.read_telemetry
+                if snap.primary_canary != 0_u32 || snap.heap_top != 0_u32
+                  latest_telemetry = snap
+                  gdb_canary_val = snap.primary_canary
+                  canary_valid = false unless snap.canaries_valid?
+                end
+              elsif gdb_canary_val.nil?
+                if val = bridge.inspect_spram_canary_gdb(gdb_port)
+                  gdb_canary_val = val
+                  canary_valid = false unless val == MM::PRIMARY_CANARY_MAGIC
+                end
+              end
+              sleep 0.75.seconds
+            end
           end
         end
 
-        status = bridge.spawn_pcsx2(
-          iso_path: iso_path,
-          batch: true,
-          debugger_gui: false,
-          gdb_port: gdb_port,
-          timeout: timeout_sec.seconds
-        ) do |line|
-          log_lines << line
-          if verbose
-            puts " [PS2] #{line}"
-          end
+        begin
+          bridge.spawn_pcsx2(
+            iso_path: iso_path,
+            batch: true,
+            debugger_gui: false,
+            gdb_port: gdb_port,
+            timeout: timeout_sec.seconds
+          ) do |line|
+            log_lines << line
+            if verbose
+              puts " [PS2] #{line}"
+            end
 
-          if line.includes?("[CITRINE MEMORY ERROR]")
-            memory_errors << line.gsub(/.*\[CITRINE MEMORY ERROR\]\s*/, "").strip
-          elsif line.includes?("[CITRINE PANIC]")
-            panics << line.gsub(/.*\[CITRINE PANIC\]\s*/, "").strip
-          elsif line.includes?("SPRAM Stack Canary Corrupted")
-            canary_valid = false
-          elsif line.includes?("[Citrine Mem]")
-            heap_allocs_reported << line.gsub(/.*\[Citrine Mem\]\s*/, "").strip
-          elsif line.includes?("Rewound per-frame scratch pool")
-            scratch_rewinds += 1
+            if line.includes?("[CITRINE MEMORY ERROR]")
+              memory_errors << line.gsub(/.*\[CITRINE MEMORY ERROR\]\s*/, "").strip
+            elsif line.includes?("[CITRINE PANIC]")
+              panics << line.gsub(/.*\[CITRINE PANIC\]\s*/, "").strip
+            elsif line.includes?("Canary Corrupted")
+              canary_valid = false
+            elsif line.includes?("[Citrine Mem]")
+              heap_allocs_reported << line.gsub(/.*\[Citrine Mem\]\s*/, "").strip
+            elsif line.includes?("Rewound per-frame scratch pool")
+              scratch_rewinds += 1
+            end
           end
+        ensure
+          sampling_active = false
         end
 
         render_report(
           iso_path: iso_path,
           canary_valid: canary_valid,
           gdb_canary: gdb_canary_val,
+          telemetry: latest_telemetry,
           memory_errors: memory_errors,
           panics: panics,
           heap_reports: heap_allocs_reported,
@@ -112,23 +141,16 @@ module Citrine
         end
       end
 
-      private def self.run_simulated_audit(file_path : String)
-        if File.exists?(file_path)
-          src = File.read(file_path)
-          parser = DslParser.new(file_path)
-          prog = parser.parse(src)
-          compiler = BytecodeCompiler.new(file_path)
-          cbc_bytes = compiler.compile(prog)
-          elf_bytes = ElfBuilder.build_default_runner_elf(cbc_bytes)
-          puts "\n[Citrine MemCheck] Bytecode verification: #{cbc_bytes.size} bytes compiled, #{elf_bytes.size} byte ELF generated."
-          puts "[Citrine MemCheck] PASSED: Hardware bytecode compilation completed with 0 memory errors."
-        end
+      private def self.format_canary(actual : UInt32, expected : UInt32) : String
+        status = actual == expected ? "VALID" : "CORRUPTED"
+        sprintf("%s (0x%08X)", status, actual)
       end
 
       private def self.render_report(
         iso_path : String,
         canary_valid : Bool,
         gdb_canary : UInt32?,
+        telemetry : Debugger::PineClient::TelemetrySnapshot?,
         memory_errors : Array(String),
         panics : Array(String),
         heap_reports : Array(String),
@@ -142,19 +164,38 @@ module Citrine
         puts "Target ISO:           #{iso_path}"
         puts "Log Lines Captured:   #{total_lines}"
 
-        canary_str = if gdb_canary
-                       canary_valid ? "VALID (0x#{gdb_canary.to_s(16).upcase} via GDB)" : "CORRUPTED (0x#{gdb_canary.to_s(16).upcase})"
-                     else
-                       canary_valid ? "VALID (0xDEADBEEF)" : "CORRUPTED"
-                     end
-        puts "SPRAM Stack Canary:   #{canary_str}"
+        if snap = telemetry
+          puts "SPRAM Primary Canary: #{format_canary(snap.primary_canary, MM::PRIMARY_CANARY_MAGIC)} @ 0x70000000"
+          puts "SPRAM Mid Canary:     #{format_canary(snap.mid_canary, MM::MID_CANARY_MAGIC)} @ 0x70003000"
+          puts "SPRAM End Canary:     #{format_canary(snap.end_canary, MM::END_CANARY_MAGIC)} @ 0x70003FFC"
+          puts "Main Stack Canary:    #{format_canary(snap.stack_canary, MM::STACK_CANARY_MAGIC)} @ 0x01F00000"
+          puts "Frame Counter:        #{snap.frame_counter} frames"
+          puts sprintf("Managed GC Heap:      %.2f KB live / %.2f KB mapped (%.2f KB free-list)",
+            snap.live_heap_bytes / 1024.0,
+            snap.mapped_heap_bytes / 1024.0,
+            snap.free_bytes / 1024.0)
+          puts sprintf("Cumulative Heap Alloc:%.2f KB across %d GC cycle(s)",
+            snap.gc_total_bytes / 1024.0,
+            snap.gc_cycles)
+          puts sprintf("Scratch Cursor:       0x%08X (Active SPRAM VRegs: %d, Fibers: %d)",
+            snap.scratch_ptr,
+            snap.active_spram_regs,
+            snap.fiber_count)
+        else
+          canary_str = if gdb_canary
+                         canary_valid ? "VALID (0x#{gdb_canary.to_s(16).upcase} via PINE/GDB)" : "CORRUPTED (0x#{gdb_canary.to_s(16).upcase})"
+                       else
+                         canary_valid ? "VALID (0xDEADBEEF)" : "CORRUPTED"
+                       end
+          puts "SPRAM Stack Canary:   #{canary_str}"
+        end
 
         puts "Scratch Pool Status:  #{scratch_rewinds > 0 ? "ACTIVE (#{scratch_rewinds} V-Blank rewinds)" : "NOMINAL"}"
         puts "Memory Safety Faults: #{memory_errors.size}"
         puts "Hardware Panics:      #{panics.size}"
 
         if !heap_reports.empty?
-          puts "\nHeap Telemetry:"
+          puts "\nHeap Telemetry Logs:"
           heap_reports.last(3).each do |rep|
             puts "  • #{rep}"
           end
@@ -244,19 +285,24 @@ module Citrine
         io.puts "e asm.bits = 32"
         io.puts "e dbg.backend = gdb"
 
-        io.puts "\n# Citrine Memory Map"
-        io.puts "f heap.start    = 0x00200000"
-        io.puts "f scratch.start = 0x00400000"
-        io.puts "f spram.canary  = 0x70000000"
+        io.puts "\n# Citrine Memory Map & Hardware Canaries"
+        io.puts "f heap.start       = 0x00A00000"
+        io.puts "f heap.end         = 0x01C00000"
+        io.puts "f scratch.start    = 0x00400000"
+        io.puts "f scratch.end      = 0x00480000"
+        io.puts "f spram.canary     = 0x70000000"
+        io.puts "f spram.mid_canary = 0x70003000"
+        io.puts "f spram.end_canary = 0x70003FFC"
+        io.puts "f stack.canary     = 0x01F00000"
 
-        io.puts "\n# Struct formats"
-        io.puts "pf.citrine_obj ii (dword)class_id (dword)field_count"
+        io.puts "\n# Struct formats (16-byte Citrine Heap Object Header)"
+        io.puts "pf.citrine_obj xxxx (dword)magic_flags (dword)payload_bytes (dword)class_id (dword)field_count"
 
         io.puts "\n# Automated Memory Inspection Macros"
-        io.puts "(ps2_heap_check; pxw 32 @ 0x00200000)"
+        io.puts "(ps2_heap_check; pxw 32 @ 0x00A00000)"
         io.puts "(ps2_scratch_check; pxw 32 @ 0x00400000)"
-        io.puts "(ps2_canary_check; pxw 4 @ 0x70000000)"
-        io.puts "(ps2_obj_dump; pf.citrine_obj @ 0x00200000; pxw 16 @ 0x00200008)"
+        io.puts "(ps2_canary_check; pxw 4 @ 0x70000000; pxw 4 @ 0x70003000; pxw 4 @ 0x70003FFC; pxw 4 @ 0x01F00000)"
+        io.puts "(ps2_obj_dump; pf.citrine_obj @ 0x00A00000; pxw 16 @ 0x00A00010)"
 
         File.write(rc_path, io.to_s)
       end

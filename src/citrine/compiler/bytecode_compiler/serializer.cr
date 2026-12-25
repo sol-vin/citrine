@@ -1,6 +1,7 @@
 require "compiler/crystal/syntax"
 require "./types"
 require "../opcode"
+require "../cbc_container"
 
 module Citrine
   class BytecodeCompiler
@@ -77,67 +78,7 @@ module Citrine
     end
 
     private def serialize_bytecode : Bytes
-      # Ensure all function names are registered in strings table before serialization
-      @functions.each do |fn|
-        add_string(fn.name)
-      end
-
-      io = IO::Memory.new
-
-      # Header
-      io.write(MAGIC.to_slice)
-      io.write_bytes(2_u16, IO::ByteFormat::LittleEndian) # Version 2
-      io.write_bytes(@functions.size.to_u32, IO::ByteFormat::LittleEndian)
-      io.write_bytes(@constants.size.to_u32, IO::ByteFormat::LittleEndian)
-      io.write_bytes(@strings.size.to_u32, IO::ByteFormat::LittleEndian)
-
-      # Strings
-      @strings.each do |s|
-        bytes = s.to_slice
-        io.write_bytes(bytes.size.to_u32, IO::ByteFormat::LittleEndian)
-        io.write(bytes)
-      end
-
-      # Constants
-      @constants.each do |c|
-        io.write_byte(c.type.value)
-        case c.type
-        when ConstType::Int32, ConstType::String
-          io.write_bytes(c.int_val, IO::ByteFormat::LittleEndian)
-        when ConstType::Color
-          io.write_bytes(c.uint_val, IO::ByteFormat::LittleEndian)
-        when ConstType::Float32
-          io.write_bytes(c.float_val, IO::ByteFormat::LittleEndian)
-        when ConstType::Vec2
-          io.write_bytes(c.float_val, IO::ByteFormat::LittleEndian)
-          io.write_bytes(c.float_val2, IO::ByteFormat::LittleEndian)
-        when ConstType::Bool
-          io.write_byte(c.int_val > 0 ? 1_u8 : 0_u8)
-        else
-          io.write_bytes(0_u32, IO::ByteFormat::LittleEndian)
-        end
-      end
-
-      # Function Table & Code
-      current_code_offset = 0_u32
-      @functions.each do |fn|
-        name_idx = add_string(fn.name)
-        io.write_bytes(name_idx.to_u32, IO::ByteFormat::LittleEndian)
-        io.write_byte(fn.argc)
-        io.write_byte(fn.num_registers)
-        io.write_bytes(current_code_offset, IO::ByteFormat::LittleEndian)
-        io.write_bytes(fn.instructions.size.to_u32, IO::ByteFormat::LittleEndian)
-        current_code_offset += fn.instructions.size.to_u32
-      end
-
-      # Instructions
-      @functions.each do |fn|
-        fn.instructions.each do |instr|
-          io.write_bytes(instr.raw, IO::ByteFormat::LittleEndian)
-        end
-      end
-
-      io.to_slice
+      CbcContainer.encode(@functions, @constants, @strings, MAGIC, 2_u16)
     end
   end
 end

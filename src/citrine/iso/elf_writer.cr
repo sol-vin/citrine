@@ -51,8 +51,14 @@ module Citrine
         pad_payload : Bytes? = PadRuntimePayload.bytes,
         rodata_vaddr : UInt32 = 0x00500000_u32,
         splash_payload : Bytes? = nil,
-        splash_vaddr : UInt32 = 0x00220000_u32,
+        splash_vaddr : UInt32 = 0x002C0000_u32,
       ) : Bytes
+        if text_data.size.to_u32 > 0x00180000_u32
+          raise "ELF .text segment (#{text_data.size} bytes) exceeds 1.5 MB limit"
+        end
+        if rodata_data.size.to_u32 > 0x00300000_u32
+          raise "ELF .rodata segment (#{rodata_data.size} bytes) exceeds 3.0 MB limit"
+        end
         # .strtab
         strtab = IO::Memory.new
         strtab.write_byte(0_u8)
@@ -160,7 +166,7 @@ module Citrine
         io.write_bytes(0x1000_u32, IO::ByteFormat::LittleEndian)
 
         if pp = pad_payload
-          # PH 1: Pad Driver Runtime (.pad at 0x00180000)
+          # PH 1: Pad Driver Runtime (.pad at 0x00480000)
           io.write_bytes(PT_LOAD, IO::ByteFormat::LittleEndian)
           io.write_bytes(offset_pad, IO::ByteFormat::LittleEndian)
           io.write_bytes(PadRuntimePayload::VADDR, IO::ByteFormat::LittleEndian)
@@ -195,6 +201,9 @@ module Citrine
 
         # Data (.data)
         data_vaddr = ((rodata_vaddr + rodata_data.size.to_u32 + 0xFFF) & ~0xFFF_u32)
+        if data_vaddr + data_data.size.to_u32 > 0x00800000_u32
+          raise "ELF .rodata + .data segments (ending at 0x#{(data_vaddr + data_data.size.to_u32).to_s(16)}) exceed 0x00800000 GIF DMA boundary"
+        end
 
         io.write_bytes(PT_LOAD, IO::ByteFormat::LittleEndian)
         io.write_bytes(offset_data, IO::ByteFormat::LittleEndian)

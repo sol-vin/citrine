@@ -241,7 +241,7 @@ module Citrine
           compiler = BytecodeCompiler.new("#{@name}.cr")
           bytes = compiler.compile(prog)
 
-          Citrine::IsoBuilder.build(dest_iso_path, bytes)
+          Citrine::IsoBuilder.build(dest_iso_path, bytes, boot_screen: prog.boot_screen)
         end
 
         # Verifies actual test execution results against declared expectations.

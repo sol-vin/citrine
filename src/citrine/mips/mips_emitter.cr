@@ -11,6 +11,10 @@ module Citrine
     K0 = 26; K1 = 27
     GP = 28; SP = 29; FP = 30; RA = 31
 
+    # COP1 Single-Precision FPU Registers ($f0..$f15)
+    F0 = 0; F1 = 1; F2 = 2; F3 = 3; F4 = 4; F5 = 5; F6 = 6; F7 = 7
+    F8 = 8; F9 = 9; F10 = 10; F11 = 11; F12 = 12; F13 = 13; F14 = 14; F15 = 15
+
     # Emotion Engine MIPS R5900 Instruction Emitter
     class MipsEmitter
       property base_vaddr : UInt32
@@ -131,6 +135,10 @@ module Citrine
         emit((0x24_u32 << 26) | (base.to_u32 << 21) | (rt.to_u32 << 16) | ((offset & 0xFFFF).to_u32))
       end
 
+      def lh(rt : Int32, offset : Int32, base : Int32)
+        emit((0x21_u32 << 26) | (base.to_u32 << 21) | (rt.to_u32 << 16) | ((offset & 0xFFFF).to_u32))
+      end
+
       def lhu(rt : Int32, offset : Int32, base : Int32)
         emit((0x25_u32 << 26) | (base.to_u32 << 21) | (rt.to_u32 << 16) | ((offset & 0xFFFF).to_u32))
       end
@@ -152,11 +160,11 @@ module Citrine
       end
 
       def slti(rt : Int32, rs : Int32, imm : Int32)
-        emit((0x0A_u32 << 26) | (rs.to_u32 << 21) | (rt.to_u32 << 16) | (imm.to_u32 & 0xFFFF))
+        emit((0x0A_u32 << 26) | (rs.to_u32 << 21) | (rt.to_u32 << 16) | ((imm & 0xFFFF).to_u32))
       end
 
       def sltiu(rt : Int32, rs : Int32, imm : Int32)
-        emit((0x0B_u32 << 26) | (rs.to_u32 << 21) | (rt.to_u32 << 16) | (imm.to_u32 & 0xFFFF))
+        emit((0x0B_u32 << 26) | (rs.to_u32 << 21) | (rt.to_u32 << 16) | ((imm & 0xFFFF).to_u32))
       end
 
       def subu(rd : Int32, rs : Int32, rt : Int32)
@@ -183,8 +191,93 @@ module Citrine
         emit((rd.to_u32 << 11) | 0x10_u32)
       end
 
+      def div_s(rs : Int32, rt : Int32)
+        emit((rs.to_u32 << 21) | (rt.to_u32 << 16) | 0x1A_u32)
+      end
+
       def divu(rs : Int32, rt : Int32)
         emit((rs.to_u32 << 21) | (rt.to_u32 << 16) | 0x1B_u32)
+      end
+
+      # --- Emotion Engine COP1 Single-Precision IEEE-754 FPU Instructions ---
+
+      def mtc1(rt : Int32, fs : Int32)
+        emit((0x11_u32 << 26) | (0x04_u32 << 21) | (rt.to_u32 << 16) | (fs.to_u32 << 11))
+      end
+
+      def mfc1(rt : Int32, fs : Int32)
+        emit((0x11_u32 << 26) | (0x00_u32 << 21) | (rt.to_u32 << 16) | (fs.to_u32 << 11))
+      end
+
+      def lwc1(ft : Int32, offset : Int32, base : Int32)
+        emit((0x31_u32 << 26) | (base.to_u32 << 21) | (ft.to_u32 << 16) | ((offset & 0xFFFF).to_u32))
+      end
+
+      def swc1(ft : Int32, offset : Int32, base : Int32)
+        emit((0x39_u32 << 26) | (base.to_u32 << 21) | (ft.to_u32 << 16) | ((offset & 0xFFFF).to_u32))
+      end
+
+      def add_s(fd : Int32, fs : Int32, ft : Int32)
+        emit((0x11_u32 << 26) | (0x10_u32 << 21) | (ft.to_u32 << 16) | (fs.to_u32 << 11) | (fd.to_u32 << 6) | 0x00_u32)
+      end
+
+      def sub_s(fd : Int32, fs : Int32, ft : Int32)
+        emit((0x11_u32 << 26) | (0x10_u32 << 21) | (ft.to_u32 << 16) | (fs.to_u32 << 11) | (fd.to_u32 << 6) | 0x01_u32)
+      end
+
+      def mul_s(fd : Int32, fs : Int32, ft : Int32)
+        emit((0x11_u32 << 26) | (0x10_u32 << 21) | (ft.to_u32 << 16) | (fs.to_u32 << 11) | (fd.to_u32 << 6) | 0x02_u32)
+      end
+
+      def div_s_fpu(fd : Int32, fs : Int32, ft : Int32)
+        emit((0x11_u32 << 26) | (0x10_u32 << 21) | (ft.to_u32 << 16) | (fs.to_u32 << 11) | (fd.to_u32 << 6) | 0x03_u32)
+      end
+
+      # Note: On PS2 R5900 COP1, SQRT.S places source register in `ft` (bits [20:16])!
+      def sqrt_s(fd : Int32, ft : Int32)
+        emit((0x11_u32 << 26) | (0x10_u32 << 21) | (ft.to_u32 << 16) | (fd.to_u32 << 6) | 0x04_u32)
+      end
+
+      def abs_s(fd : Int32, fs : Int32)
+        emit((0x11_u32 << 26) | (0x10_u32 << 21) | (fs.to_u32 << 11) | (fd.to_u32 << 6) | 0x05_u32)
+      end
+
+      def mov_s(fd : Int32, fs : Int32)
+        emit((0x11_u32 << 26) | (0x10_u32 << 21) | (fs.to_u32 << 11) | (fd.to_u32 << 6) | 0x06_u32)
+      end
+
+      def neg_s(fd : Int32, fs : Int32)
+        emit((0x11_u32 << 26) | (0x10_u32 << 21) | (fs.to_u32 << 11) | (fd.to_u32 << 6) | 0x07_u32)
+      end
+
+      def cvt_w_s(fd : Int32, fs : Int32)
+        emit((0x11_u32 << 26) | (0x10_u32 << 21) | (fs.to_u32 << 11) | (fd.to_u32 << 6) | 0x24_u32)
+      end
+
+      def cvt_s_w(fd : Int32, fs : Int32)
+        emit((0x11_u32 << 26) | (0x14_u32 << 21) | (fs.to_u32 << 11) | (fd.to_u32 << 6) | 0x20_u32)
+      end
+
+      def c_eq_s(fs : Int32, ft : Int32)
+        emit((0x11_u32 << 26) | (0x10_u32 << 21) | (ft.to_u32 << 16) | (fs.to_u32 << 11) | 0x32_u32)
+      end
+
+      def c_lt_s(fs : Int32, ft : Int32)
+        emit((0x11_u32 << 26) | (0x10_u32 << 21) | (ft.to_u32 << 16) | (fs.to_u32 << 11) | 0x34_u32)
+      end
+
+      def c_le_s(fs : Int32, ft : Int32)
+        emit((0x11_u32 << 26) | (0x10_u32 << 21) | (ft.to_u32 << 16) | (fs.to_u32 << 11) | 0x36_u32)
+      end
+
+      def bc1f(target_label : String)
+        @fixups << {@words.size, target_label, :bc1f}
+        emit((0x11_u32 << 26) | (0x08_u32 << 21))
+      end
+
+      def bc1t(target_label : String)
+        @fixups << {@words.size, target_label, :bc1t}
+        emit((0x11_u32 << 26) | (0x08_u32 << 21) | (0x01_u32 << 16))
       end
 
       def move(rd : Int32, rs : Int32)
@@ -360,6 +453,8 @@ module Citrine
           rt == 0x00_u32 || rt == 0x01_u32 || rt == 0x11_u32
         when 0x02, 0x03, 0x04, 0x05, 0x06, 0x07 # j, jal, beq, bne, blez, bgtz
           true
+        when 0x11 # COP1: bc1f, bc1t (rs == 0x08)
+          ((word >> 21) & 0x1F) == 0x08_u32
         else
           false
         end
@@ -486,11 +581,10 @@ module Citrine
         return false if is_branch_or_jump?(cand_word)
 
         cand_opcode = (cand_word >> 26) & 0x3F
-        return false if cand_opcode == 0x10 || cand_opcode == 0x12 # COP0, COP2
+        return false if cand_opcode == 0x10 || cand_opcode == 0x11 || cand_opcode == 0x12 || cand_opcode == 0x31 || cand_opcode == 0x39 # COP0, COP1, COP2, lwc1, swc1
         if cand_opcode == 0x00
           funct = cand_word & 0x3F
-          return false if funct == 0x0C || funct == 0x0D # syscall, break
-          return false if cand_word == 0x0000040F_u32    # sync.p
+          return false if funct == 0x0C || funct == 0x0D || funct == 0x0F # syscall, break, sync.l / sync.p
         end
 
         branch_reads = branch_reads_registers(branch_word)
@@ -521,7 +615,7 @@ module Citrine
             @words[idx] = 0x08000000_u32 | ((target_vaddr >> 2) & 0x03FFFFFF_u32)
           when :jal
             @words[idx] = 0x0C000000_u32 | ((target_vaddr >> 2) & 0x03FFFFFF_u32)
-          when :bnez, :beqz, :bne, :beq, :bgez, :bltz, :bgtz, :blez, :bal
+          when :bnez, :beqz, :bne, :beq, :bgez, :bltz, :bgtz, :blez, :bal, :bc1f, :bc1t
             offset_bytes = target_vaddr.to_i32 - (inst_vaddr.to_i32 + 4)
             offset_insts = offset_bytes // 4
             @words[idx] = (@words[idx] & 0xFFFF0000_u32) | ((offset_insts & 0xFFFF).to_u32)

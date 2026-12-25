@@ -1,0 +1,90 @@
+require "../compiler/opcode"
+require "../compiler/cbc_container"
+
+module Citrine
+  module ISO
+    struct ProfileConstEntry
+      getter type : UInt8
+      getter u32_val : UInt32
+      getter str_val : String
+      getter f32_val : Float32
+
+      def initialize(@type : UInt8, @u32_val : UInt32 = 0_u32, @str_val : String = "", @f32_val : Float32 = 0.0_f32)
+      end
+    end
+
+    # Lightweight static metadata manifest extracted directly from a `.cbc` binary
+    # without executing or pre-simulating any user code on the host machine.
+    class ProgramProfile
+      property strings : Array(String)
+      property constants : Array(ProfileConstEntry)
+      property inline_asm_words : Array(UInt32)
+      property has_button_checks : Bool
+      property is_inline_assembly : Bool
+      property has_audio : Bool
+      property num_tracks : Int32
+      property bank_dur_ms : UInt32
+      property frames_per_bank : UInt32
+      property boot_screen : Bool
+      property has_peripherals : Bool
+
+      def initialize(
+        @strings = [] of String,
+        @constants = [] of ProfileConstEntry,
+        @inline_asm_words = [] of UInt32,
+        @has_button_checks = false,
+        @is_inline_assembly = false,
+        @has_audio = false,
+        @num_tracks = 1,
+        @bank_dur_ms = 1195_u32,
+        @frames_per_bank = 72_u32,
+        @boot_screen = true,
+        @has_peripherals = false,
+      )
+      end
+
+      def self.from_cbc(bytes : Bytes?) : ProgramProfile
+        profile = new
+        decoded = CbcContainer.decode(bytes)
+        return profile unless decoded
+
+        decoded.strings.each do |s|
+          profile.strings << s
+          if s == "citrine:boot_screen:false"
+            profile.boot_screen = false
+          elsif s == "citrine:boot_screen:true"
+            profile.boot_screen = true
+          end
+        end
+
+        decoded.constants.each do |ce|
+          profile.constants << ProfileConstEntry.new(ce.raw_type, ce.u32_val, ce.str_val, ce.f32_val)
+        end
+
+        decoded.raw_instructions.each do |raw|
+          instr = Instruction.new(raw)
+          case instr.opcode
+          when Opcode::InlineAsm
+            profile.is_inline_assembly = true
+            cidx = instr.imm16.to_i32
+            if c = profile.constants[cidx]?
+              profile.inline_asm_words << c.u32_val
+            end
+          when Opcode::CallNative
+            native_id = instr.b > 0 ? instr.b.to_i32 : (instr.imm16.to_i32 & 0xFF)
+            case native_id
+            when 35, 36, 37, 220, 221, 222, 223, 224, 225, 226
+              profile.has_audio = true
+            when 40, 41, 42, 43, 44, 45, 46, 47, 48
+              profile.has_button_checks = true
+            when 72..79, 112..119, 212..219, 247..255
+              profile.has_peripherals = true
+            end
+          end
+        end
+
+        profile
+      end
+    end
+  end
+end

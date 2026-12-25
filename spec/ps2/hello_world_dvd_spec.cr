@@ -48,23 +48,15 @@ describe "Citrine PS2 Example 05: Hello World DVD Bouncing Screensaver" do
     ((tag2_lo >> 15) & 1_u64).should eq(1_u64) # EOP = 1
   end
 
-  it "verifies 05_hello_world compiles and builds with dynamic DVD screensaver engine" do
-    tc = Citrine::Spec::Ps2TestCase.new("05_phase_audit")
+  it "verifies 05_hello_world compiles to a compact native R5900 ELF without pre-baked phases" do
+    tc = Citrine::Spec::Ps2TestCase.new("05_native_elf_audit")
     tc.target("examples/05_hello_world/main.cr")
     bytes, _ = tc.compile
 
-    builder = Citrine::ElfBuilder.new
-    phases, messages, loop_start, is_animated = builder.parse_cbc(bytes)
+    profile = Citrine::ISO::ProgramProfile.from_cbc(bytes)
+    profile.has_button_checks.should be_true
 
-    # Must enable dynamic animation mode
-    is_animated.should be_true
-
-    # Frame 0 must be captured for screenshot bridge
-    phases.size.should be >= 1
-
-    # Frame 0 contains border and HUD commands
-    frame0 = phases[0].commands
-    frame0.any? { |c| c.type == Citrine::GS::DrawCommand::Type::Rect }.should be_true
-    frame0.any? { |c| c.text.try(&.includes?("CROSS")) }.should be_true
+    elf_bytes = Citrine::ElfBuilder.build_default_runner_elf(bytes, boot_screen: false)
+    elf_bytes.size.should be < 524_288
   end
 end

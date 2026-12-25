@@ -286,6 +286,8 @@ module Citrine
 
           home = Path.home
           candidates = [
+            "C:\\SolVinCache\\tools\\pcsx2\\pcsx2-qt.exe",
+            "C:\\SolVinCache\\tools\\pcsx2\\pcsx2-qtx64.exe",
             "C:\\Program Files\\PCSX2\\pcsx2-qt.exe",
             "C:\\Program Files\\PCSX2\\pcsx2-qtx64.exe",
             "C:\\Program Files\\PCSX2\\pcsx2-qtx64-avx2.exe",
@@ -316,13 +318,13 @@ module Citrine
         # Builds standardized command-line arguments adhering to pcsx2-cli constraints.
         def build_args(iso_path : String, batch : Bool = true, nogui : Bool = true, fastboot : Bool = true, gdb_port : Int32? = nil) : Array(String)
           args = [] of String
+          if (bin = @pcsx2_path) && File.exists?(File.join(File.dirname(bin), "portable.ini"))
+            args << "-portable"
+          end
           args << "-fastboot" if fastboot
           args << "-earlyconsolelog"
           args << "-batch" if batch
           args << "-nogui" if nogui
-          if port = gdb_port
-            args << "-gdb" << port.to_s
-          end
           args << "--"
           args << File.expand_path(iso_path)
           args
@@ -357,6 +359,8 @@ module Citrine
 
           home = Path.home
           log_candidates = [
+            File.join(File.dirname(pcsx2), "logs", "emulog.txt"),
+            "C:\\SolVinCache\\tools\\pcsx2\\logs\\emulog.txt",
             home.join("Documents", "PCSX2", "logs", "emulog.txt").to_s,
             "C:\\Program Files\\PCSX2\\logs\\emulog.txt",
             home.join("AppData", "Roaming", "PCSX2", "logs", "emulog.txt").to_s,

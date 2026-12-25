@@ -6,10 +6,8 @@ require "../src/citrine/iso/elf_builder"
 describe "Citrine PS2 Radare2 Plugin & Dissector" do
   before_all do
     elf_path = "runtime/bin/citrine_runner.elf"
-    unless File.exists?(elf_path)
-      Dir.mkdir_p("runtime/bin")
-      File.write(elf_path, Citrine::ElfBuilder.build_default_runner_elf)
-    end
+    Dir.mkdir_p("runtime/bin")
+    File.write(elf_path, Citrine::ElfBuilder.build_default_runner_elf)
   end
 
   it "validates a compliant runner ELF with all 11 PS2 hardware checks" do
@@ -61,10 +59,9 @@ describe "Citrine PS2 Radare2 Plugin & Dissector" do
   it "dissects Draw GIF packet and verifies pairwise XYZ3/XYZ2 drawing kicks" do
     elf_path = "runtime/bin/citrine_runner.elf"
     dissector = Citrine::Cradare2::Ps2Dissector.from_file(elf_path)
-    rodata = dissector.sections[".rodata"]
+    splash = dissector.sections[".splash"]
 
-    draw_offset = rodata.offset + 16 + (13 * 16)
-    items = dissector.dissect_gif_packet(draw_offset, 20)
+    items = dissector.dissect_gif_packet(splash.offset, 20)
     items.size.should be >= 16
 
     # Item 0: PRIM (SPRITE)
@@ -106,7 +103,7 @@ describe "Citrine PS2 Radare2 Plugin & Dissector" do
     py = Process.find_executable("python3") || Process.find_executable("python")
     if py && !py.downcase.includes?("windowsapps")
       output = IO::Memory.new
-      status = Process.run(py, ["tools/r2-ps2/r2ps2.py", "check", "runtime/bin/citrine_runner.elf"], output: output)
+      status = Process.run(py, ["tools/r2-ps2/r2ps2.py", "check", "runtime/bin/citrine_runner.elf"], input: Process::Redirect::Close, output: output)
       if status.success?
         output.to_s.should contain("[PASS] Depth Test (TEST_1): ALLPASS")
         output.to_s.should contain("[PASS] SPRAM Canary: 0xDEADBEEF")

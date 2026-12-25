@@ -64,6 +64,7 @@ module Citrine
     property abstract_methods : Set(String) = Set(String).new
     getter fields : Hash(String, Int32)
     getter field_types : Hash(String, String)
+    getter field_defaults : Hash(String, Crystal::ASTNode)
     getter methods : Hash(String, Crystal::Def)
     getter method_return_types : Hash(String, String)
     getter class_fields : Hash(String, Int32)
@@ -72,6 +73,7 @@ module Citrine
     def initialize(@class_id : UInt32, @name : String)
       @fields = Hash(String, Int32).new
       @field_types = Hash(String, String).new
+      @field_defaults = Hash(String, Crystal::ASTNode).new
       @methods = Hash(String, Crystal::Def).new
       @method_return_types = Hash(String, String).new
       @class_fields = Hash(String, Int32).new
@@ -97,6 +99,51 @@ module Citrine
         end
       end
       res.uniq
+    end
+  end
+
+  class BreakScope
+    getter jumps : Array(Int32)
+    getter result_reg : UInt8
+    getter unwind_depth : Int32
+
+    def initialize(@result_reg : UInt8, @unwind_depth : Int32 = 0, @jumps : Array(Int32) = [] of Int32)
+    end
+  end
+
+  class NextScope
+    getter jumps : Array(Int32)
+    getter result_reg : UInt8?
+    getter unwind_depth : Int32
+
+    def initialize(@result_reg : UInt8? = nil, @unwind_depth : Int32 = 0, @jumps : Array(Int32) = [] of Int32)
+    end
+  end
+
+  class UnwindEntry
+    getter ensure_node : Crystal::ASTNode?
+    getter has_exc_frame : Bool
+
+    def initialize(@ensure_node : Crystal::ASTNode?, @has_exc_frame : Bool = true)
+    end
+  end
+
+  class YieldContext
+    getter block : Crystal::Block
+    getter self_var_name : String?
+    getter caller_self_reg : UInt8?
+    getter caller_class : ClassInfo?
+    getter call_break_scope : BreakScope
+    getter caller_inline_return_scopes : Array(BreakScope)
+
+    def initialize(
+      @block : Crystal::Block,
+      @self_var_name : String?,
+      @caller_self_reg : UInt8?,
+      @caller_class : ClassInfo?,
+      @call_break_scope : BreakScope,
+      @caller_inline_return_scopes : Array(BreakScope),
+    )
     end
   end
 end

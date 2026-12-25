@@ -52,6 +52,46 @@ module Citrine
         end
       end
 
+      # Controller Analog & Rumble methods on Controller instance (e.g. pad.analog_x, pad.left_stick_x, pad.rumble)
+      if ["analog_x", "analog_y", "left_stick_x", "left_stick_y", "right_stick_x", "right_stick_y", "rumble", "port"].includes?(node.name) && node.obj && obj_str != "Citrine" && !obj_str.includes?("VirtualPad")
+        ctrl_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+        case node.name
+        when "port"
+          instructions << Instruction.encode_abc(Opcode::Move, dest, ctrl_reg, 0_u8)
+          allocator.free_temp(ctrl_reg)
+          return dest
+        when "rumble"
+          if node.args.size == 2
+            sm_reg = compile_node(node.args[0], allocator, instructions, fn)
+            lg_reg = compile_node(node.args[1], allocator, instructions, fn)
+            seq_base = allocator.alloc_contiguous(3)
+            instructions << Instruction.encode_abc(Opcode::Move, seq_base, ctrl_reg, 0_u8)
+            instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, sm_reg, 0_u8)
+            instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 2).to_u8, lg_reg, 0_u8)
+            instructions << Instruction.new(Instruction.call_native_raw(dest, seq_base, NativeId::SetRumble))
+            allocator.free_temp(ctrl_reg)
+            allocator.free_temp(sm_reg)
+            allocator.free_temp(lg_reg)
+            3.times { |i| allocator.free_temp((seq_base + i).to_u8) }
+            return dest
+          end
+        else
+          is_right = (node.name == "right_stick_x" || node.name == "right_stick_y") ||
+                     (node.args.first?.try(&.to_s).try(&.ends_with?("Right")) == true)
+          is_y = node.name.ends_with?("_y")
+          axis_idx = (is_right ? 2 : 0) + (is_y ? 1 : 0)
+          seq_base = allocator.alloc_contiguous(2)
+          instructions << Instruction.encode_abc(Opcode::Move, seq_base, ctrl_reg, 0_u8)
+          instructions << Instruction.encode_load_int((seq_base + 1).to_u8, axis_idx.to_u16)
+          instructions << Instruction.new(Instruction.call_native_raw(dest, seq_base, NativeId::GetAnalog))
+          allocator.free_temp(ctrl_reg)
+          allocator.free_temp(seq_base)
+          allocator.free_temp((seq_base + 1).to_u8)
+          return dest
+        end
+        allocator.free_temp(ctrl_reg)
+      end
+
       # Godot-style InputMap Action queries (Action.is_pressed?, Action.is_down?, Action.is_released?)
       if (obj_str == "Action" || obj_str == "Citrine::Action")
         if ["is_pressed?", "is_down?", "is_released?", "is_action_just_pressed", "is_action_pressed", "is_action_just_released"].includes?(node.name)

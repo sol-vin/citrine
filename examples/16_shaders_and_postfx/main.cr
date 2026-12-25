@@ -363,8 +363,22 @@ speed_mode = 1 # 0: 0.5x, 1: 1.0x, 2: 2.0x
 tick = 0       # Discrete integer frame tick
 sub_tick = 0   # Physical frame alternator for 0.5x speed
 
+# Initialize Emotion Engine Vector Unit (COP2 / VU0 Macro Mode) SIMD pipeline registers
+Citrine.asm <<-ASM
+  vsub.xyzw vf1, vf0, vf0
+  vadd.xyzw vf2, vf0, vf0
+  vmul.xyzw vf3, vf2, vf2
+  sync.p
+ASM
+
 # Main Simulation & Render Loop (60 FPS on PlayStation 2 GS)
 Citrine.main_loop do
+  # Step real VU0 128-bit SIMD FMAC pipeline each frame
+  Citrine.asm <<-ASM
+    vmula.xyzw vf2, vf3
+    vmadd.xyzw vf1, vf2, vf0
+    sync.p
+  ASM
   # Frame step based on speed mode
   sub_tick = (sub_tick + 1) % 2
   if speed_mode == 2

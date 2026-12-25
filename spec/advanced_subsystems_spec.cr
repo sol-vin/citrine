@@ -83,22 +83,40 @@ describe "Citrine Advanced Subsystems" do
   end
 
   describe "USB Input & Network Sockets" do
-    it "tracks keyboard and mouse state" do
-      Citrine::Input::Keyboard.simulate_key(Citrine::Input::Keyboard::KEY_SPACE, true)
-      Citrine::Input::Keyboard.key_down?(Citrine::Input::Keyboard::KEY_SPACE).should be_true
-
-      Citrine::Input::Mouse.update_state(400, 300, true, false)
-      Citrine::Input::Mouse.x.should eq(400)
-      Citrine::Input::Mouse.button_down?(Citrine::Input::Mouse::MOUSE_BUTTON_LEFT).should be_true
+    it "compiles hardware OHCI keyboard and mouse queries to USB NativeId opcodes" do
+      src = <<-CR
+        require "citrine/input/usb"
+        down = Keyboard.key_down?(Keyboard::KEY_SPACE)
+        mx = Mouse.x
+        btn = Mouse.button_down?(Mouse::MOUSE_BUTTON_LEFT)
+      CR
+      prog = Citrine::DslParser.new("usb_test.cr").parse(src)
+      cbc = Citrine::BytecodeCompiler.new("usb_test.cr").compile(prog)
+      io = IO::Memory.new
+      Citrine::Disassembler.new(io).disassemble(cbc)
+      dis = io.to_s
+      dis.should contain("UsbKeyQuery")
+      dis.should contain("UsbMouseQuery")
     end
 
-    it "parses IPv4 addresses and creates sockets" do
+    it "parses IPv4 addresses and compiles SMAP UDP/TCP sockets to NativeId opcodes" do
       ip = Citrine::Net::IPAddress.parse("192.168.1.42")
       ip.to_s.should eq("192.168.1.42")
 
-      udp = Citrine::Net::UdpSocket.new
-      udp.bind(8080)
-      udp.port.should eq(8080)
+      src = <<-CR
+        require "citrine/net"
+        udp = Citrine::Net::UdpSocket.new(8080)
+        udp.send_to("ping", "192.168.1.42", 8080)
+        tcp = Citrine::Net::TcpSocket.new("192.168.1.42", 9000, 500)
+      CR
+      prog = Citrine::DslParser.new("net_test.cr").parse(src)
+      cbc = Citrine::BytecodeCompiler.new("net_test.cr").compile(prog)
+      io = IO::Memory.new
+      Citrine::Disassembler.new(io).disassemble(cbc)
+      dis = io.to_s
+      dis.should contain("UdpOpen")
+      dis.should contain("UdpSendTo")
+      dis.should contain("TcpConnect")
     end
   end
 

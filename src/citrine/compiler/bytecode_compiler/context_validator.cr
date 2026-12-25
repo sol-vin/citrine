@@ -214,9 +214,10 @@ module Citrine
     end
 
     BUILTIN_VALUE_STRUCTS = Set{
-      "Vector2", "Vector3", "Vector4", "Matrix4", "Quaternion",
-      "BoundingBox", "Color", "Rect", "RasterConfig", "BlendConfig",
-      "Transform", "AABB",
+      "Vector2", "Vector3", "Vector4", "Matrix4", "MatrixState", "Quaternion",
+      "BoundingBox", "Color", "Rect", "Rectangle", "RasterConfig", "BlendConfig",
+      "Transform", "Transform2D", "Style", "AABB", "Album", "Track",
+      "Texture", "Sprite", "Palette", "Sound", "Camera3D", "Camera2D",
     }
 
     private def is_struct_expression?(node : Crystal::ASTNode) : Bool

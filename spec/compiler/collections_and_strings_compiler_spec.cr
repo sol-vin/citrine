@@ -112,7 +112,7 @@ describe "Citrine Tier 1: Collections, Strings & Streams Compiler Suite" do
     native_ids.should contain(Citrine::NativeId::MemoryIOWrite)
     native_ids.should contain(Citrine::NativeId::MemoryIOPuts)
     native_ids.should contain(Citrine::NativeId::MemoryIOPos)
-    native_ids.should contain(Citrine::NativeId::ArraySize)
+    native_ids.should contain(Citrine::NativeId::MemoryIOSize)
     native_ids.should contain(Citrine::NativeId::MemoryIORewind)
     native_ids.should contain(Citrine::NativeId::MemoryIOToS)
     native_ids.should contain(Citrine::NativeId::MemoryIOClear)

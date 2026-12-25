@@ -6,6 +6,7 @@ module Citrine
       property fault_type : String
       property message : String
       property pc : UInt32?
+      property ra : UInt32?
       property file : String?
       property line : Int32?
       property column : Int32?
@@ -21,6 +22,7 @@ module Citrine
         @column : Int32? = nil,
         @code_frame : String? = nil,
         @remedy : String = "",
+        @ra : UInt32? = nil,
       )
       end
 
@@ -34,6 +36,9 @@ module Citrine
         io.puts "Message:      #{@message}"
         if p = @pc
           io.puts "Bytecode PC:  0x#{p.to_s(16).rjust(4, '0').upcase} (Instruction ##{p})"
+        end
+        if r = @ra
+          io.puts "MIPS Return:  0x#{r.to_s(16).rjust(8, '0').upcase}"
         end
         if f = @file
           io.puts "Source File:  #{f}:#{@line || 1}:#{@column || 1}"
@@ -62,6 +67,10 @@ module Citrine
           if match = msg.match(/\(at PC:\s*(\d+)\)/i)
             pc = match[1].to_u32?
           end
+          ra = nil
+          if ra_match = msg.match(/\(RA:\s*0x([0-9A-Fa-f]+)\)/i)
+            ra = ra_match[1].to_u32?(16)
+          end
 
           fault_type = "Citrine-VM Hardware Panic"
           remedy = "Review application logic leading to panic invocation."
@@ -69,12 +78,18 @@ module Citrine
           if msg.includes?("Watchdog Timeout")
             fault_type = "Instruction Watchdog Timeout (> 5M instructions without yield)"
             remedy = "Ensure cooperative fibers invoke 'Citrine.yield' or 'Citrine.sleep(seconds)' inside long-running loops to prevent starving other fibers."
-          elsif msg.includes?("Stack Overflow")
-            fault_type = "Call Stack Overflow (> 64 frames)"
+          elsif msg.includes?("Division by zero") || msg.includes?("DivisionByZeroError")
+            fault_type = "Integer Division By Zero"
+            remedy = "Guard divisor against 0 before '//' or '%', or wrap arithmetic in 'begin ... rescue DivisionByZeroError'."
+          elsif msg.includes?("Exception handler stack overflow")
+            fault_type = "Exception Handler Nesting Overflow (>= 16 nested begin/rescue blocks)"
+            remedy = "Reduce deeply nested or recursive begin/rescue frames so active handlers stay below 16."
+          elsif msg.includes?("Stack Overflow") || msg.includes?("Main RDRAM Stack Canary")
+            fault_type = "Call Stack Overflow"
             remedy = "Avoid deep or infinite recursion. Flatten recursive algorithms into loops or iterative fibers."
           elsif msg.includes?("SPRAM")
             fault_type = "Scratchpad RAM (SPRAM) Memory Corruption"
-            remedy = "Ensure register allocator frame size does not exceed 1024 registers and SPRAM canary 0xDEADBEEF is preserved."
+            remedy = "Ensure register allocator frame size does not exceed 1024 registers and SPRAM canaries (0xDEADBEEF / 0xC0FFEE42 / 0xDEADC0DE) are preserved."
           end
 
           loc = pc && source_map ? source_map.find(pc.to_i32) : nil
@@ -88,6 +103,7 @@ module Citrine
             fault_type: fault_type,
             message: msg,
             pc: pc,
+            ra: ra,
             file: file,
             line: line,
             column: col,

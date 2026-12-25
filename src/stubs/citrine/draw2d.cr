@@ -799,5 +799,24 @@ module Citrine
         tint: tint, flip_x: flip_x, flip_y: flip_y, src: src, dest: dest, palette: palette
       )
     end
+
+    # Renders bitmap font text using a `Font` loaded from `.cbf` (`CBF1`) with affine translation support.
+    def self.font_text(
+      font : Font,
+      text : String,
+      x : Number, y : Number,
+      size : Number? = nil,
+      color : Color? = nil,
+    ) : Nil
+      tx, ty = @@current_transform.transform_point(x, y)
+      col = color || @@current_style.fill_color
+      eff_sz = size ? size.to_i32 : font.size
+      font.draw(text, tx.to_i32, ty.to_i32, eff_sz, col)
+    end
+  end
+
+  # Renders text using a `Font` loaded from `.cbf` (`CBF1`) at `(x, y)` with `size` and `color`.
+  def self.draw_text_ex(font : Font, text : String, x : Number, y : Number, size : Number = 16, color : Color = Color::White) : Nil
+    font.draw(text, x.to_i32, y.to_i32, size.to_i32, color)
   end
 end

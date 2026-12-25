@@ -26,6 +26,8 @@ module Citrine
 
         runner = Runner.new
         release_mode = args.includes?("--release")
+        loose_mode = args.includes?("--loose")
+        show_map = args.includes?("--map")
         cbc_path = if input_file.ends_with?(".cbc")
                      input_file
                    else
@@ -34,11 +36,17 @@ module Citrine
                      temp_cbc
                    end
 
+        Citrine::ISO::DiscManifest.current.pack_by_default = false if loose_mode
         target_iso = out_iso || cbc_path.gsub(/\.cbc$/, ".iso")
         puts "[Citrine] Building PS2 ISO9660 image: #{target_iso}..."
-        runner.build_iso(cbc_path, target_iso)
+        runner.build_iso(cbc_path, target_iso, loose: loose_mode)
         sectors = File.size(target_iso) // 2048
         puts "[Citrine] Success: #{target_iso} created (#{File.size(target_iso)} bytes, #{sectors} sectors)."
+        if show_map
+          if rep = IsoBuilder.last_layout_report
+            puts rep.format_map
+          end
+        end
       end
     end
   end

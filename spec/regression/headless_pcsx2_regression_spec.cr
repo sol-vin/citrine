@@ -66,8 +66,8 @@ describe "Citrine Headless PCSX2 Automated Regression Subsystem" do
       args.includes?("-earlyconsolelog").should be_true
       args.includes?("-batch").should be_true
       args.includes?("-nogui").should be_true
-      args.includes?("-gdb").should be_true
-      args.includes?("28011").should be_true
+      # PCSX2 v2.x Qt removed `-gdb` from CLI flags (passing `-gdb` triggers a modal CLI error)
+      args.includes?("-gdb").should be_false
       args.includes?("--").should be_true
       args.last.should end_with("test.iso")
     end

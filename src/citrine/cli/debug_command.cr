@@ -5,11 +5,15 @@ require "../compiler/bytecode_compiler"
 require "../iso/elf_builder"
 require "../iso/iso_builder"
 require "../debugger/pcsx2_bridge"
+require "../debugger/pine_client"
 require "../debugger/crash_analyzer"
+require "../runtime/memory_map"
 
 module Citrine
   module CLI
     class DebugCommand
+      alias MM = Citrine::Runtime::MemoryMap
+
       def self.run(args : Array(String))
         if args.includes?("--mem-check")
           MemCheckCommand.run(args.reject { |a| a == "--mem-check" })
@@ -24,6 +28,11 @@ module Citrine
           port = args[idx + 1]?.try(&.to_i?) || 1234
         end
 
+        pine_slot = (port == 28011) ? 28012 : 28011
+        if idx = args.index("--pine-port")
+          pine_slot = args[idx + 1]?.try(&.to_i?) || pine_slot
+        end
+
         timeout_sec = 10.0
         if idx = args.index("--timeout")
           timeout_sec = args[idx + 1]?.try(&.to_f?) || 10.0
@@ -36,7 +45,7 @@ module Citrine
             skip_next = false
             next
           end
-          if arg == "--port" || arg == "--timeout"
+          if arg == "--port" || arg == "--pine-port" || arg == "--timeout"
             skip_next = true
             next
           end
@@ -65,6 +74,14 @@ module Citrine
           puts "[Citrine Debugger] radare2 script 'citrine_r2.rc' prepared."
         end
 
+        proxy = Debugger::PineGdbProxy.new(gdb_port: port, pine_slot: pine_slot)
+        if proxy.start
+          puts "[Citrine Debugger] GDB-RSP-to-PINE proxy active on gdb://127.0.0.1:#{port} -> PINE slot #{pine_slot}"
+          puts "[Citrine Debugger] Attach radare2 with: radare2 -i citrine_r2.rc -d gdb://127.0.0.1:#{port}" if with_r2
+        else
+          puts "[Citrine Debugger] Note: Port #{port} busy; PINE IPC remains directly accessible on slot #{pine_slot}."
+        end
+
         puts "[Citrine Debugger] Launching PCSX2 in supervised debug mode..."
         if is_ci
           puts "[Citrine Debugger] Running in headless CI verification mode (timeout: #{timeout_sec}s)..."
@@ -75,9 +92,11 @@ module Citrine
         event_count = 0
 
         puts "[Citrine Debugger] AI Debug Bridge active -> #{File.expand_path(ai_log_path)}"
-        puts "[Citrine Debugger] Interactive PCSX2 display running with live telemetry."
-        puts "[Citrine Debugger] Press buttons on your controller in PCSX2 to inspect input."
-        puts "[Citrine Debugger] (Close PCSX2 window or press Ctrl+C to exit)..."
+        unless is_ci
+          puts "[Citrine Debugger] Interactive PCSX2 display running with live telemetry."
+          puts "[Citrine Debugger] Press buttons on your controller in PCSX2 to inspect input."
+          puts "[Citrine Debugger] (Close PCSX2 window or press Ctrl+C to exit)..."
+        end
 
         crash_detected = false
         timeout = is_ci ? timeout_sec.seconds : nil
@@ -88,6 +107,7 @@ module Citrine
             batch: is_ci,
             nogui: is_ci,
             debugger_gui: !no_break && !is_ci,
+            gdb_port: pine_slot,
             timeout: timeout
           ) do |line|
             if line.includes?("[Citrine") || line.includes?("[CITRINE") || line.includes?("[DEBUG") || line.includes?("PANIC") || line.includes?("Watchdog") || line.includes?("Exception") || line.includes?("Button") || line.includes?("PAD") || line.includes?("Pad:") || line.includes?("padman") || line.includes?("sio2man")
@@ -105,6 +125,7 @@ module Citrine
             end
           end
         ensure
+          proxy.stop
           ai_log.close rescue nil
         end
 
@@ -119,7 +140,6 @@ module Citrine
       end
 
       private def self.prepare_target(target : String?) : Tuple(String, SourceMap?)
-        # If target is nil, look for main.cr, game.cbc, or game.iso in current directory
         resolved = target
         unless resolved
           if File.exists?("main.cr")
@@ -165,7 +185,6 @@ module Citrine
           IsoBuilder.build(iso_path, cbc_bytes)
           return {iso_path, source_map}
         else
-          # Assume ISO
           sym_path = resolved.gsub(/\.iso$/, ".cbcsym")
           if File.exists?(sym_path)
             source_map = SourceMap.from_file(sym_path)
@@ -178,28 +197,38 @@ module Citrine
         rc_path = "citrine_r2.rc"
         io = IO::Memory.new
         io.puts "#!/usr/bin/env r2 -i"
-        io.puts "# Auto-generated Citrine PS2 Radare2 Script"
+        io.puts "# Auto-generated Citrine PS2 Radare2 Script (GDB RSP port #{port})"
         io.puts "e asm.arch = mips"
         io.puts "e asm.cpu = r5900"
         io.puts "e asm.bits = 32"
         io.puts "e dbg.backend = gdb"
 
-        io.puts "\n# PS2 Hardware Memory Regions"
-        io.puts "f spram.start = 0x70000000"
-        io.puts "f spram.end   = 0x70004000"
-        io.puts "f gs.fb0      = 0x00000000"
-        io.puts "f gs.fb1      = 0x00080000"
-        io.puts "f gs.zbuf     = 0x00100000"
+        io.puts "\n# PS2 Hardware & Citrine Memory Regions"
+        io.puts "f spram.start      = 0x70000000"
+        io.puts "f spram.canary     = 0x70000000"
+        io.puts "f spram.vregs      = 0x70000400"
+        io.puts "f spram.mid_canary = 0x70003000"
+        io.puts "f spram.end_canary = 0x70003FFC"
+        io.puts "f spram.end        = 0x70004000"
+        io.puts "f mem.heap_start   = 0x00A00000"
+        io.puts "f mem.heap_end     = 0x01C00000"
+        io.puts "f mem.scratch      = 0x00400000"
+        io.puts "f stack.canary     = 0x01F00000"
+        io.puts "f gs.fb0           = 0x00000000"
+        io.puts "f gs.fb1           = 0x00080000"
+        io.puts "f gs.zbuf          = 0x00100000"
 
-        io.puts "\n# Macros for Emotion Engine & SPRAM inspection"
-        io.puts "(spram idx, px 16 @ 0x70000000 + ($0 * 16))"
-        io.puts "(ee_regs, dr)"
+        io.puts "\n# Macros for Emotion Engine & SPRAM VReg inspection"
+        io.puts "(spram idx; pxw 16 @ 0x70000000 + ($0 * 16))"
+        io.puts "(vreg idx; pxw 4 @ 0x70000400 + ($0 * 4))"
+        io.puts "(canaries; pxw 4 @ 0x70000000; pxw 4 @ 0x70003000; pxw 4 @ 0x70003FFC; pxw 4 @ 0x01F00000)"
+        io.puts "(ee_regs; dr)"
 
         if source_map
           io.puts "\n# Crystal Source Map Markers"
           source_map.locations.each do |offset, loc|
-            addr = offset * 4
-            io.puts "CC #{File.basename(loc.file)}:#{loc.line} @ #{addr}"
+            addr = MM::TEXT_BASE + (offset.to_u32 * 4_u32)
+            io.puts sprintf("CC %s:%d @ 0x%08X", File.basename(loc.file), loc.line, addr)
           end
         end
 

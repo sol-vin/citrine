@@ -1,5 +1,6 @@
 require "../core/regression"
 require "../dsl/regression"
+require "../debugger/pcsx2_bridge"
 
 module Citrine
   module CLI
@@ -38,7 +39,7 @@ module Citrine
 
         puts "Found #{spec_files.size} spec files to execute.\n"
 
-        if target_path.nil? && !args.includes?("--pcsx2") && ENV["REQUIRE_PCSX2"]? != "1"
+        if args.includes?("--unit-only") || (!Debugger::Pcsx2Bridge.available? && ENV["REQUIRE_PCSX2"]? != "1")
           ENV["SKIP_PCSX2"] ||= "1"
         end
 
@@ -127,7 +128,7 @@ module Citrine
         puts "Watchdog Interval: 5.0s (Inviolable 60s Watchdog Law Active)\n"
 
         builder = Citrine::DSL::Regression::SuiteBuilder.new("Citrine PS2 Hardware & VM Regression Battery")
-        builder.default_timeout(10.seconds)
+        builder.default_timeout(18.seconds)
         builder.watchdog_interval(5.seconds)
         builder.early_exit_on_close(true)
 

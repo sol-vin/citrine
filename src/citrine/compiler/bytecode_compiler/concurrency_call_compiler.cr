@@ -38,16 +38,15 @@ module Citrine
       if node.name == "send" && node.obj && node.args.size == 1
         ch_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
         val_reg = compile_node(node.args[0], allocator, instructions, fn)
-        arg0 = allocator.alloc_temp
-        arg1 = allocator.alloc_temp
-        instructions << Instruction.encode_abc(Opcode::Move, arg0, ch_reg, 0_u8)
-        instructions << Instruction.encode_abc(Opcode::Move, arg1, val_reg, 0_u8)
-        instr_val = Instruction.call_native_raw(dest, arg0, NativeId::ChannelSend)
+        seq_base = allocator.alloc_contiguous(2)
+        instructions << Instruction.encode_abc(Opcode::Move, seq_base, ch_reg, 0_u8)
+        instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, val_reg, 0_u8)
+        instr_val = Instruction.call_native_raw(dest, seq_base, NativeId::ChannelSend)
         instructions << Instruction.new(instr_val)
         allocator.free_temp(ch_reg)
         allocator.free_temp(val_reg)
-        allocator.free_temp(arg0)
-        allocator.free_temp(arg1)
+        allocator.free_temp(seq_base)
+        allocator.free_temp((seq_base + 1).to_u8)
         return dest
       end
 
@@ -70,7 +69,8 @@ module Citrine
       end
 
       # Concurrency: ch.size / ch.count
-      is_chan = obj_str.downcase.includes?("chan") || (node.obj.is_a?(Crystal::Var) && @var_types[node.obj.as(Crystal::Var).name]?.try(&.downcase.includes?("chan")) == true)
+      recv_conc_type = infer_expr_type(node.obj)
+      is_chan = recv_conc_type.try(&.starts_with?("Channel")) == true
       if is_chan && node.obj && (node.name == "size" || node.name == "count") && node.args.empty?
         ch_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
         instr_val = Instruction.call_native_raw(dest, ch_reg, NativeId::ChannelCount)
@@ -117,20 +117,53 @@ module Citrine
         @source_map.record_register(fiber_fn_name, idx, name)
       end
 
-      # Compile fiber body
-      ret_reg = compile_node(block.body, fiber_allocator, fiber_instructions, fiber_fn)
+      # Compile fiber body in isolated control-flow & exception scope
+      saved_breaks = @break_scopes
+      saved_nexts = @next_scopes
+      saved_inl_rets = @inline_return_scopes
+      saved_yields = @yield_contexts
+      saved_unwinds = @unwind_stack
+      saved_boxed = @boxed_vars
+      saved_alloc_boxes = @allocated_boxes
+      saved_var_types = @var_types.dup
+
+      outer_boxed_caps = captured_vars.select { |cv| saved_boxed.includes?(cv) }
+      fib_boxed = Set(String).new(outer_boxed_caps)
+      fib_cands = Set(String).new(all_arg_names)
+      scan_boxed_locals(block.body, fib_cands, fib_boxed)
+
+      @break_scopes = [] of BreakScope
+      @next_scopes = [] of NextScope
+      @inline_return_scopes = [] of BreakScope
+      @yield_contexts = [] of YieldContext
+      @unwind_stack = [] of UnwindEntry
+      @boxed_vars = fib_boxed
+      @allocated_boxes = Set(String).new(outer_boxed_caps)
+
+      ret_reg = compile_block_body(block.body, fiber_allocator, fiber_instructions, fiber_fn)
       fiber_instructions << Instruction.encode_abc(Opcode::Return, ret_reg, 0_u8, 0_u8)
+
+      @break_scopes = saved_breaks
+      @next_scopes = saved_nexts
+      @inline_return_scopes = saved_inl_rets
+      @yield_contexts = saved_yields
+      @unwind_stack = saved_unwinds
+      @boxed_vars = saved_boxed
+      @allocated_boxes = saved_alloc_boxes
+      @var_types = saved_var_types
+
       fiber_fn.num_registers = fiber_allocator.max_registers
       fiber_fn.instructions = fiber_instructions
 
-      func_idx = @functions.size
-      @functions << fiber_fn
+      func_idx = register_compiled_function(fiber_fn)
 
-      # Evaluate explicit arguments first
+      # Allocate contiguous high-register call frame so spawn arguments never clobber live locals!
+      total_spawn_args = node.args.size + captured_vars.size
+      spawn_base = allocator.alloc_call_frame(total_spawn_args + 1)
       arg_offset = 0
-      node.args.each_with_index do |arg, i|
+      node.args.each do |arg|
         reg = compile_node(arg, allocator, instructions, fn)
-        target_reg = dest + 1_u8 + arg_offset.to_u8
+        target_reg = (spawn_base + 1_u8 + arg_offset.to_u8).to_u8
         instructions << Instruction.encode_abc(Opcode::Move, target_reg, reg, 0_u8)
         allocator.free_temp(reg)
         arg_offset += 1
@@ -139,13 +172,139 @@ module Citrine
       # Pass captured outer variables
       captured_vars.each do |cvar|
         if outer_reg = allocator.get_local(cvar)
-          target_reg = dest + 1_u8 + arg_offset.to_u8
+          target_reg = (spawn_base + 1_u8 + arg_offset.to_u8).to_u8
           instructions << Instruction.encode_abc(Opcode::Move, target_reg, outer_reg, 0_u8)
           arg_offset += 1
         end
       end
 
-      instructions << Instruction.encode_spawn_fiber(dest, func_idx.to_u16)
+      instructions << Instruction.encode_spawn_fiber(spawn_base, func_idx.to_u16)
+      instructions << Instruction.encode_abc(Opcode::Move, dest, spawn_base, 0_u8)
+      (total_spawn_args + 1).times { |i| allocator.free_temp((spawn_base + i).to_u8) }
+      dest
+    end
+
+    # Compiles multi-channel CSP `select ... when x = ch.receive / when ch.send(v) ... [else ...] end`
+    private def compile_select(
+      node : Crystal::Select,
+      allocator : RegisterAllocator,
+      instructions : Array(Instruction),
+      fn : CompiledFunction,
+    ) : UInt8
+      dest = allocator.alloc_temp
+      instructions << Instruction.encode_load_nil(dest)
+      has_else = node.else != nil && !node.else.is_a?(Crystal::Nop)
+
+      spin_reg : UInt8? = nil
+      loop_start = instructions.size
+      unless has_else
+        sr = allocator.alloc_temp
+        instructions << Instruction.encode_load_int(sr, 512_u16)
+        spin_reg = sr
+        loop_start = instructions.size
+      end
+
+      end_jumps = [] of Int32
+      zero_reg = allocator.alloc_temp
+      instructions << Instruction.encode_load_int(zero_reg, 0_u16)
+
+      node.whens.each do |w|
+        cond = w.conds.first?
+        next unless cond
+
+        assign_var : Crystal::ASTNode? = nil
+        call_node : Crystal::Call? = nil
+        if cond.is_a?(Crystal::Assign) && cond.value.is_a?(Crystal::Call)
+          assign_var = cond.target
+          call_node = cond.value.as(Crystal::Call)
+        elsif cond.is_a?(Crystal::Call)
+          call_node = cond
+        end
+
+        unless call_node && call_node.obj
+          compile_error("select 'when' clause must be a Channel#receive or Channel#send operation", cond)
+        end
+
+        ch_expr = call_node.obj.not_nil!
+        ch_reg = compile_node(ch_expr, allocator, instructions, fn)
+
+        if call_node.name == "receive" || call_node.name == "receive?"
+          cnt_r = emit_native_call(NativeId::ChannelCount, [ch_reg], allocator, instructions)
+          ready_r = allocator.alloc_temp
+          instructions << Instruction.encode_cmp(CompareSubOp::Gt, ready_r, cnt_r, zero_reg)
+          allocator.free_temp(cnt_r)
+
+          j_skip = instructions.size
+          instructions << Instruction.encode_jump_if_false(ready_r, 0_i16)
+          allocator.free_temp(ready_r)
+
+          val_r = emit_native_call(NativeId::ChannelReceive, [ch_reg], allocator, instructions)
+          if tgt = assign_var
+            val_t = unwrap_element_type(infer_expr_type(ch_expr))
+            assign_target_value(tgt, val_r, val_t, allocator, instructions, fn)
+          end
+          allocator.free_temp(val_r)
+          allocator.free_temp(ch_reg)
+
+          b_reg = compile_node(w.body, allocator, instructions, fn)
+          instructions << Instruction.encode_abc(Opcode::Move, dest, b_reg, 0_u8)
+          allocator.free_temp(b_reg)
+
+          end_jumps << instructions.size
+          instructions << Instruction.encode_branch(Opcode::Jump, 0_u8, 0_i16)
+          instructions[j_skip] = Instruction.encode_jump_if_false(ready_r, (instructions.size - j_skip - 1).to_i16)
+        elsif call_node.name == "send" && call_node.args.size == 1
+          cnt_r = emit_native_call(NativeId::ChannelCount, [ch_reg], allocator, instructions)
+          cap_r = emit_native_call(NativeId::ChannelCapacity, [ch_reg], allocator, instructions)
+          ready_r = allocator.alloc_temp
+          instructions << Instruction.encode_cmp(CompareSubOp::Lt, ready_r, cnt_r, cap_r)
+          allocator.free_temp(cnt_r)
+          allocator.free_temp(cap_r)
+
+          j_skip = instructions.size
+          instructions << Instruction.encode_jump_if_false(ready_r, 0_i16)
+          allocator.free_temp(ready_r)
+
+          send_val = compile_node(call_node.args[0], allocator, instructions, fn)
+          dummy_s = emit_native_call(NativeId::ChannelSend, [ch_reg, send_val], allocator, instructions)
+          allocator.free_temp(send_val)
+          allocator.free_temp(dummy_s)
+          allocator.free_temp(ch_reg)
+
+          b_reg = compile_node(w.body, allocator, instructions, fn)
+          instructions << Instruction.encode_abc(Opcode::Move, dest, b_reg, 0_u8)
+          allocator.free_temp(b_reg)
+
+          end_jumps << instructions.size
+          instructions << Instruction.encode_branch(Opcode::Jump, 0_u8, 0_i16)
+          instructions[j_skip] = Instruction.encode_jump_if_false(ready_r, (instructions.size - j_skip - 1).to_i16)
+        else
+          compile_error("Unsupported select operation '#{call_node.name}'", call_node)
+        end
+      end
+
+      if has_else && (el_node = node.else)
+        el_r = compile_node(el_node, allocator, instructions, fn)
+        instructions << Instruction.encode_abc(Opcode::Move, dest, el_r, 0_u8)
+        allocator.free_temp(el_r)
+      elsif sr = spin_reg
+        instructions << Instruction.encode_yield
+        one_r = allocator.alloc_temp
+        instructions << Instruction.encode_load_int(one_r, 1_u16)
+        instructions << Instruction.encode_abc(Opcode::Sub, sr, sr, one_r)
+        allocator.free_temp(one_r)
+        cond_spin = allocator.alloc_temp
+        instructions << Instruction.encode_cmp(CompareSubOp::Gt, cond_spin, sr, zero_reg)
+        instructions << Instruction.encode_jump_if_true(cond_spin, (loop_start - instructions.size - 1).to_i16)
+        allocator.free_temp(cond_spin)
+        allocator.free_temp(sr)
+      end
+
+      allocator.free_temp(zero_reg)
+      end_pos = instructions.size
+      end_jumps.each do |ej|
+        instructions[ej] = Instruction.encode_branch(Opcode::Jump, 0_u8, (end_pos - ej - 1).to_i16)
+      end
       dest
     end
   end

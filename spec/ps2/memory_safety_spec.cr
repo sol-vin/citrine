@@ -108,11 +108,16 @@ describe "Citrine PS2 Console Memory Architecture: Safety & Automatic Deallocati
       vm_context(:transient_stage) do
         mesh = Pointer(Int32).malloc(256)
         mesh[0] = 999
-        debug_puts "[CITRINE TEST] Stage buffer allocated in context: PASS"
+        mem_during = Citrine::Memory.stats
+        if mem_during > mem_before && mesh[0] == 999
+          debug_puts "[CITRINE TEST] Stage buffer allocated in context: PASS"
+        end
       end
 
       mem_after = Citrine::Memory.stats
-      debug_puts "[CITRINE TEST] Context arena restored: PASS"
+      if mem_after <= mem_before
+        debug_puts "[CITRINE TEST] Context arena restored: PASS"
+      end
     CR
     )
     bytes, sm = tc.compile

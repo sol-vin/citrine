@@ -3,467 +3,449 @@ require "../mips_compiler"
 module Citrine
   module ISO
     class MipsCompiler
-      # Graphics native API call dispatch (Windows, 2D/3D drawing, textures)
-      private def emit_graphics_native_call(dst : Int32, base : Int32, native_id : Int32, emitter : MipsEmitter) : Bool
-        case native_id
-        when 1 # InitWindow
-          emitter.lw(A0, (base * 4), FP)
-          emitter.lw(A1, ((base + 1) * 4), FP)
-          emitter.lw(A2, ((base + 2) * 4), FP)
-          emitter.call("Citrine_InitWindow")
-          emitter.sw(V0, (dst * 4), FP)
-        when 2 # CloseWindow
-          emitter.call("Citrine_CloseWindow")
-          emitter.sw(V0, (dst * 4), FP)
-        when 3                     # WindowOpen
-          emitter.ori(V0, ZERO, 1) # Always open on PS2
-          emitter.sw(V0, (dst * 4), FP)
-        when 4 # SetTargetFPS
+      record NativeAbiSpec, stub : String, argc : Int32
+
+      # Declarative table for standard MIPS O32/N32-like Citrine native ABI calls:
+      # Arguments 0..3 -> $a0..$a3; Arguments 4+ -> 16($sp), 20($sp), ...; Result -> $v0 stored at (dst * 4)($fp).
+      NATIVE_ABI_TABLE = {
+        # Graphics & 2D/3D/GL
+        NativeId::InitWindow       => NativeAbiSpec.new("Citrine_InitWindow", 3),
+        NativeId::CloseWindow      => NativeAbiSpec.new("Citrine_CloseWindow", 0),
+        NativeId::BeginDrawing     => NativeAbiSpec.new("Citrine_BeginDrawing", 0),
+        NativeId::EndDrawing       => NativeAbiSpec.new("Citrine_EndDrawing", 0),
+        NativeId::ClearBackground  => NativeAbiSpec.new("Citrine_ClearBackground", 1),
+        NativeId::DrawRectangle    => NativeAbiSpec.new("Citrine_DrawRectangle", 5),
+        NativeId::DrawCircle       => NativeAbiSpec.new("Citrine_DrawCircle", 4),
+        NativeId::DrawLine         => NativeAbiSpec.new("Citrine_DrawLine", 5),
+        NativeId::DrawTriangle     => NativeAbiSpec.new("Citrine_DrawTriangle", 7),
+        NativeId::DrawQuad         => NativeAbiSpec.new("Citrine_DrawQuad", 9),
+        NativeId::DrawText         => NativeAbiSpec.new("Citrine_DrawText", 5),
+        NativeId::BeginMode3D      => NativeAbiSpec.new("Citrine_BeginMode3D", 1),
+        NativeId::EndMode3D        => NativeAbiSpec.new("Citrine_EndMode3D", 0),
+        NativeId::DrawGrid         => NativeAbiSpec.new("Citrine_DrawGrid", 2),
+        NativeId::GLBegin          => NativeAbiSpec.new("Citrine_GLBegin", 1),
+        NativeId::GLEnd            => NativeAbiSpec.new("Citrine_GLEnd", 0),
+        NativeId::GLVertex         => NativeAbiSpec.new("Citrine_GLVertex", 2),
+        NativeId::GLColor          => NativeAbiSpec.new("Citrine_GLColor", 1),
+        NativeId::GLPushMatrix     => NativeAbiSpec.new("Citrine_GLPushMatrix", 0),
+        NativeId::GLPopMatrix      => NativeAbiSpec.new("Citrine_GLPopMatrix", 0),
+        NativeId::GLTranslate      => NativeAbiSpec.new("Citrine_GLTranslate", 2),
+        NativeId::GLScale          => NativeAbiSpec.new("Citrine_GLScale", 2),
+        NativeId::GLLoadIdentity   => NativeAbiSpec.new("Citrine_GLLoadIdentity", 0),
+        NativeId::LoadTexture      => NativeAbiSpec.new("Citrine_LoadTexture", 1),
+        NativeId::UnloadTexture    => NativeAbiSpec.new("Citrine_UnloadTexture", 1),
+        NativeId::UploadTextureRaw => NativeAbiSpec.new("Citrine_UploadTextureRaw", 6),
+        NativeId::UpdateTextureRaw => NativeAbiSpec.new("Citrine_UpdateTextureRaw", 3),
+        NativeId::TextureQuery     => NativeAbiSpec.new("Citrine_TextureQuery", 2),
+        NativeId::SetPalette       => NativeAbiSpec.new("Citrine_SetPalette", 1),
+
+        # Audio & Streaming
+        NativeId::LoadSound          => NativeAbiSpec.new("Citrine_LoadSound", 1),
+        NativeId::PlaySound          => NativeAbiSpec.new("Citrine_PlaySound", 1),
+        NativeId::StopSound          => NativeAbiSpec.new("Citrine_StopSound", 1),
+        NativeId::AudioUnloadSound   => NativeAbiSpec.new("Citrine_UnloadSound", 1),
+        NativeId::SpuUploadRaw       => NativeAbiSpec.new("Citrine_SpuUploadRaw", 3),
+        NativeId::SpuVoiceControl    => NativeAbiSpec.new("Citrine_SpuVoiceControl", 6),
+        NativeId::AudioPlayLbaStream => NativeAbiSpec.new("Citrine_AudioPlayLbaStream", 3),
+        NativeId::AudioGetFreeMemory => NativeAbiSpec.new("Citrine_AudioGetFreeMemory", 0),
+        NativeId::AudioPlayCDDA      => NativeAbiSpec.new("Citrine_PlaySound", 1),
+        NativeId::AudioGetCDDAStatus => NativeAbiSpec.new("Citrine_GetCDDAStatus", 0),
+        NativeId::AudioSetVolume     => NativeAbiSpec.new("Citrine_SetVolume", 1),
+        NativeId::AudioSeekStream    => NativeAbiSpec.new("Citrine_AudioSeekStream", 1),
+        NativeId::AudioPauseStream   => NativeAbiSpec.new("Citrine_PauseStream", 0),
+        NativeId::AudioResumeStream  => NativeAbiSpec.new("Citrine_ResumeStream", 0),
+
+        # DualShock 2 Input & Entropy
+        NativeId::ButtonDown      => NativeAbiSpec.new("Citrine_ButtonDown", 2),
+        NativeId::ButtonPressed   => NativeAbiSpec.new("Citrine_ButtonPressed", 2),
+        NativeId::ButtonReleased  => NativeAbiSpec.new("Citrine_ButtonReleased", 2),
+        NativeId::GetAnalog       => NativeAbiSpec.new("Citrine_GetAnalog", 2),
+        NativeId::SetRumble       => NativeAbiSpec.new("Citrine_SetRumble", 3),
+        NativeId::ActionPressed   => NativeAbiSpec.new("Citrine_ActionPressed", 1),
+        NativeId::ActionDown      => NativeAbiSpec.new("Citrine_ActionDown", 1),
+        NativeId::ActionReleased  => NativeAbiSpec.new("Citrine_ActionReleased", 1),
+        NativeId::ActionRegister  => NativeAbiSpec.new("Citrine_ActionRegister", 3),
+        NativeId::CdvdSeekEntropy => NativeAbiSpec.new("Citrine_CdvdSeekEntropy", 1),
+
+        # Collections, Objects, GC, Strings & Math
+        NativeId::ArrayNew            => NativeAbiSpec.new("Citrine_ArrayNew", 1),
+        NativeId::ArrayGet            => NativeAbiSpec.new("Citrine_ArrayGet", 2),
+        NativeId::ArraySet            => NativeAbiSpec.new("Citrine_ArraySet", 3),
+        NativeId::ArrayPush           => NativeAbiSpec.new("Citrine_ArrayPush", 2),
+        NativeId::ArrayPop            => NativeAbiSpec.new("Citrine_ArrayPop", 1),
+        NativeId::ArraySize           => NativeAbiSpec.new("Citrine_ArraySize", 1),
+        NativeId::ArrayClear          => NativeAbiSpec.new("Citrine_ArrayClear", 1),
+        NativeId::ArrayDeleteAt       => NativeAbiSpec.new("Citrine_ArrayDeleteAt", 2),
+        NativeId::ArraySort           => NativeAbiSpec.new("Citrine_ArraySort", 1),
+        NativeId::StaticArrayNew      => NativeAbiSpec.new("Citrine_StaticArrayNew", 2),
+        NativeId::StaticArrayGet      => NativeAbiSpec.new("Citrine_ArrayGet", 2),
+        NativeId::StaticArraySet      => NativeAbiSpec.new("Citrine_ArraySet", 3),
+        NativeId::StaticArraySize     => NativeAbiSpec.new("Citrine_ArraySize", 1),
+        NativeId::HashKeys            => NativeAbiSpec.new("Citrine_HashKeys", 1),
+        NativeId::HashValues          => NativeAbiSpec.new("Citrine_HashValues", 1),
+        NativeId::HashSize            => NativeAbiSpec.new("Citrine_HashSize", 1),
+        NativeId::HashNew             => NativeAbiSpec.new("Citrine_HashNew", 1),
+        NativeId::HashGet             => NativeAbiSpec.new("Citrine_HashGet", 2),
+        NativeId::HashGetNil          => NativeAbiSpec.new("Citrine_HashGet", 2),
+        NativeId::HashSet             => NativeAbiSpec.new("Citrine_HashSet", 3),
+        NativeId::HashDelete          => NativeAbiSpec.new("Citrine_HashDelete", 2),
+        NativeId::HashHasKey          => NativeAbiSpec.new("Citrine_HashHasKey", 2),
+        NativeId::MemoryIONew         => NativeAbiSpec.new("Citrine_MemoryIONew", 1),
+        NativeId::MemoryIOWriteByte   => NativeAbiSpec.new("Citrine_MemoryIOWriteByte", 2),
+        NativeId::MemoryIOWrite       => NativeAbiSpec.new("Citrine_MemoryIOWrite", 2),
+        NativeId::MemoryIOPuts        => NativeAbiSpec.new("Citrine_MemoryIOPuts", 2),
+        NativeId::MemoryIOToS         => NativeAbiSpec.new("Citrine_MemoryIOToS", 1),
+        NativeId::MemoryIORewind      => NativeAbiSpec.new("Citrine_MemoryIORewind", 1),
+        NativeId::MemoryIOPos         => NativeAbiSpec.new("Citrine_MemoryIOPos", 1),
+        NativeId::MemoryIOSize        => NativeAbiSpec.new("Citrine_MemoryIOSize", 1),
+        NativeId::MemoryIOClear       => NativeAbiSpec.new("Citrine_MemoryIOClear", 1),
+        NativeId::ObjectNew           => NativeAbiSpec.new("Citrine_ObjectNew", 3),
+        NativeId::ObjectGetField      => NativeAbiSpec.new("Citrine_ObjectGetField", 2),
+        NativeId::ObjectSetField      => NativeAbiSpec.new("Citrine_ObjectSetField", 3),
+        NativeId::StructCopy          => NativeAbiSpec.new("Citrine_StructCopy", 1),
+        NativeId::StructEq            => NativeAbiSpec.new("Citrine_StructEq", 2),
+        NativeId::SpaceshipCmp        => NativeAbiSpec.new("Citrine_SpaceshipCmp", 2),
+        NativeId::TypeIsA             => NativeAbiSpec.new("Citrine_TypeIsA", 2),
+        NativeId::ProcNew             => NativeAbiSpec.new("Citrine_ProcNew", 3),
+        NativeId::GCStats             => NativeAbiSpec.new("Citrine_GCStats", 0),
+        NativeId::PointerMallocAtomic => NativeAbiSpec.new("Citrine_PointerMallocAtomic", 1),
+        NativeId::PointerMallocBytes  => NativeAbiSpec.new("Citrine_PointerMalloc", 1),
+        NativeId::PointerFree         => NativeAbiSpec.new("Citrine_PointerFree", 1),
+        NativeId::ContextSet          => NativeAbiSpec.new("Citrine_ContextSet", 0),
+        NativeId::ContextClear        => NativeAbiSpec.new("Citrine_ContextClear", 0),
+        NativeId::MemoryStats         => NativeAbiSpec.new("Citrine_MemoryStats", 0),
+        NativeId::GCEnable            => NativeAbiSpec.new("Citrine_GCEnable", 0),
+        NativeId::GCDisable           => NativeAbiSpec.new("Citrine_GCDisable", 0),
+        NativeId::GCCycle             => NativeAbiSpec.new("Citrine_GCCycle", 0),
+        NativeId::StringStrip         => NativeAbiSpec.new("Citrine_StringStrip", 1),
+        NativeId::StringDowncase      => NativeAbiSpec.new("Citrine_StringDowncase", 1),
+        NativeId::StringUpcase        => NativeAbiSpec.new("Citrine_StringUpcase", 1),
+        NativeId::StringIncludes      => NativeAbiSpec.new("Citrine_StringIncludes", 2),
+        NativeId::RegexNew            => NativeAbiSpec.new("Citrine_RegexNew", 1),
+        NativeId::RegexMatch          => NativeAbiSpec.new("Citrine_RegexMatch", 2),
+        NativeId::StringStartsWith    => NativeAbiSpec.new("Citrine_StringStartsWith", 2),
+        NativeId::StringEndsWith      => NativeAbiSpec.new("Citrine_StringEndsWith", 2),
+        NativeId::StringSplit         => NativeAbiSpec.new("Citrine_StringSplit", 2),
+        NativeId::StringConcat        => NativeAbiSpec.new("Citrine_StringConcat", 2),
+        NativeId::ToString            => NativeAbiSpec.new("Citrine_ToString", 2),
+        NativeId::StringSize          => NativeAbiSpec.new("Citrine_ArraySize", 1),
+        NativeId::StringSlice         => NativeAbiSpec.new("Citrine_StringSlice", 3),
+        NativeId::StringReplace       => NativeAbiSpec.new("Citrine_StringReplace", 3),
+        NativeId::StringByteAt        => NativeAbiSpec.new("Citrine_StringByteAt", 2),
+        NativeId::StringToI           => NativeAbiSpec.new("Citrine_StringToI", 1),
+        NativeId::StringToF           => NativeAbiSpec.new("Citrine_StringToF", 1),
+        NativeId::StringChomp         => NativeAbiSpec.new("Citrine_StringChomp", 1),
+        NativeId::MathSin             => NativeAbiSpec.new("Citrine_MathSin", 1),
+        NativeId::MathCos             => NativeAbiSpec.new("Citrine_MathCos", 1),
+        NativeId::MathTan             => NativeAbiSpec.new("Citrine_MathTan", 1),
+        NativeId::MathAtan2           => NativeAbiSpec.new("Citrine_MathAtan2", 2),
+        NativeId::MathPow             => NativeAbiSpec.new("Citrine_MathPow", 2),
+        NativeId::VU0BatchTransform   => NativeAbiSpec.new("Citrine_VU0BatchTransform", 2),
+        NativeId::VU0BatchDot         => NativeAbiSpec.new("Citrine_VU0BatchDot", 2),
+
+        # Console Logging & Channels
+        NativeId::Log               => NativeAbiSpec.new("debug_puts", 1),
+        NativeId::DebugLog          => NativeAbiSpec.new("debug_puts", 1),
+        NativeId::ChannelNew        => NativeAbiSpec.new("Citrine_ChannelNew", 1),
+        NativeId::ChannelSend       => NativeAbiSpec.new("Citrine_ChannelSend", 2),
+        NativeId::ChannelReceive    => NativeAbiSpec.new("Citrine_ChannelRecv", 1),
+        NativeId::ChannelTryReceive => NativeAbiSpec.new("Citrine_ChannelTryRecv", 1),
+
+        # Peripherals: FILEIO, MemCard, MBR/FAT32, USB HID/MSC, FireWire & SMAP TCP/IP
+        NativeId::FsReadFile        => NativeAbiSpec.new("Citrine_FsReadFile", 1),
+        NativeId::FsReadChunk       => NativeAbiSpec.new("Citrine_FsReadChunk", 4),
+        NativeId::CdvdReadSectors   => NativeAbiSpec.new("Citrine_CdvdReadSectors", 3),
+        NativeId::VfsControl        => NativeAbiSpec.new("Citrine_VfsControl", 3),
+        NativeId::FsWriteFile       => NativeAbiSpec.new("Citrine_FsWriteFile", 3),
+        NativeId::FsExists          => NativeAbiSpec.new("Citrine_FsExists", 1),
+        NativeId::FsSize            => NativeAbiSpec.new("Citrine_FsSize", 1),
+        NativeId::FsDelete          => NativeAbiSpec.new("Citrine_FsDelete", 1),
+        NativeId::FsMkdir           => NativeAbiSpec.new("Citrine_FsMkdir", 1),
+        NativeId::FsListDir         => NativeAbiSpec.new("Citrine_FsListDir", 1),
+        NativeId::PeripheralProbe   => NativeAbiSpec.new("Citrine_PeripheralProbe", 1),
+        NativeId::McGetInfo         => NativeAbiSpec.new("Citrine_McGetInfo", 2),
+        NativeId::McFormat          => NativeAbiSpec.new("Citrine_McFormat", 1),
+        NativeId::McWriteIconSys    => NativeAbiSpec.new("Citrine_McWriteIconSys", 3),
+        NativeId::BlockReadSectors  => NativeAbiSpec.new("Citrine_BlockReadSectors", 4),
+        NativeId::BlockWriteSectors => NativeAbiSpec.new("Citrine_BlockWriteSectors", 4),
+        NativeId::Fat32Format       => NativeAbiSpec.new("Citrine_Fat32Format", 2),
+        NativeId::Fat32FreeSpaceKB  => NativeAbiSpec.new("Citrine_Fat32FreeSpaceKB", 1),
+        NativeId::UsbPollHid        => NativeAbiSpec.new("Citrine_UsbPollHid", 0),
+        NativeId::UsbKeyQuery       => NativeAbiSpec.new("Citrine_UsbKeyQuery", 2),
+        NativeId::UsbMouseQuery     => NativeAbiSpec.new("Citrine_UsbMouseQuery", 1),
+        NativeId::NetMacString      => NativeAbiSpec.new("Citrine_NetMacString", 0),
+        NativeId::NetConfigure      => NativeAbiSpec.new("Citrine_NetConfigure", 3),
+        NativeId::NetGetIpString    => NativeAbiSpec.new("Citrine_NetGetIpString", 1),
+        NativeId::UdpOpen           => NativeAbiSpec.new("Citrine_UdpOpen", 1),
+        NativeId::UdpSendTo         => NativeAbiSpec.new("Citrine_UdpSendTo", 4),
+        NativeId::UdpRecv           => NativeAbiSpec.new("Citrine_UdpRecv", 2),
+        NativeId::TcpConnect        => NativeAbiSpec.new("Citrine_TcpConnect", 3),
+        NativeId::TcpSend           => NativeAbiSpec.new("Citrine_TcpSend", 2),
+        NativeId::TcpRecvOrClose    => NativeAbiSpec.new("Citrine_TcpRecvOrClose", 2),
+      }
+
+      ARG_REGS  = StaticArray[A0, A1, A2, A3]
+      TEMP_REGS = StaticArray[T0, T1, T2, T3, T4]
+
+      private def emit_c_abi_call(spec : NativeAbiSpec, dst : Int32, base : Int32, emitter : MipsEmitter)
+        reg_args = Math.min(spec.argc, 4)
+        reg_args.times do |i|
+          load_vreg((base + i).to_u8, ARG_REGS[i], emitter)
+        end
+
+        extra = spec.argc - 4
+        if extra > 0
+          stack_frame = extra <= 4 ? 32 : 48
+          extra.times do |i|
+            load_vreg((base + 4 + i).to_u8, TEMP_REGS[i], emitter)
+          end
+          emitter.addiu(SP, SP, -stack_frame)
+          extra.times do |i|
+            emitter.sw(TEMP_REGS[i], 16 + (i * 4), SP)
+          end
+          invalidate_vreg_cache!
+          emitter.call(spec.stub)
+          emitter.addiu(SP, SP, stack_frame)
+        else
+          invalidate_vreg_cache!
+          emitter.call(spec.stub)
+        end
+
+        store_vreg(dst.to_u8, V0, emitter)
+      end
+
+      # Unified width-parameterized pointer read/write with null/ROM guard, 16B heap UAF check,
+      # and Tier-1 scratch escape promotion for 32-bit pointer stores.
+      private def emit_checked_pointer_op(
+        is_store : Bool,
+        shift : Int32,
+        dst : Int32,
+        base : Int32,
+        fn_idx : Int32,
+        pc : Int32,
+        emitter : MipsEmitter,
+        signed : Bool = false,
+      )
+        tag = "#{is_store ? "ps" : (signed ? "pgs" : "pg")}#{shift}_#{fn_idx}_#{pc}"
+        load_vreg(base.to_u8, T0, emitter)
+        load_vreg((base + 1).to_u8, T1, emitter)
+        load_vreg((base + 2).to_u8, T2, emitter) if is_store
+
+        min_upper = is_store ? (MemoryMap::MIN_WRITABLE_PTR >> 16).to_i32 : (MemoryMap::MIN_VALID_READ_PTR >> 16).to_i32
+        emitter.lui(T3, min_upper)
+        emitter.sltu(T3, T0, T3)
+        emitter.bnez(T3, "#{tag}_oob")
+        emitter.nop
+
+        # UAF trap when T0 is a 16-byte aligned managed-heap payload (>= HEAP_BASE)
+        emitter.andi(T3, T0, 0xF)
+        emitter.bnez(T3, "#{tag}_access")
+        emitter.nop
+        emitter.lui(T3, (MemoryMap::HEAP_BASE >> 16).to_i32)
+        emitter.sltu(T3, T0, T3)
+        emitter.bnez(T3, "#{tag}_access")
+        emitter.nop
+        emitter.lw(T3, ObjectLayout::OFF_MAGIC, T0)
+        emitter.li(T4, ObjectLayout::MAGIC_FREED)
+        emitter.bne(T3, T4, "#{tag}_access")
+        emitter.nop
+        emitter.call("Citrine_UafTrap")
+        emitter.jump("#{tag}_done")
+        emitter.nop
+
+        emitter.label("#{tag}_access")
+        if is_store
+          if shift == 2
+            emitter.move(A0, T2)
+            invalidate_vreg_cache!
+            emitter.call("Citrine_PromoteScratchIfNeeded")
+            emitter.move(T2, V0)
+            emitter.lw(T0, (base * 4), FP)
+            emitter.lw(T1, ((base + 1) * 4), FP)
+          end
+          emitter.sll(T1, T1, shift) if shift > 0
+          emitter.addu(T0, T0, T1)
+          case shift
+          when 0 then emitter.sb(T2, 0, T0)
+          when 1 then emitter.sh(T2, 0, T0)
+          else        emitter.sw(T2, 0, T0)
+          end
+          emitter.label("#{tag}_oob")
+          emitter.label("#{tag}_done")
+          store_vreg(dst.to_u8, T2, emitter)
+        else
+          emitter.sll(T1, T1, shift) if shift > 0
+          emitter.addu(T0, T0, T1)
+          case shift
+          when 0 then signed ? emitter.lb(V0, 0, T0) : emitter.lbu(V0, 0, T0)
+          when 1 then signed ? emitter.lh(V0, 0, T0) : emitter.lhu(V0, 0, T0)
+          else        emitter.lw(V0, 0, T0)
+          end
+          emitter.jump("#{tag}_done")
+          emitter.nop
+          emitter.label("#{tag}_oob")
+          emitter.move(V0, ZERO)
+          emitter.label("#{tag}_done")
+          store_vreg(dst.to_u8, V0, emitter)
+        end
+      end
+
+      private def emit_special_native_call(
+        nid : NativeId,
+        dst : Int32,
+        base : Int32,
+        fn_idx : Int32,
+        pc : Int32,
+        emitter : MipsEmitter,
+      ) : Bool
+        case nid
+        when NativeId::WindowOpen, NativeId::LoadModel
+          emitter.ori(V0, ZERO, 1)
+          store_vreg(dst.to_u8, V0, emitter)
+        when NativeId::SetTargetFPS, NativeId::GetFPS
           emitter.ori(V0, ZERO, 60)
-          emitter.sw(V0, (dst * 4), FP)
-        when 5 # GetFPS
-          emitter.ori(V0, ZERO, 60)
-          emitter.sw(V0, (dst * 4), FP)
-        when 6 # GetDeltaTime
+          store_vreg(dst.to_u8, V0, emitter)
+        when NativeId::GetDeltaTime
           emitter.lui(V0, 0x3C88)
           emitter.ori(V0, V0, 0x8889)
-          emitter.sw(V0, (dst * 4), FP)
-        when 10 # BeginDrawing
-          emitter.call("Citrine_BeginDrawing")
-          emitter.sw(V0, (dst * 4), FP)
-        when 11 # EndDrawing
-          emitter.call("Citrine_EndDrawing")
-          emitter.sw(V0, (dst * 4), FP)
-        when 12 # ClearBackground
-          emitter.lw(A0, (base * 4), FP)
-          emitter.call("Citrine_ClearBackground")
-          emitter.sw(V0, (dst * 4), FP)
-        when 20 # DrawRectangle
-          emitter.lw(A0, (base * 4), FP)
-          emitter.lw(A1, ((base + 1) * 4), FP)
-          emitter.lw(A2, ((base + 2) * 4), FP)
-          emitter.lw(A3, ((base + 3) * 4), FP)
-          emitter.lw(T0, ((base + 4) * 4), FP)
-          emitter.addiu(SP, SP, -32)
-          emitter.sw(T0, 16, SP)
-          emitter.call("Citrine_DrawRectangle")
-          emitter.addiu(SP, SP, 32)
-          emitter.sw(V0, (dst * 4), FP)
-        when 21 # DrawCircle
-          emitter.lw(A0, (base * 4), FP)
-          emitter.lw(A1, ((base + 1) * 4), FP)
-          emitter.lw(A2, ((base + 2) * 4), FP)
-          emitter.lw(A3, ((base + 3) * 4), FP)
-          emitter.call("Citrine_DrawCircle")
-          emitter.sw(V0, (dst * 4), FP)
-        when 22 # DrawLine
-          emitter.lw(A0, (base * 4), FP)
-          emitter.lw(A1, ((base + 1) * 4), FP)
-          emitter.lw(A2, ((base + 2) * 4), FP)
-          emitter.lw(A3, ((base + 3) * 4), FP)
-          emitter.lw(T0, ((base + 4) * 4), FP)
-          emitter.addiu(SP, SP, -32)
-          emitter.sw(T0, 16, SP)
-          emitter.call("Citrine_DrawLine")
-          emitter.addiu(SP, SP, 32)
-          emitter.sw(V0, (dst * 4), FP)
-        when 24 # DrawText
-          emitter.lw(A0, (base * 4), FP)
-          emitter.lw(A1, ((base + 1) * 4), FP)
-          emitter.lw(A2, ((base + 2) * 4), FP)
-          emitter.lw(A3, ((base + 3) * 4), FP)
-          emitter.lw(T0, ((base + 4) * 4), FP)
-          emitter.addiu(SP, SP, -32)
-          emitter.sw(T0, 16, SP)
-          emitter.call("Citrine_DrawText")
-          emitter.addiu(SP, SP, 32)
-          emitter.sw(V0, (dst * 4), FP)
-        when 30 # LoadTexture
-          emitter.lw(A0, (base * 4), FP)
-          emitter.call("Citrine_LoadTexture")
-          emitter.sw(V0, (dst * 4), FP)
-        when 31 # DrawTexture
-          emitter.lw(A0, (base * 4), FP)
-          emitter.lw(A1, ((base + 1) * 4), FP)
-          emitter.lw(A2, ((base + 2) * 4), FP)
-          emitter.ori(A3, ZERO, 128)
-          emitter.addiu(SP, SP, -32)
-          emitter.ori(T0, ZERO, 128)
-          emitter.sw(T0, 16, SP)
-          emitter.call("Citrine_DrawTexture")
-          emitter.addiu(SP, SP, 32)
-          emitter.sw(V0, (dst * 4), FP)
-        when 32                                # DrawTextureRec
-          emitter.lw(A0, (base * 4), FP)       # tex_id
-          emitter.lw(A1, ((base + 5) * 4), FP) # dx
-          emitter.lw(A2, ((base + 6) * 4), FP) # dy
-          emitter.lw(A3, ((base + 3) * 4), FP) # dw
-          emitter.lw(T0, ((base + 4) * 4), FP) # dh
-          emitter.addiu(SP, SP, -32)
-          emitter.sw(T0, 16, SP)
-          emitter.call("Citrine_DrawTexture")
-          emitter.addiu(SP, SP, 32)
-          emitter.sw(V0, (dst * 4), FP)
-        when 33 # UnloadTexture
-          emitter.sw(ZERO, (dst * 4), FP)
-        when 237                               # DrawTexturePro
-          emitter.lw(A0, (base * 4), FP)       # tex_id
-          emitter.lw(A1, ((base + 5) * 4), FP) # dx
-          emitter.lw(A2, ((base + 6) * 4), FP) # dy
-          emitter.lw(A3, ((base + 7) * 4), FP) # dw
-          emitter.lw(T0, ((base + 8) * 4), FP) # dh
-          emitter.addiu(SP, SP, -32)
-          emitter.sw(T0, 16, SP)
-          emitter.call("Citrine_DrawTexture")
-          emitter.addiu(SP, SP, 32)
-          emitter.sw(V0, (dst * 4), FP)
-        else
-          return false
-        end
-        true
-      end
-
-      # Audio native API call dispatch (SPU2, CDDA, Streaming)
-      private def emit_audio_native_call(dst : Int32, base : Int32, native_id : Int32, emitter : MipsEmitter) : Bool
-        case native_id
-        when 35 # LoadSound
-          emitter.lw(A0, (base * 4), FP)
-          emitter.call("Citrine_LoadSound")
-          emitter.sw(V0, (dst * 4), FP)
-        when 36 # PlaySound
-          emitter.lw(A0, (base * 4), FP)
-          emitter.call("Citrine_PlaySound")
-          emitter.sw(V0, (dst * 4), FP)
-        when 37 # StopSound
-          emitter.call("Citrine_StopSound")
-          emitter.sw(V0, (dst * 4), FP)
-        when 220 # AudioPlayCDDA
-          emitter.lw(A0, (base * 4), FP)
-          emitter.call("Citrine_PlaySound")
-          emitter.sw(V0, (dst * 4), FP)
-        when 221 # AudioStopCDDA
-          emitter.call("Citrine_StopSound")
-          emitter.sw(V0, (dst * 4), FP)
-        when 222 # AudioGetCDDAStatus
-          emitter.call("Citrine_GetCDDAStatus")
-          emitter.sw(V0, (dst * 4), FP)
-        when 223 # AudioSetVolume
-          emitter.lw(A0, (base * 4), FP)
-          emitter.call("Citrine_SetVolume")
-          emitter.sw(V0, (dst * 4), FP)
-        when 224 # AudioSeekStream
-          emitter.lw(A0, (base * 4), FP)
-          emitter.call("Citrine_AudioSeekStream")
-          emitter.sw(V0, (dst * 4), FP)
-        when 225 # AudioPauseStream
-          emitter.call("Citrine_PauseStream")
-          emitter.sw(V0, (dst * 4), FP)
-        when 226 # AudioResumeStream
-          emitter.call("Citrine_ResumeStream")
-          emitter.sw(V0, (dst * 4), FP)
-        else
-          return false
-        end
-        true
-      end
-
-      # Input native API call dispatch (DualShock 2 Pad, Analog, Rumble, ActionMap)
-      private def emit_input_native_call(dst : Int32, base : Int32, native_id : Int32, emitter : MipsEmitter) : Bool
-        case native_id
-        when 40 # ButtonDown
-          emitter.lw(A0, (base * 4), FP)
-          emitter.lw(A1, ((base + 1) * 4), FP)
-          emitter.call("Citrine_ButtonDown")
-          emitter.sw(V0, (dst * 4), FP)
-        when 41 # ButtonPressed
-          emitter.lw(A0, (base * 4), FP)
-          emitter.lw(A1, ((base + 1) * 4), FP)
-          emitter.call("Citrine_ButtonPressed")
-          emitter.sw(V0, (dst * 4), FP)
-        when 42 # ButtonReleased
-          emitter.lw(A0, (base * 4), FP)
-          emitter.lw(A1, ((base + 1) * 4), FP)
-          emitter.call("Citrine_ButtonReleased")
-          emitter.sw(V0, (dst * 4), FP)
-        when 43 # GetAnalog(port, axis)
-          emitter.lw(A0, (base * 4), FP)
-          emitter.lw(A1, ((base + 1) * 4), FP)
-          emitter.call("Citrine_GetAnalog")
-          emitter.sw(V0, (dst * 4), FP)
-        when 44 # SetRumble(port, small, large)
-          emitter.lw(A0, (base * 4), FP)
-          emitter.lw(A1, ((base + 1) * 4), FP)
-          emitter.lw(A2, ((base + 2) * 4), FP)
-          emitter.call("Citrine_SetRumble")
-          emitter.sw(V0, (dst * 4), FP)
-        when 45 # ActionPressed
-          emitter.lw(A0, (base * 4), FP)
-          emitter.call("Citrine_ActionPressed")
-          emitter.sw(V0, (dst * 4), FP)
-        when 46 # ActionDown
-          emitter.lw(A0, (base * 4), FP)
-          emitter.call("Citrine_ActionDown")
-          emitter.sw(V0, (dst * 4), FP)
-        when 47 # ActionReleased
-          emitter.lw(A0, (base * 4), FP)
-          emitter.call("Citrine_ActionReleased")
-          emitter.sw(V0, (dst * 4), FP)
-        when 48 # ActionRegister
-          emitter.lw(A0, (base * 4), FP)
-          emitter.lw(A1, ((base + 1) * 4), FP)
-          emitter.lw(A2, ((base + 2) * 4), FP)
-          emitter.call("Citrine_ActionRegister")
-          emitter.sw(V0, (dst * 4), FP)
-        when 246 # CdvdSeekEntropy
-          emitter.lw(A0, (base * 4), FP)
-          emitter.call("Citrine_CdvdSeekEntropy")
-          emitter.sw(V0, (dst * 4), FP)
-        else
-          return false
-        end
-        true
-      end
-
-      # Collections, Objects, Strings, and Pointer native API call dispatch
-      private def emit_collections_and_objects_native_call(
-        dst : Int32,
-        base : Int32,
-        native_id : Int32,
-        emitter : MipsEmitter,
-        fn_idx : Int32,
-        pc : Int32,
-      ) : Bool
-        case native_id
-        when 120 # ArrayNew(capacity)
-          emitter.lw(A0, (base * 4), FP)
-          emitter.call("Citrine_ArrayNew")
-          emitter.sw(V0, (dst * 4), FP)
-        when 121 # ArrayGet(arr, index)
-          emitter.lw(A0, (base * 4), FP)
-          emitter.lw(A1, ((base + 1) * 4), FP)
-          emitter.call("Citrine_ArrayGet")
-          emitter.sw(V0, (dst * 4), FP)
-        when 122 # ArraySet(arr, index, val)
-          emitter.lw(A0, (base * 4), FP)
-          emitter.lw(A1, ((base + 1) * 4), FP)
-          emitter.lw(A2, ((base + 2) * 4), FP)
-          emitter.call("Citrine_ArraySet")
-          emitter.sw(V0, (dst * 4), FP)
-        when 123 # ArrayPush(arr, val)
-          emitter.lw(A0, (base * 4), FP)
-          emitter.lw(A1, ((base + 1) * 4), FP)
-          emitter.call("Citrine_ArrayPush")
-          emitter.sw(V0, (dst * 4), FP)
-        when 124 # ArrayPop(arr)
-          emitter.lw(A0, (base * 4), FP)
-          emitter.call("Citrine_ArrayPop")
-          emitter.sw(V0, (dst * 4), FP)
-        when 125 # ArraySize(arr_or_str)
-          emitter.lw(A0, (base * 4), FP)
-          emitter.call("Citrine_ArraySize")
-          emitter.sw(V0, (dst * 4), FP)
-        when 126 # ArrayClear(arr)
-          emitter.lw(A0, (base * 4), FP)
-          emitter.call("Citrine_ArrayClear")
-          emitter.sw(V0, (dst * 4), FP)
-        when 130 # StaticArrayNew(size, def_val)
-          emitter.lw(A0, (base * 4), FP)
-          emitter.lw(A1, ((base + 1) * 4), FP)
-          emitter.call("Citrine_StaticArrayNew")
-          emitter.sw(V0, (dst * 4), FP)
-        when 131 # StaticArrayGet(arr, index)
-          emitter.lw(A0, (base * 4), FP)
-          emitter.lw(A1, ((base + 1) * 4), FP)
-          emitter.call("Citrine_ArrayGet")
-          emitter.sw(V0, (dst * 4), FP)
-        when 132 # StaticArraySet(arr, index, val)
-          emitter.lw(A0, (base * 4), FP)
-          emitter.lw(A1, ((base + 1) * 4), FP)
-          emitter.lw(A2, ((base + 2) * 4), FP)
-          emitter.call("Citrine_ArraySet")
-          emitter.sw(V0, (dst * 4), FP)
-        when 133 # StaticArraySize(arr)
-          emitter.lw(A0, (base * 4), FP)
-          emitter.call("Citrine_ArraySize")
-          emitter.sw(V0, (dst * 4), FP)
-        when 150 # ObjectNew(class_id, field_count)
-          emitter.lw(A0, (base * 4), FP)
-          emitter.lw(A1, ((base + 1) * 4), FP)
-          emitter.call("Citrine_ObjectNew")
-          emitter.sw(V0, (dst * 4), FP)
-        when 151 # ObjectGetField(obj, field_idx)
-          emitter.lw(A0, (base * 4), FP)
-          emitter.lw(A1, ((base + 1) * 4), FP)
-          emitter.call("Citrine_ObjectGetField")
-          emitter.sw(V0, (dst * 4), FP)
-        when 152 # ObjectSetField(obj, field_idx, val)
-          emitter.lw(A0, (base * 4), FP)
-          emitter.lw(A1, ((base + 1) * 4), FP)
-          emitter.lw(A2, ((base + 2) * 4), FP)
-          emitter.call("Citrine_ObjectSetField")
-          emitter.sw(V0, (dst * 4), FP)
-        when 153 # StructCopy(src_obj)
-          emitter.lw(A0, (base * 4), FP)
-          emitter.call("Citrine_StructCopy")
-          emitter.sw(V0, (dst * 4), FP)
-        when 160                         # PointerMalloc: dest = malloc(count * 4)
-          emitter.lw(A0, (base * 4), FP) # element count
-          emitter.sll(A0, A0, 2)         # bytes = count * 4
-          emitter.lui(T0, 0x7000)
-          # Free-list recycling check: check bucket at 0x700000B0
-          emitter.lw(V0, 0xB0, T0)
-          emitter.beqz(V0, "malloc_from_heap_#{fn_idx}_#{pc}")
-          emitter.nop
-          # Pop from free-list
-          emitter.lw(T1, 0, V0)    # next = head->next
-          emitter.sw(T1, 0xB0, T0) # head = next
-          emitter.jump("malloc_done_#{fn_idx}_#{pc}")
-          emitter.nop
-          emitter.label("malloc_from_heap_#{fn_idx}_#{pc}")
-          emitter.lw(V0, 0x8C, T0) # current heap_ptr
-          emitter.bnez(V0, "malloc_heap_ok_#{fn_idx}_#{pc}")
-          emitter.nop
-          emitter.lui(V0, 0x0022) # default heap base 0x00220000
-          emitter.label("malloc_heap_ok_#{fn_idx}_#{pc}")
-          emitter.addiu(T1, A0, 15)
-          emitter.andi(T1, T1, 0xFFF0) # 16-byte align
-          emitter.addu(T2, V0, T1)
-          # Heap Redzone Guard: ensure allocation does not cross 0x00400000
-          emitter.lui(T3, 0x0040)
-          emitter.sltu(T3, T2, T3)
-          emitter.bnez(T3, "malloc_in_bounds_#{fn_idx}_#{pc}")
-          emitter.nop
+          store_vreg(dst.to_u8, V0, emitter)
+        when NativeId::DrawMesh, NativeId::UnloadModel,
+             NativeId::DrawBillboard, NativeId::GLTexCoord, NativeId::GLRotate
+          store_vreg_zero(dst.to_u8, emitter)
+        when NativeId::AudioStopCDDA
           emitter.move(A0, ZERO)
-          emitter.call("citrine_vm_panic")
-          emitter.label("malloc_in_bounds_#{fn_idx}_#{pc}")
-          emitter.sw(T2, 0x8C, T0) # store updated heap_ptr
-          emitter.label("malloc_done_#{fn_idx}_#{pc}")
-          emitter.move(T3, V0)
-          emitter.addiu(T1, A0, 15)
-          emitter.andi(T1, T1, 0xFFF0)
-          emitter.label("malloc_zero_loop_#{fn_idx}_#{pc}")
-          emitter.beqz(T1, "malloc_zero_done_#{fn_idx}_#{pc}")
-          emitter.nop
-          emitter.sw(ZERO, 0, T3)
-          emitter.addiu(T3, T3, 4)
-          emitter.addiu(T1, T1, -4)
-          emitter.jump("malloc_zero_loop_#{fn_idx}_#{pc}")
-          emitter.nop
-          emitter.label("malloc_zero_done_#{fn_idx}_#{pc}")
-          emitter.sw(V0, (dst * 4), FP)
-        when 161                               # PointerGet: dest = *(ptr + idx * 4)
-          emitter.lw(T0, (base * 4), FP)       # ptr
-          emitter.lw(T1, ((base + 1) * 4), FP) # idx
-          emitter.sll(T1, T1, 2)
-          emitter.addu(T0, T0, T1) # address
-          emitter.lw(V0, 0, T0)    # load word from address
-          emitter.sw(V0, (dst * 4), FP)
-        when 162                               # PointerSet: *(ptr + idx * 4) = val
-          emitter.lw(T0, (base * 4), FP)       # ptr
-          emitter.lw(T1, ((base + 1) * 4), FP) # idx
-          emitter.lw(T2, ((base + 2) * 4), FP) # val
-          emitter.sll(T1, T1, 2)
-          emitter.addu(T0, T0, T1)
-          # Memory Safety Guard: prevent writes to NULL (0) and read-only code space (< 0x00200000)
-          emitter.lui(T3, 0x0020)
-          emitter.sltu(T3, T0, T3)
-          emitter.bnez(T3, "ptr_set_guard_skip_#{fn_idx}_#{pc}")
-          emitter.nop
-          emitter.sw(T2, 0, T0) # store word safely
-          emitter.label("ptr_set_guard_skip_#{fn_idx}_#{pc}")
-          emitter.sw(T2, (dst * 4), FP)
-        when 163                               # PointerOffset: dest = ptr + idx * 4
-          emitter.lw(T0, (base * 4), FP)       # ptr
-          emitter.lw(T1, ((base + 1) * 4), FP) # idx
-          emitter.sll(T1, T1, 2)
+          invalidate_vreg_cache!
+          emitter.call("Citrine_StopSound")
+          store_vreg(dst.to_u8, V0, emitter)
+        when NativeId::DrawCube
+          emitter.addiu(A0, FP, (base * 4))
+          invalidate_vreg_cache!
+          emitter.call("Citrine_DrawCube")
+          store_vreg(dst.to_u8, V0, emitter)
+        when NativeId::DrawCubeWires
+          emitter.addiu(A0, FP, (base * 4))
+          invalidate_vreg_cache!
+          emitter.call("Citrine_DrawCubeWires")
+          store_vreg(dst.to_u8, V0, emitter)
+        when NativeId::DrawModel
+          emitter.addiu(A0, FP, (base * 4))
+          invalidate_vreg_cache!
+          emitter.call("Citrine_DrawModel")
+          store_vreg(dst.to_u8, V0, emitter)
+        when NativeId::DrawModelEx
+          emitter.addiu(A0, FP, (base * 4))
+          invalidate_vreg_cache!
+          emitter.call("Citrine_DrawModelEx")
+          store_vreg(dst.to_u8, V0, emitter)
+        when NativeId::DrawTriangle3D
+          emitter.addiu(A0, FP, (base * 4))
+          invalidate_vreg_cache!
+          emitter.call("Citrine_DrawTriangle3D")
+          store_vreg(dst.to_u8, V0, emitter)
+        when NativeId::DrawTexture
+          emitter.addiu(A0, FP, (base * 4))
+          emitter.move(A1, ZERO)
+          invalidate_vreg_cache!
+          emitter.call("Citrine_DrawTexture")
+          store_vreg(dst.to_u8, V0, emitter)
+        when NativeId::DrawTextureRec
+          emitter.addiu(A0, FP, (base * 4))
+          emitter.ori(A1, ZERO, 1)
+          invalidate_vreg_cache!
+          emitter.call("Citrine_DrawTexture")
+          store_vreg(dst.to_u8, V0, emitter)
+        when NativeId::DrawTexturePro
+          emitter.addiu(A0, FP, (base * 4))
+          emitter.ori(A1, ZERO, 2)
+          invalidate_vreg_cache!
+          emitter.call("Citrine_DrawTexture")
+          store_vreg(dst.to_u8, V0, emitter)
+        when NativeId::PointerGetI8
+          emit_checked_pointer_op(false, 0, dst, base, fn_idx, pc, emitter, signed: true)
+        when NativeId::PointerGetU8
+          emit_checked_pointer_op(false, 0, dst, base, fn_idx, pc, emitter)
+        when NativeId::PointerSetU8
+          emit_checked_pointer_op(true, 0, dst, base, fn_idx, pc, emitter)
+        when NativeId::PointerGetI16
+          emit_checked_pointer_op(false, 1, dst, base, fn_idx, pc, emitter, signed: true)
+        when NativeId::PointerGetU16
+          emit_checked_pointer_op(false, 1, dst, base, fn_idx, pc, emitter)
+        when NativeId::PointerSetU16
+          emit_checked_pointer_op(true, 1, dst, base, fn_idx, pc, emitter)
+        when NativeId::PointerGet
+          emit_checked_pointer_op(false, 2, dst, base, fn_idx, pc, emitter)
+        when NativeId::PointerSet
+          emit_checked_pointer_op(true, 2, dst, base, fn_idx, pc, emitter)
+        when NativeId::PointerMalloc
+          load_vreg(base.to_u8, A0, emitter)
+          emitter.sll(A0, A0, 2)
+          invalidate_vreg_cache!
+          emitter.call("Citrine_PointerMallocAtomic")
+          store_vreg(dst.to_u8, V0, emitter)
+        when NativeId::PointerOffset
+          load_vreg(base.to_u8, T0, emitter)
+          load_vreg((base + 1).to_u8, T1, emitter)
           emitter.addu(V0, T0, T1)
-          emitter.sw(V0, (dst * 4), FP)
-        when 164, 165 # PointerAddress, PointerNew
-          emitter.lw(T0, (base * 4), FP)
-          emitter.sw(T0, (dst * 4), FP)
-        when 166 # BoxNew
-          emitter.lui(T0, 0x7000)
-          emitter.lw(V0, 0x8C, T0)
-          emitter.bnez(V0, "box_heap_ok_#{fn_idx}_#{pc}")
-          emitter.nop
-          emitter.lui(V0, 0x0022)
-          emitter.label("box_heap_ok_#{fn_idx}_#{pc}")
-          emitter.addiu(T1, V0, 16)
-          emitter.sw(T1, 0x8C, T0)
-          emitter.lw(T2, (base * 4), FP)
+          store_vreg(dst.to_u8, V0, emitter)
+        when NativeId::PointerAddress, NativeId::PointerNew, NativeId::TypeAsCast
+          load_vreg(base.to_u8, T0, emitter)
+          store_vreg(dst.to_u8, T0, emitter)
+        when NativeId::BoxNew
+          load_vreg(base.to_u8, A0, emitter)
+          invalidate_vreg_cache!
+          emitter.call("Citrine_PromoteScratchIfNeeded")
+          emitter.addiu(SP, SP, -16)
+          emitter.sw(V0, 0, SP)
+          emitter.ori(A0, ZERO, 16)
+          emitter.call("Citrine_PointerMalloc")
+          emitter.ori(T1, ZERO, TypeKind::Box.value.to_i32)
+          emitter.sw(T1, ObjectLayout::OFF_FLAGS_TAG, V0)
+          emitter.lw(T2, 0, SP)
+          emitter.addiu(SP, SP, 16)
           emitter.sw(T2, 0, V0)
-          emitter.sw(V0, (dst * 4), FP)
-        when 167 # BoxUnbox
-          emitter.lw(T0, (base * 4), FP)
-          emitter.lw(V0, 0, T0)
-          emitter.sw(V0, (dst * 4), FP)
-        when 168                         # PointerFree
-          emitter.lw(T0, (base * 4), FP) # ptr to free
-          # Free-list recycling: if valid pointer >= 0x00200000, link into SPRAM 0x700000B0
-          emitter.lui(T1, 0x0020)
-          emitter.sltu(T2, T0, T1)
-          emitter.bnez(T2, "ptr_free_done_#{fn_idx}_#{pc}")
+          store_vreg(dst.to_u8, V0, emitter)
+        when NativeId::BoxUnbox
+          load_vreg(base.to_u8, T0, emitter)
+          emitter.beqz(T0, "box_unbox_null_#{fn_idx}_#{pc}")
           emitter.nop
-          emitter.lui(T1, 0x7000)
-          emitter.lw(T2, 0xB0, T1) # current free-list head
-          emitter.sw(T2, 0, T0)    # ptr->next = current_head
-          emitter.sw(T0, 0xB0, T1) # free-list head = ptr
-          emitter.label("ptr_free_done_#{fn_idx}_#{pc}")
-          emitter.sw(ZERO, (dst * 4), FP)
-        when 186 # StringStrip(str)
-          emitter.lw(A0, (base * 4), FP)
-          emitter.call("Citrine_StringStrip")
-          emitter.sw(V0, (dst * 4), FP)
-        when 187 # StringDowncase(str)
-          emitter.lw(A0, (base * 4), FP)
-          emitter.call("Citrine_StringDowncase")
-          emitter.sw(V0, (dst * 4), FP)
-        when 188 # StringUpcase(str)
-          emitter.lw(A0, (base * 4), FP)
-          emitter.call("Citrine_StringUpcase")
-          emitter.sw(V0, (dst * 4), FP)
-        when 189 # StringIncludes(str, needle)
-          emitter.lw(A0, (base * 4), FP)
-          emitter.lw(A1, ((base + 1) * 4), FP)
-          emitter.call("Citrine_StringIncludes")
-          emitter.sw(V0, (dst * 4), FP)
-        when 192 # StringStartsWith(str, prefix)
-          emitter.lw(A0, (base * 4), FP)
-          emitter.lw(A1, ((base + 1) * 4), FP)
-          emitter.call("Citrine_StringStartsWith")
-          emitter.sw(V0, (dst * 4), FP)
-        when 193 # StringEndsWith(str, suffix)
-          emitter.lw(A0, (base * 4), FP)
-          emitter.lw(A1, ((base + 1) * 4), FP)
-          emitter.call("Citrine_StringEndsWith")
-          emitter.sw(V0, (dst * 4), FP)
-        when 195 # StringConcat(s1, s2)
-          emitter.lw(A0, (base * 4), FP)
-          emitter.lw(A1, ((base + 1) * 4), FP)
-          emitter.call("Citrine_StringConcat")
-          emitter.sw(V0, (dst * 4), FP)
-        when 196 # ToString(int_val)
-          emitter.lw(A0, (base * 4), FP)
-          emitter.call("Citrine_ToString")
-          emitter.sw(V0, (dst * 4), FP)
-        else
-          return false
-        end
-        true
-      end
-
-      # System, Lifecycle, and Debug native API call dispatch
-      private def emit_system_native_call(
-        dst : Int32,
-        base : Int32,
-        native_id : Int32,
-        emitter : MipsEmitter,
-        fn_idx : Int32,
-        pc : Int32,
-      ) : Bool
-        case native_id
-        when 65 # Sleep(frames)
-          emitter.lw(T4, (base * 4), FP)
+          emitter.lw(V0, 0, T0)
+          emitter.jump("box_unbox_done_#{fn_idx}_#{pc}")
+          emitter.nop
+          emitter.label("box_unbox_null_#{fn_idx}_#{pc}")
+          emitter.move(V0, ZERO)
+          emitter.label("box_unbox_done_#{fn_idx}_#{pc}")
+          store_vreg(dst.to_u8, V0, emitter)
+        when NativeId::ExcPush
+          rel = (dst << 8) | base
+          landing_pc = pc + 1 + rel
+          emitter.la(A0, "fn_#{fn_idx}_pc_#{landing_pc}")
+          invalidate_vreg_cache!
+          emitter.call("Citrine_ExcPush")
+        when NativeId::ExcPop
+          invalidate_vreg_cache!
+          emitter.call("Citrine_ExcPop")
+          store_vreg_zero(dst.to_u8, emitter)
+        when NativeId::ExcRaise
+          load_vreg(base.to_u8, A0, emitter)
+          invalidate_vreg_cache!
+          emitter.call("Citrine_ExcRaise")
+        when NativeId::ExcGetCurrent
+          emitter.lui(T0, MemoryMap::SPRAM_UPPER16)
+          emitter.lw(V0, MemoryMap::SPRAM_CURRENT_EXC, T0)
+          store_vreg(dst.to_u8, V0, emitter)
+        when NativeId::ProcCall
+          caller_regs = (fn_idx >= 0 && fn_idx < @fns.size) ? Math.max(@fns[fn_idx].num_regs.to_i32, 1) : 64
+          caller_bytes = ((caller_regs * 4) + 15) & ~15
+          load_vreg(base.to_u8, A0, emitter)
+          emitter.addiu(A1, FP, (base + 2) * 4)
+          load_vreg((base + 1).to_u8, A2, emitter)
+          emitter.li(A3, caller_bytes)
+          invalidate_vreg_cache!
+          emitter.call("Citrine_ProcCall")
+          store_vreg(dst.to_u8, V0, emitter)
+        when NativeId::Sleep
+          load_vreg(base.to_u8, T4, emitter)
+          invalidate_vreg_cache!
           emitter.bgtz(T4, "sleep_start_#{fn_idx}_#{pc}")
           emitter.nop
           emitter.ori(T4, ZERO, 1)
@@ -473,69 +455,59 @@ module Citrine
           emitter.addiu(T4, T4, -1)
           emitter.bgtz(T4, "sleep_loop_#{fn_idx}_#{pc}")
           emitter.nop
-          emitter.sw(ZERO, (dst * 4), FP)
-        when 70, 71 # Print, DebugLog
-          emitter.lw(A0, (base * 4), FP)
-          emitter.call("debug_puts")
-          emitter.sw(V0, (dst * 4), FP)
-        when 99 # Panic(msg)
-          emitter.lw(A0, (base * 4), FP)
-          emitter.call("citrine_vm_panic")
-        when 180 # ContextSet
-          # Snapshot current heap_ptr (0x7000008C) into 0x70000098 (context_heap_base)
-          emitter.lui(T0, 0x7000)
-          emitter.lw(T1, 0x8C, T0)
-          emitter.sw(T1, 0x98, T0)
-          emitter.ori(V0, ZERO, 1)
-          emitter.sw(V0, (dst * 4), FP)
-        when 181 # ContextClear
-          # Restore heap_ptr (0x7000008C) from 0x70000098 (context_heap_base)
-          emitter.lui(T0, 0x7000)
-          emitter.lw(T1, 0x98, T0)
-          emitter.bnez(T1, "ctx_clear_restore_#{fn_idx}_#{pc}")
+          store_vreg_zero(dst.to_u8, emitter)
+        when NativeId::FiberId
+          emitter.lui(T0, MemoryMap::SPRAM_UPPER16)
+          emitter.lw(V0, MemoryMap::SPRAM_CURRENT_FIBER, T0)
+          emitter.addiu(V0, V0, 1)
+          store_vreg(dst.to_u8, V0, emitter)
+        when NativeId::FiberAlive
+          load_vreg(base.to_u8, T1, emitter)
+          emitter.addiu(T1, T1, -1)
+          emitter.ori(T2, ZERO, MemoryMap::MAX_FIBERS)
+          emitter.sltu(T3, T1, T2)
+          emitter.beqz(T3, "fib_alive_no_#{fn_idx}_#{pc}")
           emitter.nop
-          emitter.lui(T1, 0x0022) # fallback default base if not set
-          emitter.label("ctx_clear_restore_#{fn_idx}_#{pc}")
-          emitter.sw(T1, 0x8C, T0)
-          # Reset free-list head at 0x700000B0
-          emitter.sw(ZERO, 0xB0, T0)
-          emitter.ori(V0, ZERO, 1)
-          emitter.sw(V0, (dst * 4), FP)
-        when 182 # MemoryStats
-          # Return active heap bytes (current heap_ptr - base 0x00220000)
-          emitter.lui(T0, 0x7000)
-          emitter.lw(T1, 0x8C, T0)
-          emitter.lui(T2, 0x0022)
-          emitter.subu(V0, T1, T2)
-          emitter.sw(V0, (dst * 4), FP)
-        when 185 # GCCycle
+          emitter.lui(T0, MemoryMap::SPRAM_UPPER16)
+          emitter.sll(T1, T1, 5)
+          emitter.ori(T0, T0, MemoryMap::SPRAM_FIBER_TABLE)
+          emitter.addu(T0, T0, T1)
+          emitter.lw(T2, 0, T0)
+          emitter.sltu(V0, ZERO, T2)
+          emitter.jump("fib_alive_done_#{fn_idx}_#{pc}")
+          emitter.nop
+          emitter.label("fib_alive_no_#{fn_idx}_#{pc}")
           emitter.move(V0, ZERO)
-          emitter.sw(V0, (dst * 4), FP)
-        when 170                               # TypeIsA
-          emitter.lw(T0, (base * 4), FP)       # obj_reg
-          emitter.lw(T1, ((base + 1) * 4), FP) # target_type_id
-          emitter.ori(T2, ZERO, 0xF001)        # TypeKind::Nil
-          type_is_nil_lbl = "type_is_nil_#{fn_idx}_#{pc}"
-          type_check_done = "type_check_done_#{fn_idx}_#{pc}"
-          emitter.beq(T1, T2, type_is_nil_lbl)
+          emitter.label("fib_alive_done_#{fn_idx}_#{pc}")
+          store_vreg(dst.to_u8, V0, emitter)
+        when NativeId::ChannelCount
+          load_vreg(base.to_u8, T0, emitter)
+          emitter.beqz(T0, "ch_cnt_zero_#{fn_idx}_#{pc}")
           emitter.nop
-
-          emitter.sltu(V0, ZERO, T0)
-          emitter.jump(type_check_done)
+          emitter.lw(V0, 8, T0)
+          emitter.jump("ch_cnt_done_#{fn_idx}_#{pc}")
           emitter.nop
-
-          emitter.label(type_is_nil_lbl)
-          emitter.sltu(V0, ZERO, T0)
-          emitter.xori(V0, V0, 1)
-
-          emitter.label(type_check_done)
-          emitter.sw(V0, (dst * 4), FP)
-        when 171 # TypeAsCast
-          emitter.lw(T0, (base * 4), FP)
-          emitter.sw(T0, (dst * 4), FP)
-        when 245 # CpuCycleCount: mfc0 $v0, $9
+          emitter.label("ch_cnt_zero_#{fn_idx}_#{pc}")
+          emitter.move(V0, ZERO)
+          emitter.label("ch_cnt_done_#{fn_idx}_#{pc}")
+          store_vreg(dst.to_u8, V0, emitter)
+        when NativeId::ChannelCapacity
+          load_vreg(base.to_u8, T0, emitter)
+          emitter.beqz(T0, "ch_cap_zero_#{fn_idx}_#{pc}")
+          emitter.nop
+          emitter.lw(V0, 12, T0)
+          emitter.jump("ch_cap_done_#{fn_idx}_#{pc}")
+          emitter.nop
+          emitter.label("ch_cap_zero_#{fn_idx}_#{pc}")
+          emitter.move(V0, ZERO)
+          emitter.label("ch_cap_done_#{fn_idx}_#{pc}")
+          store_vreg(dst.to_u8, V0, emitter)
+        when NativeId::Panic
+          load_vreg(base.to_u8, A0, emitter)
+          emitter.call("citrine_vm_panic")
+        when NativeId::CpuCycleCount
           emitter.emit((0x10_u32 << 26) | (2_u32 << 16) | (9_u32 << 11))
-          emitter.sw(V0, (dst * 4), FP)
+          store_vreg(dst.to_u8, V0, emitter)
         else
           return false
         end

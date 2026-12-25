@@ -320,25 +320,19 @@ class Ps2ElfDissector:
             if not found_test:
                 reports.append("  [WARN] TEST_1 not found in environment packet")
 
-            # Check Draw Packet
-            draw_pos = pos
-            if draw_pos + 16 <= len(rodata_data):
-                dtag = self.decode_giftag(rodata_data[draw_pos : draw_pos + 16])
+            # Check Draw Packet in .splash (if present)
+            splash_data = self.sections.get(".splash", {}).get("data", b"")
+            if len(splash_data) >= 16:
+                dtag = self.decode_giftag(splash_data[0:16])
                 reports.append(f"  [PASS] Draw GIFTag: NLOOP={dtag['nloop']}, FLG={dtag['flg_name']}, EOP={dtag['eop']}")
-                # Verify vertex ordering: XYZ3 before XYZ2
                 items_checked = 0
-                cpos = draw_pos + 16
-                queue_state = 0
+                cpos = 16
                 has_kick = False
-                while items_checked < dtag["nloop"] and cpos + 16 <= len(rodata_data):
-                    d, r = struct.unpack_from("<QQ", rodata_data, cpos)
+                while items_checked < dtag["nloop"] and cpos + 16 <= len(splash_data):
+                    d, r = struct.unpack_from("<QQ", splash_data, cpos)
                     reg_id = r & 0xFF
-                    if reg_id == 0x0D: # XYZ3 (no kick)
-                        queue_state += 1
-                    elif reg_id == 0x05: # XYZ2 (with kick)
-                        queue_state += 1
+                    if reg_id == 0x05: # XYZ2 (with kick)
                         has_kick = True
-                        queue_state = 0
                     cpos += 16
                     items_checked += 1
                 if has_kick:

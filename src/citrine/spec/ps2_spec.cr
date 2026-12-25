@@ -68,10 +68,14 @@ module Citrine
       end
 
       private def check_pcsx2_availability(file, line)
-        if @lines.empty? || @lines.any? { |l| l.includes?("PCSX2 runner not available") }
+        if @lines.any? { |l| l.includes?("PCSX2 runner not available") }
           if ENV["REQUIRE_PCSX2"]? == "1"
-            fail "PCSX2 runner was required but failed to launch or produced no output: #{@lines.first?}", file, line
+            fail "PCSX2 runner was required but unavailable: #{@lines.first?}", file, line
           end
+          pending! "Skipped live PCSX2 execution (#{@lines.first?})"
+          true
+        elsif @lines.empty?
+          fail "PCSX2 launched but produced 0 log lines before exit/timeout.", file, line
           true
         else
           false
@@ -82,6 +86,9 @@ module Citrine
         return if check_pcsx2_availability(file, line)
         if @panic_detected
           fail "Expected game to boot cleanly without panic, but encountered: #{@panic_message}", file, line
+        end
+        unless @lines.any? { |l| l.includes?("[CITRINE] Entering __main__") }
+          fail "Expected PS2 EE to reach '[CITRINE] Entering __main__', but it was not found in #{@lines.size} log lines.", file, line
         end
       end
 
@@ -256,8 +263,42 @@ module Citrine
       property gdb_port : Int32? = nil
       property memory_queries : Array(Tuple(UInt64, Int32)) = [] of Tuple(UInt64, Int32)
       property auto_test_harness : Bool = false
+      property boot_screen : Bool? = nil
+      property peripheral_config : Debugger::PeripheralConfig = Debugger::PeripheralConfig.new
+      property custom_iso_files : Hash(String, Bytes) = Hash(String, Bytes).new
+      property pack_extra : Bool = false
 
       def initialize(@name : String)
+      end
+
+      def with_memcard(slot1_path : String)
+        @peripheral_config.memcard_slot1_path = File.expand_path(slot1_path)
+      end
+
+      def with_hostfs(enabled : Bool = true)
+        @peripheral_config.hostfs = enabled
+      end
+
+      def with_hdd_image(hdd_path : String)
+        @peripheral_config.hdd_image_path = File.expand_path(hdd_path)
+      end
+
+      def with_ethernet(intercept_dhcp : Bool = true)
+        @peripheral_config.eth_enable = true
+        @peripheral_config.eth_intercept_dhcp = intercept_dhcp
+      end
+
+      def with_usb_msd(image_path : String)
+        @peripheral_config.usb1_msd_image_path = File.expand_path(image_path)
+      end
+
+      def with_usb_hid(port1_subtype : Int32? = 0, port2_subtype : Int32? = 1)
+        @peripheral_config.usb1_hid_subtype = port1_subtype
+        @peripheral_config.usb2_hid_subtype = port2_subtype
+      end
+
+      def add_iso_file(filename : String, content : Bytes | String)
+        @custom_iso_files[filename] = content.is_a?(String) ? content.to_slice : content
       end
 
       def source(code : String)
@@ -299,6 +340,7 @@ module Citrine
           src = "#{src}\ndebug_puts \"[CITRINE TEST] CLOSE: PASSED\"\n"
         end
 
+        ISO::DiscManifest.reset!
         parser = DslParser.new(@target_file || "test.cr")
         prog = parser.parse(src)
         compiler = BytecodeCompiler.new(@target_file || "test.cr")
@@ -388,9 +430,19 @@ module Citrine
 
       def boot_pcsx2(timeout : ::Time::Span = 12.seconds) : Ps2ExecutionResult
         bytes, sm = compile
-        if ENV["SKIP_PCSX2"]? == "1" || (!Debugger::Pcsx2Bridge.available? && ENV["REQUIRE_PCSX2"]? != "1")
+        if ENV["SKIP_PCSX2"]? == "1"
           return Ps2ExecutionResult.new(
-            lines: ["PCSX2 runner not available: skipped live emulation"],
+            lines: ["PCSX2 runner not available: SKIP_PCSX2=1"],
+            panic_detected: false,
+            spram_canary_valid: true,
+            memory_reads: Hash(UInt64, Bytes).new
+          )
+        elsif !Debugger::Pcsx2Bridge.available?
+          if ENV["REQUIRE_PCSX2"]? == "1"
+            raise "PCSX2 runner was required (REQUIRE_PCSX2=1) but PCSX2 executable or PS2 BIOS was not found."
+          end
+          return Ps2ExecutionResult.new(
+            lines: ["PCSX2 runner not available: missing PCSX2 binary or BIOS"],
             panic_detected: false,
             spram_canary_valid: true,
             memory_reads: Hash(UInt64, Bytes).new
@@ -400,7 +452,7 @@ module Citrine
         unique_suffix = "#{Process.pid}_#{Random.rand(1000..9999)}"
         temp_iso = "tmp_spec_#{@name.gsub(/[^a-zA-Z0-9_]/, "_")}_#{unique_suffix}.iso"
 
-        extra_files = Hash(String, Bytes).new
+        extra_files = @custom_iso_files.dup
         audio_tracks = [] of String
 
         if tf = @target_file
@@ -414,6 +466,16 @@ module Citrine
             end
             Dir.glob(File.join(target_dir, "*.cas").gsub('\\', '/')).each do |f|
               extra_files[File.basename(f)] = File.read(f).to_slice
+            end
+            assets_sub = File.join(target_dir, "assets")
+            if Dir.exists?(assets_sub)
+              abs_assets = File.expand_path(assets_sub).gsub('\\', '/').rstrip('/')
+              Dir.glob("#{abs_assets}/**/*").each do |f|
+                next if File.directory?(f)
+                rel = f.gsub('\\', '/')[(abs_assets.size + 1)..-1]
+                extra_files[rel] ||= File.read(f).to_slice
+              end
+              @pack_extra = true
             end
             discovered = Dir.children(target_dir).select do |f|
               ext = File.extname(f).downcase
@@ -430,7 +492,15 @@ module Citrine
           end
         end
 
-        IsoBuilder.build(temp_iso, bytes, extra_files: extra_files, input_schedule: @input_schedule, audio_tracks: audio_tracks)
+        effective_boot_screen = if !@boot_screen.nil?
+                                  @boot_screen
+                                elsif !@name.includes?("splash") && !(@source_code.try(&.includes?("boot_screen true")) == true)
+                                  false
+                                else
+                                  nil
+                                end
+
+        IsoBuilder.build(temp_iso, bytes, extra_files: extra_files, input_schedule: @input_schedule, audio_tracks: audio_tracks, boot_screen: effective_boot_screen, pack_extra: @pack_extra)
 
         bridge = Debugger::Pcsx2Bridge.new
         lines = [] of String
@@ -457,9 +527,17 @@ module Citrine
 
         mem_reads = Hash(UInt64, Bytes).new
         active_port = @gdb_port || (@memory_queries.empty? ? nil : 28011)
-        if p = active_port
+        if (p = active_port) && !@memory_queries.empty?
           spawn do
-            sleep 2.5.seconds
+            wait_start = Time.instant
+            while (Time.instant - wait_start) < 20.seconds
+              break unless bridge.is_running || (Time.instant - wait_start) < 2.seconds
+              if bridge.log_history.any? { |l| l.includes?("Entering __main__") }
+                break
+              end
+              sleep 0.1.seconds
+            end
+            sleep 0.6.seconds
             @memory_queries.each do |(addr, len)|
               if b = bridge.read_memory_gdb(addr, len, p)
                 mem_reads[addr] = b
@@ -473,10 +551,12 @@ module Citrine
 
         nogui_mode = @screenshot_frame.nil?
         early_exit = ->(line : String) { line.includes?("[CITRINE TEST] CLOSE") }
+        boot_start = Time.instant
         begin
-          status = bridge.spawn_pcsx2(target_image, batch: true, nogui: nogui_mode, gdb_port: active_port, timeout: timeout, early_exit_predicate: early_exit) do |line|
+          pcfg = @peripheral_config.any? ? @peripheral_config : nil
+          status = bridge.spawn_pcsx2(target_image, batch: true, nogui: nogui_mode, gdb_port: active_port, timeout: timeout, early_exit_predicate: early_exit, peripheral_config: pcfg) do |line|
             lines << line
-            if rep = Debugger::CrashAnalyzer.analyze(line, sm)
+            if !line.includes?("[CITRINE MEMORY ERROR]") && (rep = Debugger::CrashAnalyzer.analyze(line, sm))
               panic_found = true
               panic_msg = rep.message
               crash_rep = rep
@@ -486,6 +566,7 @@ module Citrine
           File.delete(temp_iso) if File.exists?(temp_iso)
           File.delete(temp_cue) if File.exists?(temp_cue)
         end
+        boot_elapsed = (Time.instant - boot_start).total_seconds
         canary_ok = !lines.any? { |l| l.includes?("SPRAM Stack Canary Corrupted") }
 
         Ps2ExecutionResult.new(
@@ -495,16 +576,9 @@ module Citrine
           crash_report: crash_rep,
           status: status,
           spram_canary_valid: canary_ok,
+          boot_time_seconds: boot_elapsed,
           screenshot_path: snap_path,
           memory_reads: mem_reads
-        )
-      rescue ex
-        # If PCSX2 executable is missing in CI or environment, fall back gracefully
-        Ps2ExecutionResult.new(
-          lines: ["PCSX2 runner not available: #{ex.message}"],
-          panic_detected: false,
-          spram_canary_valid: true,
-          memory_reads: Hash(UInt64, Bytes).new
         )
       end
     end

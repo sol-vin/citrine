@@ -1,8 +1,95 @@
-require "fluorite"
+require "fluorite/version"
+require "fluorite/error"
+require "fluorite/config"
+require "fluorite/probe/models"
+require "fluorite/probe/runner"
+require "fluorite/dsl/input"
+require "fluorite/dsl/output"
+require "fluorite/dsl/filter_graph"
+require "fluorite/dsl/command"
+require "fluorite/dsl/builder"
+require "fluorite/runner/progress"
+require "fluorite/runner/process_runner"
 require "json"
 require "./sound_importer"
 require "./image_importer"
 require "./cas_encoder"
+require "./cvf_encoder"
+
+module Fluorite
+  module Probe
+    def self.run(target : String) : ProbeResult
+      ffprobe = Fluorite.config.ffprobe_path
+      args = [
+        "-v", "quiet",
+        "-print_format", "json",
+        "-show_format",
+        "-show_streams",
+        "-show_chapters",
+        target,
+      ]
+
+      stdout = IO::Memory.new
+      stderr = IO::Memory.new
+
+      status = Process.run(ffprobe, args, input: Process::Redirect::Close, output: stdout, error: stderr)
+      unless status.success?
+        raise FFprobeError.new("ffprobe failed on '#{target}': #{stderr.to_s}")
+      end
+
+      json_str = stdout.to_s.strip
+      if json_str.empty?
+        raise FFprobeError.new("ffprobe returned empty output for '#{target}'")
+      end
+
+      ProbeResult.from_json(json_str)
+    rescue ex : JSON::ParseException
+      raise FFprobeError.new("Failed to parse ffprobe JSON output: #{ex.message}")
+    end
+  end
+
+  module Runner
+    class ProcessRunner
+      def run_async : self
+        ffmpeg = Fluorite.config.ffmpeg_path
+        actual_args = ["-nostdin", "-progress", "pipe:1", "-nostats"] + @args
+        @on_start_handlers.each(&.call(command_string))
+
+        proc = Process.new(
+          ffmpeg,
+          actual_args,
+          input: Process::Redirect::Close,
+          output: Process::Redirect::Pipe,
+          error: Process::Redirect::Pipe
+        )
+        @process = proc
+        @running = true
+
+        spawn do
+          parse_progress_stream(proc.output)
+        rescue
+        end
+
+        spawn do
+          parse_stderr_stream(proc.error)
+        rescue
+        end
+
+        self
+      end
+    end
+  end
+
+  def self.probe(target : String) : Probe::ProbeResult
+    Probe.run(target)
+  end
+
+  def self.build(&)
+    builder = DSL::Builder.new
+    with builder yield builder
+    builder.command
+  end
+end
 
 module Citrine
   module Importers
@@ -144,6 +231,56 @@ module Citrine
         config : VideoConfig = VideoConfig.new,
       ) : Tuple(Process::Status, DvdTrackMetadata?)
         convert_video(input_path, output_path, config) { |_| }
+      end
+
+      # Converts any video file (MP4, MKV, AVI, MOV, WEBM) into a sector-interleaved
+      # PlayStation 2 `CVF1` (.cvf) GS video + SPU2 ADPCM audio stream.
+      def self.convert_to_cvf(
+        input_path : String,
+        output_path : String,
+        fps : Int32 = 15,
+        width : Int32 = 320,
+        height : Int32 = 224,
+        audio_rate : Int32 = 22050,
+        loop_video : Bool = false,
+      ) : Bool
+        raise "FFmpeg is not installed or not in PATH." unless ffmpeg_installed?
+
+        temp_raw = "#{output_path}.tmp_cvf_frames.rgba"
+        temp_wav = "#{output_path}.tmp_cvf_audio.wav"
+        frame_bytes = width * height * 4
+
+        vf_filter = "fps=#{fps},scale=#{width}:#{height}:force_original_aspect_ratio=decrease,pad=#{width}:#{height}:(ow-iw)/2:(oh-ih)/2:color=0x000000FF"
+        v_args = ["-nostdin", "-y", "-i", input_path, "-vf", vf_filter, "-f", "rawvideo", "-pix_fmt", "rgba", temp_raw]
+        v_status = Process.run("ffmpeg", v_args, input: Process::Redirect::Close, output: Process::Redirect::Close, error: Process::Redirect::Close)
+        return false unless v_status.success? && File.exists?(temp_raw)
+
+        a_args = ["-nostdin", "-y", "-i", input_path, "-vn", "-acodec", "pcm_s16le", "-ar", audio_rate.to_s, "-ac", "1", temp_wav]
+        a_status = Process.run("ffmpeg", a_args, input: Process::Redirect::Close, output: Process::Redirect::Close, error: Process::Redirect::Close)
+
+        begin
+          raw_video = File.read(temp_raw).to_slice
+          num_frames = raw_video.size // frame_bytes
+          return false if num_frames <= 0
+
+          frames = Array(TextureAsset).new(num_frames)
+          num_frames.times do |fi|
+            slice = raw_video[fi * frame_bytes, frame_bytes]
+            frames << ImageImporter.to_psmt8(TextureAsset.new(width, height, GSColorFormat::PSMCT32, slice))
+          end
+
+          snd : SoundAsset? = nil
+          if a_status.success? && File.exists?(temp_wav) && File.size(temp_wav) > 44
+            snd = SoundImporter.import_wav(File.read(temp_wav).to_slice)
+          end
+
+          cvf_bytes = CvfEncoder.encode(frames, fps: fps, sound: snd, loop_video: loop_video)
+          File.write(output_path, cvf_bytes)
+          true
+        ensure
+          File.delete(temp_raw) if File.exists?(temp_raw)
+          File.delete(temp_wav) if File.exists?(temp_wav)
+        end
       end
 
       # Converts any audio or video stream into PlayStation 2 Sony SPU2 4-bit ADPCM (.vag)
@@ -291,8 +428,8 @@ module Citrine
 
         # Maintain aspect ratio and pad to exact target dimensions with transparent pixels
         vf_filter = "scale=#{w}:#{h}:force_original_aspect_ratio=decrease,pad=#{w}:#{h}:(ow-iw)/2:(oh-ih)/2:color=0x00000000"
-        args = ["-y", "-i", input_path, "-vf", vf_filter, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", temp_raw]
-        status = Process.run("ffmpeg", args)
+        args = ["-nostdin", "-y", "-i", input_path, "-vf", vf_filter, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", temp_raw]
+        status = Process.run("ffmpeg", args, input: Process::Redirect::Close, output: Process::Redirect::Close, error: Process::Redirect::Close)
         return false unless status.success? && File.exists?(temp_raw)
 
         begin
@@ -397,6 +534,7 @@ module Citrine
           proc = Process.new(
             "ffprobe",
             ["-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", input_path],
+            input: Process::Redirect::Close,
             output: io,
             error: err_io
           )

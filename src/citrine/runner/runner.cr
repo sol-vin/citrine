@@ -5,6 +5,8 @@ require "../iso/iso_builder"
 require "../iso/elf_builder"
 require "../iso/disc_manifest"
 require "../importers/fluorite_media"
+require "../importers/mesh_importer"
+require "../importers/font_importer"
 require "../debugger/pcsx2_bridge"
 
 module Citrine
@@ -39,14 +41,13 @@ module Citrine
     end
 
     def find_pcsx2 : String?
-      if env_path = ENV["PCSX2_PATH"]?
-        return env_path if File.exists?(env_path)
+      if found = Debugger::Pcsx2Bridge.new.find_pcsx2_executable
+        return found
       end
 
-      # Common search paths on Windows & Linux & macOS
+      # Fallback search paths on Windows, Linux, and macOS
       candidates = [
-        "pcsx2",
-        "pcsx2-qt",
+        "C:\\SolVinCache\\tools\\pcsx2\\pcsx2-qt.exe",
         "C:\\Program Files\\PCSX2\\pcsx2-qt.exe",
         "C:\\Program Files (x86)\\PCSX2\\pcsx2.exe",
         "#{ENV["LOCALAPPDATA"]? || ""}\\Programs\\PCSX2\\pcsx2-qt.exe",
@@ -179,10 +180,11 @@ module Citrine
       end
     end
 
-    def build_iso(cbc_path : String, output_iso_path : String, extra_files : Hash(String, Bytes) = {} of String => Bytes, audio_tracks : Array(String) = [] of String) : String
+    def build_iso(cbc_path : String, output_iso_path : String, extra_files : Hash(String, Bytes) = {} of String => Bytes, audio_tracks : Array(String) = [] of String, loose : Bool = false) : String
       cbc_data = File.read(cbc_path).to_slice
       src_dir = File.dirname(cbc_path)
       auto_prepare_assets(src_dir)
+      Citrine::ISO::DiscManifest.current.pack_by_default = false if loose
 
       # 1. Ingest all data assets registered via Citrine DiscManifest
       Citrine::ISO::DiscManifest.current.data_files.each do |asset|
@@ -193,12 +195,18 @@ module Citrine
         end
       end
 
-      # 2. Auto-discover project assets in src_dir (cbt, vag, json, fnt, mesh)
+      # 2. Recursively discover & incrementally import `assets/**/*` into `.citrine/cache/`
+      assets_dir = File.join(src_dir, "assets")
+      if Dir.exists?(assets_dir)
+        ingest_project_assets_dir(src_dir, assets_dir, extra_files)
+      end
+
+      # 3. Auto-discover root-level project assets in src_dir (cbt, cbm, cbf, cvf, pak, vag, cas, json, fnt, mesh)
       if Dir.exists?(src_dir)
         Dir.children(src_dir).each do |child|
           next if child == "SYSTEM.CNF" || child.ends_with?(".elf") || child.ends_with?(".cbc") || child.ends_with?(".iso") || child.ends_with?(".cue") || child.ends_with?(".cr")
           ext = File.extname(child).downcase
-          if [".vag", ".cas", ".cbt", ".json", ".fnt", ".mesh"].includes?(ext)
+          if [".vag", ".cas", ".cbt", ".cbm", ".cbf", ".cvf", ".pak", ".json", ".fnt", ".mesh"].includes?(ext)
             next if extra_files.keys.any? { |k| k.downcase == child.downcase }
             cpath = File.join(src_dir, child)
             if File.file?(cpath)
@@ -278,7 +286,87 @@ module Citrine
       output_iso_path
     end
 
-    def run(source_path : String, host_dir : String = ".", batch_mode : Bool = false, host_sim : Bool = false)
+    # Recursively scans `assets_dir`, incrementally converting source formats (.bmp/.png/.jpg -> .cbt,
+    # .obj/.glb/.gltf -> .cbm, .wav -> .vag, .ttf/.fnt -> .cbf) into `.citrine/cache/` and registering
+    # `"assets/<rel_path>"` in `extra_files` for pack-by-default `.PAK` / `DiscLayoutPlanner` placement.
+    private def ingest_project_assets_dir(src_dir : String, assets_dir : String, extra_files : Hash(String, Bytes))
+      cache_root = File.join(src_dir, ".citrine", "cache")
+      abs_assets = File.expand_path(assets_dir).gsub('\\', '/').rstrip('/')
+
+      Dir.glob("#{abs_assets}/**/*").sort!.each do |full_file|
+        next unless File.file?(full_file)
+        norm_full = full_file.gsub('\\', '/')
+        rel_in_assets = norm_full[(abs_assets.size + 1)..-1]
+        ext = File.extname(rel_in_assets).downcase
+        stem_rel = rel_in_assets[0...(rel_in_assets.size - ext.size)]
+
+        case ext
+        when ".bmp"
+          cached = File.join(cache_root, "#{stem_rel}.cbt")
+          if cache_stale?(full_file, cached)
+            FileUtils.mkdir_p(File.dirname(cached))
+            tex = Importers::ImageImporter.to_psmt8(Importers::ImageImporter.import_bmp(File.read(full_file).to_slice))
+            File.write(cached, tex.to_cbt)
+          end
+          extra_files["assets/#{stem_rel}.cbt"] ||= File.read(cached).to_slice
+        when ".png", ".jpg", ".jpeg"
+          cached = File.join(cache_root, "#{stem_rel}.cbt")
+          if cache_stale?(full_file, cached)
+            FileUtils.mkdir_p(File.dirname(cached))
+            if Importers::FluoriteMedia.ffmpeg_installed?
+              Importers::FluoriteMedia.convert_texture(full_file, cached) rescue nil
+            elsif ext == ".png"
+              tex = Importers::ImageImporter.to_psmt8(Importers::ImageImporter.import_png(File.read(full_file).to_slice))
+              File.write(cached, tex.to_cbt)
+            end
+          end
+          extra_files["assets/#{stem_rel}.cbt"] ||= File.read(cached).to_slice if File.exists?(cached)
+        when ".obj", ".glb", ".gltf"
+          cached = File.join(cache_root, "#{stem_rel}.cbm")
+          if cache_stale?(full_file, cached)
+            FileUtils.mkdir_p(File.dirname(cached))
+            model = case ext
+                    when ".glb"  then Importers::MeshImporter.import_glb(File.read(full_file).to_slice, File.basename(stem_rel))
+                    when ".gltf" then Importers::MeshImporter.import_gltf_model(File.read(full_file), nil, File.basename(stem_rel))
+                    else              Importers::MeshImporter.import_obj_model(File.read(full_file), File.basename(stem_rel))
+                    end
+            File.write(cached, Importers::MeshImporter.export_cbm2(model))
+          end
+          extra_files["assets/#{stem_rel}.cbm"] ||= File.read(cached).to_slice
+        when ".wav"
+          cached = File.join(cache_root, "#{stem_rel}.vag")
+          if cache_stale?(full_file, cached)
+            FileUtils.mkdir_p(File.dirname(cached))
+            snd = Importers::SoundImporter.import_wav(File.read(full_file).to_slice)
+            File.write(cached, snd.to_vag(File.basename(stem_rel)))
+          end
+          extra_files["assets/#{stem_rel}.vag"] ||= File.read(cached).to_slice
+        when ".ttf", ".otf", ".fnt"
+          cached = File.join(cache_root, "#{stem_rel}.cbf")
+          if cache_stale?(full_file, cached)
+            FileUtils.mkdir_p(File.dirname(cached))
+            fnt = ext == ".fnt" ? Importers::FontImporter.import_fnt(File.read(full_file), File.basename(stem_rel)) : Importers::FontImporter.import_ttf(File.read(full_file).to_slice, 16, File.basename(stem_rel))
+            File.write(cached, fnt.to_cbf)
+          end
+          extra_files["assets/#{stem_rel}.cbf"] ||= File.read(cached).to_slice
+        when ".mp4", ".mkv", ".avi", ".mov", ".webm"
+          cached = File.join(cache_root, "#{stem_rel}.cvf")
+          if cache_stale?(full_file, cached) && Importers::FluoriteMedia.ffmpeg_installed?
+            FileUtils.mkdir_p(File.dirname(cached))
+            Importers::FluoriteMedia.convert_to_cvf(full_file, cached) rescue nil
+          end
+          extra_files["assets/#{stem_rel}.cvf"] ||= File.read(cached).to_slice if File.exists?(cached)
+        else
+          extra_files["assets/#{rel_in_assets}"] ||= File.read(full_file).to_slice
+        end
+      end
+    end
+
+    private def cache_stale?(src_path : String, cache_path : String) : Bool
+      !File.exists?(cache_path) || (File.info(src_path).modification_time > File.info(cache_path).modification_time)
+    end
+
+    def run(source_path : String, host_dir : String = ".", batch_mode : Bool = false, host_sim : Bool = false, loose : Bool = false)
       if host_sim
         run_host_simulator(source_path, host_dir)
         return
@@ -296,7 +384,7 @@ module Citrine
         output_cbc = source_path
         output_iso = source_path.gsub(/\.cbc$/, ".iso")
         puts "[Citrine] Packaging #{output_cbc} into PS2 ISO9660 image: #{output_iso}..."
-        build_iso(output_cbc, output_iso)
+        build_iso(output_cbc, output_iso, loose: loose)
       else
         dir = File.dirname(source_path)
         base = File.basename(source_path, ".cr")
@@ -320,7 +408,7 @@ module Citrine
         end
 
         puts "[Citrine] Packaging #{output_cbc} into PS2 ISO9660 image: #{output_iso}..."
-        build_iso(output_cbc, output_iso)
+        build_iso(output_cbc, output_iso, loose: loose)
         main_iso = File.join(dir, "main.iso")
         if base == "main" && (File.exists?(main_iso) || output_iso != main_iso)
           File.copy(output_iso, main_iso) rescue nil
@@ -336,9 +424,13 @@ module Citrine
 
         puts "[Citrine] Launching PCSX2 with #{launch_target}..."
         args = [] of String
+        if File.exists?(File.join(File.dirname(pcsx2), "portable.ini"))
+          args << "-portable"
+        end
         args << "-fastboot"
         args << "-earlyconsolelog"
         args << "-batch" if batch_mode
+        args << "--"
         args << launch_target
         if batch_mode
           proc = Process.new(pcsx2, args)

@@ -1,46 +1,587 @@
 module Citrine
   module ISO
     class RuntimeSubroutines
+      # SPU2 Sound RAM Allocation Map (2 MB = 0x200000 bytes):
+      #   0x00000..0x1FFFF : S.IRX optical .cas / embedded multi-track streaming buffers
+      #   0x20000..0x23FFF : Dedicated ping-pong .cvf VideoStream ADPCM buffers (Voice 22: 0x20000 / 0x22000)
+      #   0x24000..0x1FFFFF: Dynamic runtime .vag SFX pool (1.86 MB, Voices 2..21 round-robin)
+      #
+      # EE .bss SPU2 SFX Table at 0x002BCC00..0x002BCFFF (64 slots x 16 bytes, handle = 0x4001..0x4040):
+      #   +0  : spu_addr  (u32, 0 = free)
+      #   +4  : byte_size (u32, 64B-aligned)
+      #   +8  : pitch_reg (u16)
+      #   +10 : last_voice(u16)
+      #   +12 : loop_addr (u32, 0 = one-shot, spu_addr = looping)
+      # Cursor & RR state:
+      #   0x002B0130 : spu_sfx_next_addr (initialized to 0x24000)
+      #   0x002B0134 : spu_sfx_voice_rr  (cycles Voices 2..21)
+      SPU_SFX_POOL_BASE  = 0x00024000
+      SPU_SFX_POOL_LIMIT = 0x00200000
+      SPU_SFX_HANDLE_TAG = 0x4000
+
       def self.emit_audio_stub(sname : String, emitter : MipsEmitter, profile : ProgramProfile?) : Bool
         case sname
-        when "Citrine_LoadSound"
-          emitter.ori(V0, ZERO, 1) # Return sound handle 1
-          emitter.jr(RA)
+        when "Citrine_SpuUploadRaw"
+          # A0 = spu_addr, A1 = src_ptr, A2 = byte_len -> V0 = 1/0
+          emitter.addiu(SP, SP, -48)
+          emitter.sw(RA, 44, SP)
+          emitter.sw(S0, 40, SP) # cur_spu_addr
+          emitter.sw(S1, 36, SP) # cur_src_ptr
+          emitter.sw(S2, 32, SP) # rem_bytes
+          emitter.sw(S3, 28, SP) # chunk_aligned
+
+          emitter.move(S0, A0)
+          emitter.move(S1, A1)
+          emitter.move(S2, A2)
+          emitter.blez(S2, "spuu_fail")
           emitter.nop
-        when "Citrine_PlaySound", "Citrine_PlayCDDA"
+          emitter.lui(T0, 0x0010)
+          emitter.sltu(T0, S1, T0)
+          emitter.bnez(T0, "spuu_fail")
+          emitter.nop
+
+          emitter.call("cio_ensure_cio")
+          emitter.beqz(V0, "spuu_fail")
+          emitter.nop
+
+          emitter.label("spuu_loop")
+          emitter.blez(S2, "spuu_ok")
+          emitter.nop
+          emitter.ori(T0, ZERO, 4096)
+          emitter.slt(T1, S2, T0)
+          emitter.bnez(T1, "spuu_tail")
+          emitter.nop
+          emitter.move(S3, T0)
+          emitter.move(T2, T0) # copy_bytes = 4096
+          emitter.j("spuu_copy")
+          emitter.nop
+
+          emitter.label("spuu_tail")
+          emitter.move(T2, S2) # copy_bytes = rem
+          emitter.addiu(S3, S2, 15)
+          emitter.addiu(T3, ZERO, -16)
+          emitter.and_(S3, S3, T3) # 16B-aligned transfer size
+
+          emitter.label("spuu_copy")
+          emitter.lui(T0, PERIPH_UPPER)
+          emitter.addiu(T1, T0, 0x0600)
+          emitter.sw(S0, 0, T1) # spu_addr
+          emitter.sw(S3, 4, T1) # aligned byte_len
+          emitter.addiu(T3, T1, 0x40)
+
+          # Zero last 16B of chunk so tail padding is clean ADPCM silence
+          emitter.addu(T4, T3, S3)
+          emitter.sw(ZERO, -16, T4)
+          emitter.sw(ZERO, -12, T4)
+          emitter.sw(ZERO, -8, T4)
+          emitter.sw(ZERO, -4, T4)
+
+          emitter.move(T4, S1)
+          emitter.move(T5, T2)
+          emitter.label("spuu_bcp")
+          emitter.blez(T5, "spuu_rpc")
+          emitter.nop
+          emitter.lbu(T6, 0, T4)
+          emitter.sb(T6, 0, T3)
+          emitter.addiu(T4, T4, 1)
+          emitter.addiu(T3, T3, 1)
+          emitter.addiu(T5, T5, -1)
+          emitter.j("spuu_bcp")
+          emitter.nop
+
+          emitter.label("spuu_rpc")
+          emitter.addiu(A0, T0, 0x0280) # cd_cio
+          emitter.ori(A1, ZERO, CitrineIoIrxBuilder::CMD_SPU2_UPLOAD)
+          emitter.move(A2, T1)
+          emitter.addiu(A3, S3, 64)
+          emitter.sw(T1, 16, SP)
+          emitter.ori(T5, ZERO, 16)
+          emitter.sw(T5, 20, SP)
+          emitter.call("cio_sif_call")
+
+          emitter.addu(S0, S0, S3)
+          emitter.addu(S1, S1, S3)
+          emitter.subu(S2, S2, S3)
+          emitter.j("spuu_loop")
+          emitter.nop
+
+          emitter.label("spuu_ok")
+          emitter.ori(V0, ZERO, 1)
+          emitter.j("spuu_ret")
+          emitter.nop
+          emitter.label("spuu_fail")
+          emitter.move(V0, ZERO)
+          emitter.label("spuu_ret")
+          emitter.lw(S3, 28, SP)
+          emitter.lw(S2, 32, SP)
+          emitter.lw(S1, 36, SP)
+          emitter.lw(S0, 40, SP)
+          emitter.lw(RA, 44, SP)
+          emitter.jr(RA)
+          emitter.addiu(SP, SP, 48)
+
+        when "Citrine_SpuVoiceControl"
+          # A0=voice(1..23), A1=op(0=stop,1=play), A2=spu_addr, A3=loop_addr, 16(SP)=pitch, 20(SP)=vol -> V0=1/0
+          emitter.addiu(SP, SP, -48)
+          emitter.sw(RA, 44, SP)
+          emitter.sw(S0, 40, SP)
+          emitter.sw(A0, 36, SP)
+          emitter.sw(A1, 32, SP)
+          emitter.sw(A2, 28, SP)
+          emitter.sw(A3, 24, SP)
+
+          emitter.call("cio_ensure_cio")
+          emitter.beqz(V0, "spuv_fail")
+          emitter.nop
+
+          emitter.lui(S0, PERIPH_UPPER)
+          emitter.addiu(T0, S0, 0x0600)
+          emitter.lw(T1, 36, SP); emitter.sw(T1, 0, T0)  # voice
+          emitter.lw(T1, 32, SP); emitter.sw(T1, 4, T0)  # op
+          emitter.lw(T1, 28, SP); emitter.sw(T1, 8, T0)  # spu_addr
+          emitter.lw(T1, 24, SP); emitter.sw(T1, 12, T0) # loop_addr
+          emitter.lw(T1, 64, SP); emitter.sw(T1, 16, T0) # caller 16(SP) = pitch
+          emitter.lw(T1, 68, SP)                         # caller 20(SP) = vol
+          emitter.sw(T1, 20, T0)                         # vol_l
+          emitter.sw(T1, 24, T0)                         # vol_r
+
+          emitter.addiu(A0, S0, 0x0280)
+          emitter.ori(A1, ZERO, CitrineIoIrxBuilder::CMD_SPU2_VOICE)
+          emitter.move(A2, T0)
+          emitter.ori(A3, ZERO, 32)
+          emitter.sw(T0, 16, SP)
+          emitter.ori(T2, ZERO, 16)
+          emitter.sw(T2, 20, SP)
+          emitter.call("cio_sif_call")
+          emitter.ori(V0, ZERO, 1)
+          emitter.j("spuv_ret")
+          emitter.nop
+          emitter.label("spuv_fail")
+          emitter.move(V0, ZERO)
+          emitter.label("spuv_ret")
+          emitter.lw(S0, 40, SP)
+          emitter.lw(RA, 44, SP)
+          emitter.jr(RA)
+          emitter.addiu(SP, SP, 48)
+
+        when "Citrine_AudioPlayLbaStream"
+          # A0 = start_lba, A1 = num_banks, A2 = pitch_reg -> V0 = 1
           emitter.addiu(SP, SP, -32)
           emitter.sw(RA, 28, SP)
+          emitter.sw(S0, 24, SP)
+          emitter.sw(S1, 20, SP)
 
-          # If A0 >= 0x00100000, it might be a string pointer ("track01.cas")
+          emitter.andi(S0, A1, 0x3FFF)
+          emitter.bgtz(S0, "apls_b_ok")
+          emitter.nop
+          emitter.ori(S0, ZERO, 1)
+          emitter.label("apls_b_ok")
+          emitter.andi(S1, A2, 0x3FFF)
+          emitter.bgtz(S1, "apls_p_ok")
+          emitter.nop
+          emitter.ori(S1, ZERO, 0x0800) # 24 kHz default
+          emitter.label("apls_p_ok")
+
+          # Update vfs_last_optical_lba at 0x002B010C so VFS knows laser head is at stream start!
+          emitter.lui(T0, PERIPH_UPPER)
+          emitter.sw(A0, 0x010C, T0)
+
+          # Cmd 6: 0x60000000 | (start_lba & 0x0FFFFFFF)
+          emitter.li(T1, 0x0FFFFFFF_u32)
+          emitter.and_(A0, A0, T1)
+          emitter.lui(T2, 0x6000)
+          emitter.or_(A0, A0, T2)
+          emitter.li(T9, PadRuntimePayload::SOUND_PLAY_ENTRY)
+          emitter.jalr(T9)
+          emitter.nop
+
+          # Cmd 7: 0x70000000 | (pitch_reg << 14) | num_banks
+          emitter.sll(T0, S1, 14)
+          emitter.or_(A0, T0, S0)
+          emitter.lui(T2, 0x7000)
+          emitter.or_(A0, A0, T2)
+          emitter.li(T9, PadRuntimePayload::SOUND_PLAY_ENTRY)
+          emitter.jalr(T9)
+          emitter.nop
+
+          emitter.ori(V0, ZERO, 1)
+          emitter.lw(S1, 20, SP)
+          emitter.lw(S0, 24, SP)
+          emitter.lw(RA, 28, SP)
+          emitter.jr(RA)
+          emitter.addiu(SP, SP, 32)
+
+        when "Citrine_LoadSound"
+          # A0 = path_str -> V0 = SFX handle (0x4001..0x4040) or 0 if not found
+          # Streams Sony VAGp 48B header + ADPCM blocks from VFS/.PAK/HDD/Host into SPU2 Sound RAM!
+          emitter.addiu(SP, SP, -96)
+          emitter.sw(RA, 92, SP)
+          emitter.sw(S0, 88, SP) # path_str
+          emitter.sw(S1, 84, SP) # slot_idx
+          emitter.sw(S2, 80, SP) # slot_ptr
+          emitter.sw(S3, 76, SP) # spu_addr
+          emitter.sw(S4, 72, SP) # data_size
+          emitter.sw(S5, 68, SP) # pitch_reg
+          emitter.sw(S6, 64, SP) # staging_buf (4096B)
+          emitter.sw(S7, 60, SP) # file_off / loop_flag
+
+          emitter.move(S0, A0)
+          emitter.move(S6, ZERO)
+
+          # Read 48-byte VAGp header into SP + 8..55 (use 8(SP)..55(SP), after call finishes!)
+          emitter.ori(A0, ZERO, 4096)
+          emitter.call("Citrine_PointerMallocAtomic")
+          emitter.move(S6, V0)
+
+          emitter.move(A0, S0)
+          emitter.move(A1, ZERO)
+          emitter.move(A2, S6)
+          emitter.ori(A3, ZERO, 64) # 48B header + first 16B ADPCM block
+          emitter.call("Citrine_FsReadChunk")
+          emitter.slti(T0, V0, 48)
+          emitter.bnez(T0, "lsnd_fail")
+          emitter.nop
+
+          # Check "VAGp" ('V'=0x56, 'A'=0x41, 'G'=0x47, 'p'=0x70)
+          emitter.lbu(T0, 0, S6); emitter.ori(T1, ZERO, 0x56); emitter.bne(T0, T1, "lsnd_fail"); emitter.nop
+          emitter.lbu(T0, 1, S6); emitter.ori(T1, ZERO, 0x41); emitter.bne(T0, T1, "lsnd_fail"); emitter.nop
+          emitter.lbu(T0, 2, S6); emitter.ori(T1, ZERO, 0x47); emitter.bne(T0, T1, "lsnd_fail"); emitter.nop
+
+          # Big-Endian data_size at +12..+15
+          emitter.lbu(T0, 12, S6); emitter.sll(S4, T0, 24)
+          emitter.lbu(T0, 13, S6); emitter.sll(T0, T0, 16); emitter.or_(S4, S4, T0)
+          emitter.lbu(T0, 14, S6); emitter.sll(T0, T0, 8);  emitter.or_(S4, S4, T0)
+          emitter.lbu(T0, 15, S6); emitter.or_(S4, S4, T0)
+          emitter.blez(S4, "lsnd_fail")
+          emitter.nop
+
+          # Big-Endian sample_rate at +16..+19 -> pitch_reg = (sr * 4096 + 24000) / 48000
+          emitter.lbu(T0, 16, S6); emitter.sll(T1, T0, 24)
+          emitter.lbu(T0, 17, S6); emitter.sll(T0, T0, 16); emitter.or_(T1, T1, T0)
+          emitter.lbu(T0, 18, S6); emitter.sll(T0, T0, 8);  emitter.or_(T1, T1, T0)
+          emitter.lbu(T0, 19, S6); emitter.or_(T1, T1, T0)
+          emitter.bgtz(T1, "lsnd_sr_ok")
+          emitter.nop
+          emitter.li(T1, 22_050)
+          emitter.label("lsnd_sr_ok")
+          emitter.sll(T2, T1, 12) # sr * 4096
+          emitter.addiu(T2, T2, 24_000)
+          emitter.li(T3, 48_000)
+          emitter.divu(T2, T3)
+          emitter.mflo(S5)
+
+          # Check first ADPCM block flag byte at +49 (bit 1 = 0x02 -> loop)
+          emitter.lbu(T0, 49, S6)
+          emitter.andi(S7, T0, 0x02)
+
+          # Find free SFX slot 0..63 in 0x002BCC00
+          emitter.lui(T0, PERIPH_UPPER)
+          emitter.li(T1, 0xCC00)
+          emitter.addu(S2, T0, T1)
+          emitter.move(S1, ZERO)
+          emitter.label("lsnd_slot_scan")
+          emitter.sltiu(T2, S1, 64)
+          emitter.beqz(T2, "lsnd_fail")
+          emitter.nop
+          emitter.lw(T3, 0, S2)
+          emitter.beqz(T3, "lsnd_slot_ok")
+          emitter.nop
+          emitter.addiu(S2, S2, 16)
+          emitter.addiu(S1, S1, 1)
+          emitter.j("lsnd_slot_scan")
+          emitter.nop
+
+          emitter.label("lsnd_slot_ok")
+          emitter.lw(S3, 0x0130, T0) # spu_sfx_next_addr
+          emitter.bnez(S3, "lsnd_cur_ok")
+          emitter.nop
+          emitter.li(S3, SPU_SFX_POOL_BASE)
+          emitter.label("lsnd_cur_ok")
+          emitter.addiu(T2, S4, 63)
+          emitter.addiu(T3, ZERO, -64)
+          emitter.and_(T2, T2, T3) # 64B-aligned size
+          emitter.addu(T4, S3, T2)
+          emitter.li(T5, SPU_SFX_POOL_LIMIT)
+          emitter.sltu(T6, T5, T4)
+          emitter.bnez(T6, "lsnd_fail")
+          emitter.nop
+          emitter.sw(T4, 0x0130, T0) # bump spu_sfx_next_addr
+          emitter.sw(T2, 56, SP)     # save aligned_size at 56(SP)
+
+          # Stream S4 bytes from file offset 48 into SPU2 at S3 in 4096B chunks!
+          emitter.sw(S7, 52, SP) # save loop_flag
+          emitter.ori(S7, ZERO, 48) # file_off = 48
+          emitter.sw(S3, 48, SP)    # save base spu_addr
+
+          emitter.label("lsnd_up_loop")
+          emitter.blez(S4, "lsnd_up_done")
+          emitter.nop
+          emitter.ori(T0, ZERO, 4096)
+          emitter.slt(T1, S4, T0)
+          emitter.beqz(T1, "lsnd_rd_c")
+          emitter.nop
+          emitter.move(T0, S4)
+          emitter.label("lsnd_rd_c")
+          emitter.sw(T0, 44, SP)
+
+          emitter.move(A0, S0)
+          emitter.move(A1, S7)
+          emitter.move(A2, S6)
+          emitter.move(A3, T0)
+          emitter.call("Citrine_FsReadChunk")
+          emitter.blez(V0, "lsnd_up_done")
+          emitter.nop
+          emitter.sw(V0, 44, SP)
+
+          emitter.move(A0, S3)
+          emitter.move(A1, S6)
+          emitter.move(A2, V0)
+          emitter.call("Citrine_SpuUploadRaw")
+          emitter.beqz(V0, "lsnd_fail")
+          emitter.nop
+
+          emitter.lw(T0, 44, SP)
+          emitter.addu(S3, S3, T0)
+          emitter.addu(S7, S7, T0)
+          emitter.subu(S4, S4, T0)
+          emitter.j("lsnd_up_loop")
+          emitter.nop
+
+          emitter.label("lsnd_up_done")
+          emitter.lw(T1, 48, SP) # base spu_addr
+          emitter.lw(T2, 56, SP) # aligned_size
+          emitter.lw(T3, 52, SP) # loop_flag
+          emitter.sw(T1, 0, S2)
+          emitter.sw(T2, 4, S2)
+          emitter.sh(S5, 8, S2)
+          emitter.sh(ZERO, 10, S2)
+          emitter.move(T4, ZERO)
+          emitter.beqz(T3, "lsnd_st_loop")
+          emitter.nop
+          emitter.move(T4, T1)
+          emitter.label("lsnd_st_loop")
+          emitter.sw(T4, 12, S2)
+
+          emitter.move(A0, S6)
+          emitter.call("Citrine_PointerFree")
+          emitter.addiu(V0, S1, SPU_SFX_HANDLE_TAG + 1) # 0x4001..0x4040
+          emitter.j("lsnd_ret")
+          emitter.nop
+
+          emitter.label("lsnd_fail")
+          emitter.beqz(S6, "lsnd_f_ret")
+          emitter.nop
+          emitter.move(A0, S6)
+          emitter.call("Citrine_PointerFree")
+          emitter.label("lsnd_f_ret")
+          emitter.move(V0, ZERO)
+
+          emitter.label("lsnd_ret")
+          emitter.lw(S7, 60, SP)
+          emitter.lw(S6, 64, SP)
+          emitter.lw(S5, 68, SP)
+          emitter.lw(S4, 72, SP)
+          emitter.lw(S3, 76, SP)
+          emitter.lw(S2, 80, SP)
+          emitter.lw(S1, 84, SP)
+          emitter.lw(S0, 88, SP)
+          emitter.lw(RA, 92, SP)
+          emitter.jr(RA)
+          emitter.addiu(SP, SP, 96)
+
+        when "Citrine_UnloadSound"
+          # A0 = handle (0x4001..0x4040) -> V0 = 1/0
+          emitter.addiu(SP, SP, -32)
+          emitter.sw(RA, 28, SP)
+          emitter.sw(S0, 24, SP)
+
+          emitter.addiu(T0, A0, -(SPU_SFX_HANDLE_TAG + 1))
+          emitter.sltiu(T1, T0, 64)
+          emitter.beqz(T1, "usnd_fail")
+          emitter.nop
+
+          emitter.sll(T0, T0, 4)
+          emitter.lui(T1, PERIPH_UPPER)
+          emitter.li(T2, 0xCC00)
+          emitter.addu(T2, T1, T2)
+          emitter.addu(S0, T2, T0)
+          emitter.lw(T3, 0, S0) # spu_addr
+          emitter.beqz(T3, "usnd_fail")
+          emitter.nop
+
+          emitter.lhu(A0, 10, S0) # last_voice
+          emitter.blez(A0, "usnd_reclaim")
+          emitter.nop
+          emitter.move(A1, ZERO) # stop
+          emitter.move(A2, ZERO)
+          emitter.move(A3, ZERO)
+          emitter.sw(ZERO, 16, SP)
+          emitter.sw(ZERO, 20, SP)
+          emitter.call("Citrine_SpuVoiceControl")
+
+          emitter.label("usnd_reclaim")
+          emitter.lui(T1, PERIPH_UPPER)
+          emitter.lw(T3, 0, S0) # spu_addr
+          emitter.lw(T4, 4, S0) # aligned_size
+          emitter.addu(T5, T3, T4)
+          emitter.lw(T6, 0x0130, T1)
+          emitter.bne(T5, T6, "usnd_clr_slot")
+          emitter.nop
+          emitter.sw(T3, 0x0130, T1) # LIFO bump reclaim!
+
+          emitter.label("usnd_clr_slot")
+          emitter.sw(ZERO, 0, S0)
+          emitter.sw(ZERO, 4, S0)
+          emitter.sw(ZERO, 8, S0)
+          emitter.sw(ZERO, 12, S0)
+
+          # If all 64 slots are now free, reset cursor cleanly to SPU_SFX_POOL_BASE
+          emitter.li(T2, 0xCC00)
+          emitter.addu(T2, T1, T2)
+          emitter.ori(T3, ZERO, 64)
+          emitter.label("usnd_chk_empty")
+          emitter.blez(T3, "usnd_reset_all")
+          emitter.nop
+          emitter.lw(T4, 0, T2)
+          emitter.bnez(T4, "usnd_ok")
+          emitter.nop
+          emitter.addiu(T2, T2, 16)
+          emitter.addiu(T3, T3, -1)
+          emitter.j("usnd_chk_empty")
+          emitter.nop
+          emitter.label("usnd_reset_all")
+          emitter.li(T4, SPU_SFX_POOL_BASE)
+          emitter.sw(T4, 0x0130, T1)
+
+          emitter.label("usnd_ok")
+          emitter.ori(V0, ZERO, 1)
+          emitter.j("usnd_ret")
+          emitter.nop
+          emitter.label("usnd_fail")
+          emitter.move(V0, ZERO)
+          emitter.label("usnd_ret")
+          emitter.lw(S0, 24, SP)
+          emitter.lw(RA, 28, SP)
+          emitter.jr(RA)
+          emitter.addiu(SP, SP, 32)
+
+        when "Citrine_AudioGetFreeMemory"
+          emitter.lui(T0, PERIPH_UPPER)
+          emitter.lw(T1, 0x0130, T0)
+          emitter.bnez(T1, "agfm_calc")
+          emitter.nop
+          emitter.li(T1, SPU_SFX_POOL_BASE)
+          emitter.label("agfm_calc")
+          emitter.li(V0, SPU_SFX_POOL_LIMIT)
+          emitter.subu(V0, V0, T1)
+          emitter.jr(RA)
+          emitter.nop
+
+        when "Citrine_PlaySound", "Citrine_PlayCDDA"
+          emitter.addiu(SP, SP, -64)
+          emitter.sw(RA, 60, SP)
+          emitter.sw(S0, 56, SP)
+          emitter.sw(S1, 52, SP)
+          emitter.sw(S2, 48, SP)
+
+          # 1. Check if A0 is a dynamic SPU2 .vag SFX handle (0x4001..0x4040)
+          emitter.addiu(T0, A0, -(SPU_SFX_HANDLE_TAG + 1))
+          emitter.sltiu(T1, T0, 64)
+          emitter.beqz(T1, "psnd_chk_str")
+          emitter.nop
+
+          emitter.sll(T0, T0, 4)
+          emitter.lui(T1, PERIPH_UPPER)
+          emitter.li(T2, 0xCC00)
+          emitter.addu(T2, T1, T2)
+          emitter.addu(S0, T2, T0)
+          emitter.lw(A2, 0, S0) # spu_addr
+          emitter.beqz(A2, "psnd_fail")
+          emitter.nop
+
+          # Pick round-robin Voice 2..21 (20 polyphonic SFX voices!)
+          emitter.lw(T3, 0x0134, T1)
+          emitter.addiu(T4, T3, 1)
+          emitter.sw(T4, 0x0134, T1)
+          emitter.ori(T5, ZERO, 20)
+          emitter.divu(T3, T5)
+          emitter.mfhi(A0)
+          emitter.addiu(A0, A0, 2) # voice 2..21
+          emitter.sh(A0, 10, S0)   # remember last_voice
+
+          emitter.ori(A1, ZERO, 1) # op = PLAY
+          emitter.lw(A3, 12, S0)   # loop_addr
+          emitter.lhu(T6, 8, S0)   # pitch_reg
+          emitter.sw(T6, 16, SP)
+          emitter.ori(T6, ZERO, 0x3FFF)
+          emitter.sw(T6, 20, SP)
+          emitter.call("Citrine_SpuVoiceControl")
+          emitter.j("psnd_ret")
+          emitter.nop
+
+          # 2. Check if A0 >= 0x00100000 (String pointer: "track01.cas" or arbitrary VFS .cas path!)
+          emitter.label("psnd_chk_str")
           emitter.lui(T0, 0x0010)
           emitter.sltu(T1, A0, T0)
           emitter.bnez(T1, "cdda_idx_check")
           emitter.nop
+          emitter.move(S0, A0)
 
-          # Parse string: check 2 digits at A0 + 5, 6
-          emitter.lbu(T2, 5, A0) # tens digit e.g. '0'
-          emitter.lbu(T3, 6, A0) # ones digit e.g. '1'
-          emitter.addiu(T2, T2, -0x30)
-          emitter.addiu(T3, T3, -0x30)
+          # Check legacy "trackXX.cas" pattern ('t','r','a','c','k' + 2 digits at +5, +6)
+          emitter.lbu(T0, 0, S0); emitter.ori(T0, T0, 0x20); emitter.ori(T1, ZERO, 0x74); emitter.bne(T0, T1, "psnd_vfs_cas"); emitter.nop
+          emitter.lbu(T0, 1, S0); emitter.ori(T0, T0, 0x20); emitter.ori(T1, ZERO, 0x72); emitter.bne(T0, T1, "psnd_vfs_cas"); emitter.nop
+          emitter.lbu(T2, 5, S0); emitter.addiu(T2, T2, -0x30); emitter.sltiu(T4, T2, 10); emitter.beqz(T4, "psnd_vfs_cas"); emitter.nop
+          emitter.lbu(T3, 6, S0); emitter.addiu(T3, T3, -0x30); emitter.sltiu(T4, T3, 10); emitter.beqz(T4, "psnd_vfs_cas"); emitter.nop
           emitter.li(T4, 10)
           emitter.mult(T2, T4)
           emitter.mflo(T2)
-          emitter.addu(A0, T2, T3)  # track_num (1-based: 1..N)
-          emitter.addiu(A0, A0, -1) # convert to 0-based index (0..N-1)
+          emitter.addu(A0, T2, T3)
+          emitter.addiu(A0, A0, -1)
           emitter.bgez(A0, "cdda_map_track")
           emitter.nop
           emitter.move(A0, ZERO)
-          emitter.jump("cdda_map_track")
+          emitter.j("cdda_map_track")
+          emitter.nop
+
+          # Arbitrary path .cas streaming via VFS + CasHeader!
+          emitter.label("psnd_vfs_cas")
+          emitter.move(A0, S0)
+          emitter.call("cio_vfs_resolve")
+          emitter.beqz(V0, "psnd_fail")
+          emitter.nop
+          emitter.move(S1, V0) # disc_lba
+          emitter.move(S2, V1) # byte_size
+
+          # Read 32B CAS\1 header at disc_lba into SP + 16..47
+          emitter.move(A0, S1)
+          emitter.move(A1, ZERO)
+          emitter.addiu(A2, SP, 16)
+          emitter.ori(A3, ZERO, 32)
+          emitter.call("cio_cdvd_read_bytes")
+          emitter.slti(T0, V0, 16)
+          emitter.bnez(T0, "psnd_fail")
+          emitter.nop
+
+          emitter.lhu(A2, 28, SP) # pitch_reg at CasHeader +12 (16 + 12 = 28(SP))
+          emitter.addiu(T1, S2, -2048)
+          emitter.bgtz(T1, "psnd_cas_sz_ok")
+          emitter.nop
+          emitter.ori(T1, ZERO, 32768)
+          emitter.label("psnd_cas_sz_ok")
+          emitter.li(T2, 32767)
+          emitter.addu(T1, T1, T2)
+          emitter.srl(A1, T1, 15) # num_banks = ceil(adpcm_bytes / 32768)
+          emitter.addiu(A0, S1, 1) # ADPCM starts at disc_lba + 1!
+          emitter.call("Citrine_AudioPlayLbaStream")
+          emitter.j("psnd_ret")
           emitter.nop
 
           emitter.label("cdda_idx_check")
-          # If A0 >= 0x0100, pass directly (direct track cmd)
           emitter.ori(T0, ZERO, 0x0100)
           emitter.sltu(T1, A0, T0)
           emitter.beqz(T1, "cdda_play_entry")
           emitter.nop
 
-          # Map 0-based stream track index: 0x0100 | (A0 & 0xFF)
           emitter.label("cdda_map_track")
           emitter.andi(A0, A0, 0xFF)
           emitter.ori(A0, A0, 0x0100)
@@ -49,22 +590,70 @@ module Citrine
           emitter.li(T9, PadRuntimePayload::SOUND_PLAY_ENTRY)
           emitter.jalr(T9)
           emitter.nop
-          emitter.ori(V0, ZERO, 1) # Return success (1)
+          emitter.ori(V0, ZERO, 1)
+          emitter.j("psnd_ret")
+          emitter.nop
+
+          emitter.label("psnd_fail")
+          emitter.move(V0, ZERO)
+          emitter.label("psnd_ret")
+          emitter.lw(S2, 48, SP)
+          emitter.lw(S1, 52, SP)
+          emitter.lw(S0, 56, SP)
+          emitter.lw(RA, 60, SP)
+          emitter.jr(RA)
+          emitter.addiu(SP, SP, 64)
+
+        when "Citrine_StopSound"
+          emitter.addiu(SP, SP, -32)
+          emitter.sw(RA, 28, SP)
+
+          emitter.addiu(T0, A0, -(SPU_SFX_HANDLE_TAG + 1))
+          emitter.sltiu(T1, T0, 64)
+          emitter.beqz(T1, "stsnd_stream")
+          emitter.nop
+
+          emitter.sll(T0, T0, 4)
+          emitter.lui(T1, PERIPH_UPPER)
+          emitter.li(T2, 0xCC00)
+          emitter.addu(T2, T1, T2)
+          emitter.addu(T0, T2, T0)
+          emitter.lhu(A0, 10, T0) # last_voice
+          emitter.blez(A0, "stsnd_done")
+          emitter.nop
+          emitter.sh(ZERO, 10, T0)
+          emitter.move(A1, ZERO)
+          emitter.move(A2, ZERO)
+          emitter.move(A3, ZERO)
+          emitter.sw(ZERO, 16, SP)
+          emitter.sw(ZERO, 20, SP)
+          emitter.call("Citrine_SpuVoiceControl")
+          emitter.j("stsnd_done")
+          emitter.nop
+
+          emitter.label("stsnd_stream")
+          emitter.li(T9, PadRuntimePayload::SOUND_STOP_ENTRY)
+          emitter.jalr(T9)
+          emitter.nop
+          emitter.label("stsnd_done")
+          emitter.move(V0, ZERO)
           emitter.lw(RA, 28, SP)
           emitter.jr(RA)
           emitter.addiu(SP, SP, 32)
-        when "Citrine_StopSound", "Citrine_StopCDDA"
+
+        when "Citrine_StopCDDA"
           emitter.addiu(SP, SP, -32)
           emitter.sw(RA, 28, SP)
           emitter.li(T9, PadRuntimePayload::SOUND_STOP_ENTRY)
           emitter.jalr(T9)
           emitter.nop
-          emitter.ori(V0, ZERO, 0) # Return stopped (0)
+          emitter.move(V0, ZERO)
           emitter.lw(RA, 28, SP)
           emitter.jr(RA)
           emitter.addiu(SP, SP, 32)
+
         when "Citrine_GetCDDAStatus"
-          emitter.ori(V0, ZERO, 1) # Return playing / ready (1)
+          emitter.ori(V0, ZERO, 1)
           emitter.jr(RA)
           emitter.nop
         when "Citrine_SetVolume"
@@ -76,29 +665,60 @@ module Citrine
           emitter.li(T9, PadRuntimePayload::SOUND_PLAY_ENTRY)
           emitter.jalr(T9)
           emitter.nop
-          emitter.lw(V0, 24, SP) # Return set volume (A0)
+          emitter.lw(V0, 24, SP)
           emitter.lw(RA, 28, SP)
           emitter.jr(RA)
           emitter.addiu(SP, SP, 32)
         when "Citrine_AudioSeekStream"
+          # A0 = seconds (Int32 or IEEE-754 Float32) or pre-encoded bank cmd (0x00020000..0x0002FFFF)
           emitter.addiu(SP, SP, -32)
           emitter.sw(RA, 28, SP)
           emitter.sw(A0, 24, SP)
 
-          # If A0 >= 0x020000, pass command directly
-          emitter.lui(T0, 0x0002)
-          emitter.sltu(T1, A0, T0)
-          emitter.beqz(T1, "seek_play_entry")
+          # Check if A0 is already a pre-encoded 0x0002XXXX bank seek command: (A0 >> 16) == 2
+          emitter.srl(T0, A0, 16)
+          emitter.ori(T1, ZERO, 2)
+          emitter.beq(T0, T1, "seek_play_entry")
           emitter.nop
 
-          # Convert seconds (A0) to bank index: target_bank = (A0 * 1000) / bank_dur_ms
-          seek_bank_dur = profile.try(&.bank_dur_ms) || 1195_u32
+          # Detect IEEE-754 normalized Float32: (A0 & 0x7FFFFFFF) >= 0x00800000
+          emitter.lui(T0, 0x7FFF)
+          emitter.ori(T0, T0, 0xFFFF)
+          emitter.and_(T1, A0, T0)
+          emitter.lui(T2, 0x0080)
+          emitter.sltu(T4, T1, T2)
+          emitter.beqz(T4, "seek_from_f32")
+          emitter.nop
+
+          # Integer seconds -> milliseconds in T3 (clamping negative to 0)
+          emitter.blez(A0, "seek_zero_ms")
+          emitter.nop
           emitter.li(T2, 1000)
           emitter.mult(A0, T2)
           emitter.mflo(T3)
+          emitter.j("seek_calc_bank")
+          emitter.nop
+
+          emitter.label("seek_from_f32")
+          emitter.bltz(A0, "seek_zero_ms")
+          emitter.nop
+          emitter.mtc1(A0, F1)
+          emitter.li(T2, 0x447A0000_u32) # 1000.0_f32
+          emitter.mtc1(T2, F2)
+          emitter.mul_s(F1, F1, F2)
+          emitter.cvt_w_s(F1, F1)
+          emitter.mfc1(T3, F1)
+          emitter.bgez(T3, "seek_calc_bank")
+          emitter.nop
+
+          emitter.label("seek_zero_ms")
+          emitter.move(T3, ZERO)
+
+          emitter.label("seek_calc_bank")
+          seek_bank_dur = profile.try(&.bank_dur_ms) || 1195_u32
           emitter.li(T2, seek_bank_dur.to_i)
           emitter.divu(T3, T2)
-          emitter.mflo(T1) # target_bank
+          emitter.mflo(T1)
           emitter.andi(T1, T1, 0xFFFF)
           emitter.lui(A0, 0x0002)
           emitter.or_(A0, A0, T1)
@@ -107,14 +727,14 @@ module Citrine
           emitter.li(T9, PadRuntimePayload::SOUND_PLAY_ENTRY)
           emitter.jalr(T9)
           emitter.nop
-          emitter.ori(V0, ZERO, 1) # Return success (1)
+          emitter.ori(V0, ZERO, 1)
           emitter.lw(RA, 28, SP)
           emitter.jr(RA)
           emitter.addiu(SP, SP, 32)
         when "Citrine_PauseStream"
           emitter.addiu(SP, SP, -32)
           emitter.sw(RA, 28, SP)
-          emitter.ori(A0, ZERO, 2) # cmd 2 = Pause
+          emitter.ori(A0, ZERO, 2)
           emitter.li(T9, PadRuntimePayload::SOUND_PLAY_ENTRY)
           emitter.jalr(T9)
           emitter.nop
@@ -125,7 +745,7 @@ module Citrine
         when "Citrine_ResumeStream"
           emitter.addiu(SP, SP, -32)
           emitter.sw(RA, 28, SP)
-          emitter.ori(A0, ZERO, 3) # cmd 3 = Resume
+          emitter.ori(A0, ZERO, 3)
           emitter.li(T9, PadRuntimePayload::SOUND_PLAY_ENTRY)
           emitter.jalr(T9)
           emitter.nop
@@ -139,10 +759,8 @@ module Citrine
           emitter.sw(S0, 24, SP)
           emitter.sw(S1, 20, SP)
 
-          # S0 = pre-seek cycle count
           emitter.emit((0x10_u32 << 26) | (16_u32 << 16) | (9_u32 << 11)) # mfc0 S0, Count
 
-          # Format seek command: 0x53000000 | (A0 & 0x00FFFFFF)
           emitter.bnez(A0, "cdvd_seek_has_lba")
           emitter.nop
           emitter.sll(A0, S0, 3)
@@ -153,16 +771,13 @@ module Citrine
           emitter.lui(T0, 0x5300)
           emitter.or_(A0, A0, T0)
 
-          # Trigger seek via Sound SIF RPC
           emitter.li(T9, PadRuntimePayload::SOUND_PLAY_ENTRY)
           emitter.jalr(T9)
           emitter.nop
 
-          # S1 = post-seek cycle count
           emitter.emit((0x10_u32 << 26) | (17_u32 << 16) | (9_u32 << 11)) # mfc0 S1, Count
-          emitter.subu(V0, S1, S0)                                        # V0 = physical seek cycle latency!
+          emitter.subu(V0, S1, S0)
 
-          # Mix into SPRAM entropy accumulator 0x700000E0
           emitter.lui(T0, 0x7000)
           emitter.lw(T1, 0xE0, T0)
           emitter.xor_(T1, T1, V0)

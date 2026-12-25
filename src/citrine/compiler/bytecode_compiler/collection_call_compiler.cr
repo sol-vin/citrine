@@ -5,6 +5,84 @@ require "../register_alloc"
 
 module Citrine
   class BytecodeCompiler
+    private def is_range_expr?(node : Crystal::ASTNode?) : Bool
+      return false unless node
+      return true if node.is_a?(Crystal::RangeLiteral)
+      if node.is_a?(Crystal::Expressions) && node.expressions.size == 1 && node.expressions.first.is_a?(Crystal::RangeLiteral)
+        return true
+      end
+      infer_expr_type(node).try(&.starts_with?("Range")) == true
+    end
+
+    # Extracts {from_reg, to_reg, excl_reg_or_nil, static_excl_bool} for any literal or variable Range.
+    private def compile_range_bounds(
+      node : Crystal::ASTNode,
+      allocator : RegisterAllocator,
+      instructions : Array(Instruction),
+      fn : CompiledFunction,
+    ) : Tuple(UInt8, UInt8, UInt8?, Bool)
+      lit = if node.is_a?(Crystal::RangeLiteral)
+              node
+            elsif node.is_a?(Crystal::Expressions) && node.expressions.size == 1 && node.expressions.first.is_a?(Crystal::RangeLiteral)
+              node.expressions.first.as(Crystal::RangeLiteral)
+            else
+              nil
+            end
+      if lit
+        from_reg = compile_node(lit.from, allocator, instructions, fn)
+        to_reg = compile_node(lit.to, allocator, instructions, fn)
+        {from_reg, to_reg, nil, lit.exclusive?}
+      else
+        r_reg = compile_node(node, allocator, instructions, fn)
+        from_reg = allocator.alloc_temp
+        to_reg = allocator.alloc_temp
+        excl_reg = allocator.alloc_temp
+        seq_base = allocator.alloc_contiguous(2)
+
+        instructions << Instruction.encode_abc(Opcode::Move, seq_base, r_reg, 0_u8)
+        instructions << Instruction.encode_load_int((seq_base + 1).to_u8, 0_u16)
+        instructions << Instruction.new(Instruction.call_native_raw(from_reg, seq_base, NativeId::ArrayGet))
+
+        instructions << Instruction.encode_abc(Opcode::Move, seq_base, r_reg, 0_u8)
+        instructions << Instruction.encode_load_int((seq_base + 1).to_u8, 1_u16)
+        instructions << Instruction.new(Instruction.call_native_raw(to_reg, seq_base, NativeId::ArrayGet))
+
+        instructions << Instruction.encode_abc(Opcode::Move, seq_base, r_reg, 0_u8)
+        instructions << Instruction.encode_load_int((seq_base + 1).to_u8, 2_u16)
+        instructions << Instruction.new(Instruction.call_native_raw(excl_reg, seq_base, NativeId::ArrayGet))
+
+        allocator.free_temp(seq_base)
+        allocator.free_temp((seq_base + 1).to_u8)
+        allocator.free_temp(r_reg)
+        {from_reg, to_reg, excl_reg, false}
+      end
+    end
+
+    private def emit_range_cond(
+      cond_reg : UInt8,
+      val_reg : UInt8,
+      to_reg : UInt8,
+      excl_reg : UInt8?,
+      static_excl : Bool,
+      allocator : RegisterAllocator,
+      instructions : Array(Instruction),
+    )
+      if excl_r = excl_reg
+        j_excl = instructions.size
+        instructions << Instruction.encode_jump_if_true(excl_r, 0_i16)
+        instructions << Instruction.encode_cmp(CompareSubOp::Le, cond_reg, val_reg, to_reg)
+        j_done = instructions.size
+        instructions << Instruction.encode_branch(Opcode::Jump, 0_u8, 0_i16)
+        instructions[j_excl] = Instruction.encode_jump_if_true(excl_r, (instructions.size - j_excl - 1).to_i16)
+        instructions << Instruction.encode_cmp(CompareSubOp::Lt, cond_reg, val_reg, to_reg)
+        instructions[j_done] = Instruction.encode_branch(Opcode::Jump, 0_u8, (instructions.size - j_done - 1).to_i16)
+      elsif static_excl
+        instructions << Instruction.encode_cmp(CompareSubOp::Lt, cond_reg, val_reg, to_reg)
+      else
+        instructions << Instruction.encode_cmp(CompareSubOp::Le, cond_reg, val_reg, to_reg)
+      end
+    end
+
     private def compile_collection_call(
       node : Crystal::Call,
       allocator : RegisterAllocator,
@@ -13,18 +91,34 @@ module Citrine
       dest : UInt8,
       obj_str : String,
     ) : UInt8?
-      # times loop: e.g. 10.times do |i| ... end
-      if node.name == "times" && node.obj && (block = node.block)
+      # Defer to OOP compiler whenever a user-defined class/struct defines this method!
+      if node.obj && !node.obj.is_a?(Crystal::Path) && !node.obj.is_a?(Crystal::Generic) && user_type_defines_method?(node.obj, node.name)
+        return nil
+      end
+
+      recv_type = infer_expr_type(node.obj)
+      clean_obj_str = normalize_type_name(obj_str)
+
+      # Defer to OOP compiler whenever receiver is a user module or defines a static/class method!
+      if node.obj.is_a?(Crystal::Path) || node.obj.is_a?(Crystal::Generic)
+        if @modules.has_key?(clean_obj_str) ||
+           @classes[clean_obj_str]?.try(&.class_methods.has_key?(node.name)) == true ||
+           @function_indices.has_key?("#{clean_obj_str}.#{node.name}") ||
+           @function_indices.has_key?("#{clean_obj_str}::#{node.name}") ||
+           (@classes.has_key?(clean_obj_str) && node.name == "new")
+          return nil
+        end
+      end
+
+      # --- 1. Numeric Iterators: times, upto, downto ---
+      if node.name == "times" && node.obj && node.args.empty? && (block = node.block)
         count_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
         iter_reg = allocator.alloc_temp
         instructions << Instruction.encode_load_int(iter_reg, 0_u16)
+        instructions << Instruction.encode_load_nil(dest)
 
-        if block_arg = block.args.first?
-          allocator.allocate_local(block_arg.name)
-          local_iter = allocator.get_local(block_arg.name).not_nil!
-        else
-          local_iter = iter_reg
-        end
+        brk_scope = BreakScope.new(dest, @unwind_stack.size)
+        @break_scopes.push(brk_scope)
 
         loop_start = instructions.size
         cond_reg = allocator.alloc_temp
@@ -32,338 +126,66 @@ module Citrine
         exit_jump_idx = instructions.size
         instructions << Instruction.encode_jump_if_false(cond_reg, 0_i16)
 
-        # Assign block arg
-        instructions << Instruction.encode_abc(Opcode::Move, local_iter, iter_reg, 0_u8)
-        compile_node(block.body, allocator, instructions, fn)
+        bind_block_arg(block, 0, iter_reg, "Int32", allocator, instructions, fn)
+        b_res = compile_block_body(block.body, allocator, instructions, fn)
+        allocator.free_temp(b_res)
 
-        # iter += 1
         one_reg = allocator.alloc_temp
         instructions << Instruction.encode_load_int(one_reg, 1_u16)
         instructions << Instruction.encode_abc(Opcode::Add, iter_reg, iter_reg, one_reg)
+        allocator.free_temp(one_reg)
 
         back_offset = (loop_start - instructions.size - 1).to_i16
         instructions << Instruction.encode_branch(Opcode::Jump, 0_u8, back_offset)
 
-        exit_offset = (instructions.size - exit_jump_idx - 1).to_i16
-        instructions[exit_jump_idx] = Instruction.encode_jump_if_false(cond_reg, exit_offset)
-        return dest
-      end
-
-      # Array / Pointer index read: arr[idx], arr[idx]? or ptr[idx]
-      if (node.name == "[]" || node.name == "[]?") && node.obj && node.args.size == 1
-        bracket_recv_type = if node.obj.is_a?(Crystal::Var)
-                              @var_types[node.obj.as(Crystal::Var).name]?
-                            elsif node.obj.is_a?(Crystal::InstanceVar)
-                              @var_types[node.obj.as(Crystal::InstanceVar).name]?
-                            elsif node.obj.is_a?(Crystal::Path)
-                              node.obj.as(Crystal::Path).names.last
-                            elsif node.obj.is_a?(Crystal::Call) && (c = node.obj.as(Crystal::Call))
-                              if (c.name == "new" || c.name == "malloc") && c.obj.to_s.includes?("Pointer")
-                                "Pointer"
-                              else
-                                nil
-                              end
-                            else
-                              nil
-                            end
-
-        if bracket_recv_type
-          clean_vtype = bracket_recv_type.split("(").first.strip
-          clean_vtype = clean_vtype[2..-1] if clean_vtype.starts_with?("::")
-          if clean_vtype.starts_with?("Pointer")
-            ptr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
-            idx_reg = compile_node(node.args[0], allocator, instructions, fn)
-            seq_base = allocator.alloc_contiguous(2)
-            instructions << Instruction.encode_abc(Opcode::Move, seq_base, ptr_reg, 0_u8)
-            instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, idx_reg, 0_u8)
-            instr_val = Instruction.call_native_raw(dest, seq_base, NativeId::PointerGet)
-            instructions << Instruction.new(instr_val)
-            allocator.free_temp(ptr_reg)
-            allocator.free_temp(idx_reg)
-            allocator.free_temp(seq_base)
-            allocator.free_temp((seq_base + 1).to_u8)
-            return dest
-          end
-
-          custom_bracket_method = nil
-          if !clean_vtype.starts_with?("Array") && !clean_vtype.starts_with?("StaticArray")
-            cands = [clean_vtype, clean_vtype.split("::").last]
-            cands.each do |c|
-              if @functions.any? { |f| f.name == "#{c}##{node.name}" }
-                custom_bracket_method = "#{c}##{node.name}"
-                break
-              end
-            end
-          end
-
-          if custom_bracket_method && (f_idx = @functions.index { |f| f.name == custom_bracket_method })
-            obj_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
-            call_base = allocator.alloc_call_frame(node.args.size + 2)
-            dest_call = call_base
-            instructions << Instruction.encode_abc(Opcode::Move, (dest_call + 1).to_u8, obj_reg, 0_u8)
-            allocator.free_temp(obj_reg)
-            node.args.each_with_index do |arg, i|
-              arg_reg = compile_node(arg, allocator, instructions, fn)
-              target_reg = (dest_call + 2_u8 + i.to_u8).to_u8
-              instructions << Instruction.encode_abc(Opcode::Move, target_reg, arg_reg, 0_u8)
-              allocator.free_temp(arg_reg)
-            end
-            instructions << Instruction.encode_ab_imm(Opcode::Call, dest_call, f_idx.to_u16)
-            (node.args.size + 1).times { |i| allocator.free_temp((dest_call + 1_u8 + i.to_u8).to_u8) }
-            instructions << Instruction.encode_abc(Opcode::Move, dest, dest_call, 0_u8)
-            allocator.free_temp(dest_call)
-            return dest
-          end
+        instructions[exit_jump_idx] = Instruction.encode_jump_if_false(cond_reg, (instructions.size - exit_jump_idx - 1).to_i16)
+        @break_scopes.pop
+        end_pos = instructions.size
+        brk_scope.jumps.each do |j_idx|
+          instructions[j_idx] = Instruction.encode_branch(Opcode::Jump, 0_u8, (end_pos - j_idx - 1).to_i16)
         end
 
-        arr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
-        idx_reg = compile_node(node.args[0], allocator, instructions, fn)
-        seq_base = allocator.alloc_contiguous(2)
-        instructions << Instruction.encode_abc(Opcode::Move, seq_base, arr_reg, 0_u8)
-        instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, idx_reg, 0_u8)
-        instr_val = Instruction.call_native_raw(dest, seq_base, NativeId::ArrayGet)
-        instructions << Instruction.new(instr_val)
-        allocator.free_temp(arr_reg)
-        allocator.free_temp(idx_reg)
-        allocator.free_temp(seq_base)
-        allocator.free_temp((seq_base + 1).to_u8)
+        allocator.free_temp(count_reg)
+        allocator.free_temp(iter_reg)
+        allocator.free_temp(cond_reg)
         return dest
       end
 
-      # Array / Pointer index write: arr[idx] = val or ptr[idx] = val
-      if node.name == "[]=" && node.obj && node.args.size == 2
-        bracket_recv_type = if node.obj.is_a?(Crystal::Var)
-                              @var_types[node.obj.as(Crystal::Var).name]?
-                            elsif node.obj.is_a?(Crystal::InstanceVar)
-                              @var_types[node.obj.as(Crystal::InstanceVar).name]?
-                            elsif node.obj.is_a?(Crystal::Path)
-                              node.obj.as(Crystal::Path).names.last
-                            elsif node.obj.is_a?(Crystal::Call) && (c = node.obj.as(Crystal::Call))
-                              if (c.name == "new" || c.name == "malloc") && c.obj.to_s.includes?("Pointer")
-                                "Pointer"
-                              else
-                                nil
-                              end
-                            else
-                              nil
-                            end
-
-        if bracket_recv_type
-          clean_vtype = bracket_recv_type.split("(").first.strip
-          clean_vtype = clean_vtype[2..-1] if clean_vtype.starts_with?("::")
-          if clean_vtype.starts_with?("Pointer")
-            ptr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
-            idx_reg = compile_node(node.args[0], allocator, instructions, fn)
-            val_reg = compile_node(node.args[1], allocator, instructions, fn)
-            seq_base = allocator.alloc_contiguous(3)
-            instructions << Instruction.encode_abc(Opcode::Move, seq_base, ptr_reg, 0_u8)
-            instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, idx_reg, 0_u8)
-            instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 2).to_u8, val_reg, 0_u8)
-            instr_val = Instruction.call_native_raw(dest, seq_base, NativeId::PointerSet)
-            instructions << Instruction.new(instr_val)
-            allocator.free_temp(ptr_reg)
-            allocator.free_temp(idx_reg)
-            allocator.free_temp(val_reg)
-            3.times { |i| allocator.free_temp((seq_base + i).to_u8) }
-            return dest
-          end
-        end
-
-        arr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
-        idx_reg = compile_node(node.args[0], allocator, instructions, fn)
-        val_reg = compile_node(node.args[1], allocator, instructions, fn)
-        seq_base = allocator.alloc_contiguous(3)
-        instructions << Instruction.encode_abc(Opcode::Move, seq_base, arr_reg, 0_u8)
-        instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, idx_reg, 0_u8)
-        instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 2).to_u8, val_reg, 0_u8)
-        instr_val = Instruction.call_native_raw(dest, seq_base, NativeId::ArraySet)
-        instructions << Instruction.new(instr_val)
-        allocator.free_temp(arr_reg)
-        allocator.free_temp(idx_reg)
-        allocator.free_temp(val_reg)
-        3.times { |i| allocator.free_temp((seq_base + i).to_u8) }
-        return dest
-      end
-
-      # Array push: arr << val or arr.push(val)
-      if (node.name == "push" || node.name == "<<") && node.obj && node.args.size == 1
-        arr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
-        val_reg = compile_node(node.args[0], allocator, instructions, fn)
-        seq_base = allocator.alloc_contiguous(2)
-        instructions << Instruction.encode_abc(Opcode::Move, seq_base, arr_reg, 0_u8)
-        instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, val_reg, 0_u8)
-        instr_val = Instruction.call_native_raw(dest, seq_base, NativeId::ArrayPush)
-        instructions << Instruction.new(instr_val)
-        allocator.free_temp(arr_reg)
-        allocator.free_temp(val_reg)
-        allocator.free_temp(seq_base)
-        allocator.free_temp((seq_base + 1).to_u8)
-        return dest
-      end
-
-      # Array pop: arr.pop
-      if node.name == "pop" && node.obj && node.args.empty?
-        arr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
-        instr_val = Instruction.call_native_raw(dest, arr_reg, NativeId::ArrayPop)
-        instructions << Instruction.new(instr_val)
-        allocator.free_temp(arr_reg)
-        return dest
-      end
-
-      # Array size: arr.size / arr.length
-      if (node.name == "size" || node.name == "length") && node.obj && node.args.empty?
-        has_custom_size = false
-        sz_recv_type = if node.obj.is_a?(Crystal::Var)
-                         @var_types[node.obj.as(Crystal::Var).name]?
-                       elsif node.obj.is_a?(Crystal::InstanceVar)
-                         @var_types[node.obj.as(Crystal::InstanceVar).name]?
-                       elsif node.obj.is_a?(Crystal::Path)
-                         node.obj.as(Crystal::Path).names.last
-                       else
-                         nil
-                       end
-        if sz_recv_type
-          clean_recv = sz_recv_type.split("(").first.strip
-          clean_recv = clean_recv[2..-1] if clean_recv.starts_with?("::")
-          if !clean_recv.starts_with?("Array") && !clean_recv.starts_with?("StaticArray")
-            cands = [clean_recv, clean_recv.split("::").last]
-            cands.each do |c|
-              if @functions.any? { |f| f.name == "#{c}##{node.name}" } || @classes[c]?.try(&.methods.has_key?(node.name))
-                has_custom_size = true
-                break
-              end
-            end
-          end
-        end
-
-        unless has_custom_size
-          arr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
-          instr_val = Instruction.call_native_raw(dest, arr_reg, NativeId::ArraySize)
-          instructions << Instruction.new(instr_val)
-          allocator.free_temp(arr_reg)
-          return dest
-        end
-      end
-
-      # Array clear: arr.clear
-      if node.name == "clear" && node.obj && node.args.empty?
-        is_io = (io_obj = node.obj) && (
-          (io_obj.is_a?(Crystal::Var) && @var_types[io_obj.name]?.try { |t| t.includes?("Memory") || t.includes?("IO") }) ||
-          (io_obj.is_a?(Crystal::Call) && io_obj.name == "new" && io_obj.obj.to_s.includes?("Memory")) ||
-          (io_obj.is_a?(Crystal::Var) && (io_obj.name.downcase.includes?("mem") || io_obj.name.downcase.includes?("io")))
-        )
-        unless is_io
-          arr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
-          instr_val = Instruction.call_native_raw(dest, arr_reg, NativeId::ArrayClear)
-          instructions << Instruction.new(instr_val)
-          allocator.free_temp(arr_reg)
-          return dest
-        end
-      end
-
-      # Array first: arr.first
-      if node.name == "first" && node.obj && node.args.empty?
-        arr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
-        zero_reg = allocator.alloc_temp
-        instructions << Instruction.encode_load_int(zero_reg, 0_u16)
-        seq_base = allocator.alloc_contiguous(2)
-        instructions << Instruction.encode_abc(Opcode::Move, seq_base, arr_reg, 0_u8)
-        instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, zero_reg, 0_u8)
-        instr_val = Instruction.call_native_raw(dest, seq_base, NativeId::ArrayGet)
-        instructions << Instruction.new(instr_val)
-        allocator.free_temp(arr_reg)
-        allocator.free_temp(zero_reg)
-        allocator.free_temp(seq_base)
-        allocator.free_temp((seq_base + 1).to_u8)
-        return dest
-      end
-
-      # Array last: arr.last
-      if node.name == "last" && node.obj && node.args.empty?
-        arr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
-        sz_reg = allocator.alloc_temp
-        sz_instr = Instruction.call_native_raw(sz_reg, arr_reg, NativeId::ArraySize)
-        instructions << Instruction.new(sz_instr)
-        one_reg = allocator.alloc_temp
-        instructions << Instruction.encode_load_int(one_reg, 1_u16)
-        idx_reg = allocator.alloc_temp
-        instructions << Instruction.encode_abc(Opcode::Sub, idx_reg, sz_reg, one_reg)
-        allocator.free_temp(sz_reg)
-        allocator.free_temp(one_reg)
-
-        seq_base = allocator.alloc_contiguous(2)
-        instructions << Instruction.encode_abc(Opcode::Move, seq_base, arr_reg, 0_u8)
-        instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, idx_reg, 0_u8)
-        instr_val = Instruction.call_native_raw(dest, seq_base, NativeId::ArrayGet)
-        instructions << Instruction.new(instr_val)
-        allocator.free_temp(arr_reg)
-        allocator.free_temp(idx_reg)
-        allocator.free_temp(seq_base)
-        allocator.free_temp((seq_base + 1).to_u8)
-        return dest
-      end
-
-      # Array empty?: arr.empty?
-      if node.name == "empty?" && node.obj && node.args.empty?
-        arr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
-        sz_reg = allocator.alloc_temp
-        sz_instr = Instruction.call_native_raw(sz_reg, arr_reg, NativeId::ArraySize)
-        instructions << Instruction.new(sz_instr)
-        zero_reg = allocator.alloc_temp
-        instructions << Instruction.encode_load_int(zero_reg, 0_u16)
-        instructions << Instruction.encode_cmp(CompareSubOp::Eq, dest, sz_reg, zero_reg)
-        allocator.free_temp(arr_reg)
-        allocator.free_temp(sz_reg)
-        allocator.free_temp(zero_reg)
-        return dest
-      end
-
-      # Range each: (min..max).each do |i| ... end
-      range_target = if node.obj.is_a?(Crystal::RangeLiteral)
-                       node.obj.as(Crystal::RangeLiteral)
-                     elsif node.obj.is_a?(Crystal::Expressions) && node.obj.as(Crystal::Expressions).expressions.size == 1 && node.obj.as(Crystal::Expressions).expressions.first.is_a?(Crystal::RangeLiteral)
-                       node.obj.as(Crystal::Expressions).expressions.first.as(Crystal::RangeLiteral)
-                     else
-                       nil
-                     end
-
-      if node.name == "each" && range_target && (block = node.block)
-        range = range_target
-        from_reg = compile_node(range.from, allocator, instructions, fn)
-        to_reg = compile_node(range.to, allocator, instructions, fn)
+      if (node.name == "upto" || node.name == "downto") && node.obj && node.args.size == 1 && (block = node.block)
+        from_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+        to_reg = compile_node(node.args[0], allocator, instructions, fn)
         iter_reg = allocator.alloc_temp
         instructions << Instruction.encode_abc(Opcode::Move, iter_reg, from_reg, 0_u8)
+        instructions << Instruction.encode_load_nil(dest)
 
-        local_iter = if block_arg = block.args.first?
-                       allocator.allocate_local(block_arg.name)
-                       allocator.get_local(block_arg.name).not_nil!
-                     else
-                       iter_reg
-                     end
+        brk_scope = BreakScope.new(dest, @unwind_stack.size)
+        @break_scopes.push(brk_scope)
 
         loop_start = instructions.size
         cond_reg = allocator.alloc_temp
-        if range.exclusive?
-          instructions << Instruction.encode_cmp(CompareSubOp::Lt, cond_reg, iter_reg, to_reg)
-        else
-          instructions << Instruction.encode_cmp(CompareSubOp::Le, cond_reg, iter_reg, to_reg)
-        end
+        cmp_op = node.name == "upto" ? CompareSubOp::Le : CompareSubOp::Ge
+        instructions << Instruction.encode_cmp(cmp_op, cond_reg, iter_reg, to_reg)
         exit_jump_idx = instructions.size
         instructions << Instruction.encode_jump_if_false(cond_reg, 0_i16)
 
-        instructions << Instruction.encode_abc(Opcode::Move, local_iter, iter_reg, 0_u8)
-        compile_node(block.body, allocator, instructions, fn)
+        bind_block_arg(block, 0, iter_reg, "Int32", allocator, instructions, fn)
+        b_res = compile_block_body(block.body, allocator, instructions, fn)
+        allocator.free_temp(b_res)
 
         one_reg = allocator.alloc_temp
         instructions << Instruction.encode_load_int(one_reg, 1_u16)
-        instructions << Instruction.encode_abc(Opcode::Add, iter_reg, iter_reg, one_reg)
+        step_op = node.name == "upto" ? Opcode::Add : Opcode::Sub
+        instructions << Instruction.encode_abc(step_op, iter_reg, iter_reg, one_reg)
         allocator.free_temp(one_reg)
 
-        back_offset = (loop_start - instructions.size - 1).to_i16
-        instructions << Instruction.encode_branch(Opcode::Jump, 0_u8, back_offset)
+        instructions << Instruction.encode_branch(Opcode::Jump, 0_u8, (loop_start - instructions.size - 1).to_i16)
+        instructions[exit_jump_idx] = Instruction.encode_jump_if_false(cond_reg, (instructions.size - exit_jump_idx - 1).to_i16)
+        @break_scopes.pop
+        end_pos = instructions.size
+        brk_scope.jumps.each do |j_idx|
+          instructions[j_idx] = Instruction.encode_branch(Opcode::Jump, 0_u8, (end_pos - j_idx - 1).to_i16)
+        end
 
-        exit_offset = (instructions.size - exit_jump_idx - 1).to_i16
-        instructions[exit_jump_idx] = Instruction.encode_jump_if_false(cond_reg, exit_offset)
         allocator.free_temp(from_reg)
         allocator.free_temp(to_reg)
         allocator.free_temp(iter_reg)
@@ -371,205 +193,170 @@ module Citrine
         return dest
       end
 
-      # Array each: arr.each do |item| ... end
-      if node.name == "each" && node.obj && (block = node.block)
-        arr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
-        size_reg = allocator.alloc_temp
-        instr_val = Instruction.call_native_raw(size_reg, arr_reg, NativeId::ArraySize)
-        instructions << Instruction.new(instr_val)
-
-        iter_reg = allocator.alloc_temp
-        instructions << Instruction.encode_load_int(iter_reg, 0_u16)
-
-        block_item_reg = if block_arg = block.args.first?
-                           allocator.allocate_local(block_arg.name)
-                         else
-                           allocator.alloc_temp
-                         end
-
-        loop_start = instructions.size
-        cond_reg = allocator.alloc_temp
-        instructions << Instruction.encode_cmp(CompareSubOp::Lt, cond_reg, iter_reg, size_reg)
-        exit_jump_idx = instructions.size
-        instructions << Instruction.encode_jump_if_false(cond_reg, 0_i16)
-
-        seq_base = allocator.alloc_contiguous(2)
-        instructions << Instruction.encode_abc(Opcode::Move, seq_base, arr_reg, 0_u8)
-        instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, iter_reg, 0_u8)
-        get_val = Instruction.call_native_raw(block_item_reg, seq_base, NativeId::ArrayGet)
-        instructions << Instruction.new(get_val)
-        allocator.free_temp(seq_base)
-        allocator.free_temp((seq_base + 1).to_u8)
-
-        compile_node(block.body, allocator, instructions, fn)
-
-        one_reg = allocator.alloc_temp
-        instructions << Instruction.encode_load_int(one_reg, 1_u16)
-        instructions << Instruction.encode_abc(Opcode::Add, iter_reg, iter_reg, one_reg)
-        allocator.free_temp(one_reg)
-
-        back_offset = (loop_start - instructions.size - 1).to_i16
-        instructions << Instruction.encode_branch(Opcode::Jump, 0_u8, back_offset)
-        instructions[exit_jump_idx] = Instruction.encode_jump_if_false(cond_reg, (instructions.size - exit_jump_idx - 1).to_i16)
-        allocator.free_temp(arr_reg)
-        allocator.free_temp(size_reg)
-        allocator.free_temp(iter_reg)
-        allocator.free_temp(cond_reg)
-        return dest
-      end
-
-      # Array map: arr.map do |x| ... end
-      if node.name == "map" && node.obj && (block = node.block)
-        arr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
-        size_reg = allocator.alloc_temp
-        sz_instr = Instruction.call_native_raw(size_reg, arr_reg, NativeId::ArraySize)
-        instructions << Instruction.new(sz_instr)
-
-        # Allocate result array
-        res_arr = allocator.alloc_temp
+      # --- 2. Collection Constructors: Hash.new, Array.new, Bytes.new / Slice.new, StaticArray.new ---
+      if (clean_obj_str == "Hash" || clean_obj_str.starts_with?("Hash(")) && node.name == "new"
         cap_reg = allocator.alloc_temp
-        instructions << Instruction.encode_abc(Opcode::Move, cap_reg, size_reg, 0_u8)
-        new_instr = Instruction.call_native_raw(res_arr, cap_reg, NativeId::ArrayNew)
-        instructions << Instruction.new(new_instr)
+        instructions << Instruction.encode_load_int(cap_reg, 16_u16)
+        instructions << Instruction.new(Instruction.call_native_raw(dest, cap_reg, NativeId::HashNew))
         allocator.free_temp(cap_reg)
-
-        iter_reg = allocator.alloc_temp
-        instructions << Instruction.encode_load_int(iter_reg, 0_u16)
-
-        block_item_reg = if block_arg = block.args.first?
-                           allocator.allocate_local(block_arg.name)
-                         else
-                           allocator.alloc_temp
-                         end
-
-        loop_start = instructions.size
-        cond_reg = allocator.alloc_temp
-        instructions << Instruction.encode_cmp(CompareSubOp::Lt, cond_reg, iter_reg, size_reg)
-        exit_jump_idx = instructions.size
-        instructions << Instruction.encode_jump_if_false(cond_reg, 0_i16)
-
-        # Item = arr[iter]
-        seq_base = allocator.alloc_contiguous(2)
-        instructions << Instruction.encode_abc(Opcode::Move, seq_base, arr_reg, 0_u8)
-        instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, iter_reg, 0_u8)
-        get_val = Instruction.call_native_raw(block_item_reg, seq_base, NativeId::ArrayGet)
-        instructions << Instruction.new(get_val)
-        allocator.free_temp(seq_base)
-        allocator.free_temp((seq_base + 1).to_u8)
-
-        # Evaluate mapped value
-        mapped_val_reg = compile_node(block.body, allocator, instructions, fn)
-
-        # Push to res_arr
-        push_base = allocator.alloc_contiguous(2)
-        instructions << Instruction.encode_abc(Opcode::Move, push_base, res_arr, 0_u8)
-        instructions << Instruction.encode_abc(Opcode::Move, (push_base + 1).to_u8, mapped_val_reg, 0_u8)
-        dummy_dest = allocator.alloc_temp
-        push_instr = Instruction.call_native_raw(dummy_dest, push_base, NativeId::ArrayPush)
-        instructions << Instruction.new(push_instr)
-        allocator.free_temp(mapped_val_reg)
-        allocator.free_temp(push_base)
-        allocator.free_temp((push_base + 1).to_u8)
-        allocator.free_temp(dummy_dest)
-
-        one_reg = allocator.alloc_temp
-        instructions << Instruction.encode_load_int(one_reg, 1_u16)
-        instructions << Instruction.encode_abc(Opcode::Add, iter_reg, iter_reg, one_reg)
-        allocator.free_temp(one_reg)
-
-        back_offset = (loop_start - instructions.size - 1).to_i16
-        instructions << Instruction.encode_branch(Opcode::Jump, 0_u8, back_offset)
-        instructions[exit_jump_idx] = Instruction.encode_jump_if_false(cond_reg, (instructions.size - exit_jump_idx - 1).to_i16)
-
-        allocator.free_temp(arr_reg)
-        allocator.free_temp(size_reg)
-        allocator.free_temp(iter_reg)
-        allocator.free_temp(cond_reg)
-
-        instructions << Instruction.encode_abc(Opcode::Move, dest, res_arr, 0_u8)
-        allocator.free_temp(res_arr)
         return dest
       end
 
-      # Array select / find_all: arr.select do |x| ... end
-      if (node.name == "select" || node.name == "find_all") && node.obj && (block = node.block)
-        arr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
-        size_reg = allocator.alloc_temp
-        sz_instr = Instruction.call_native_raw(size_reg, arr_reg, NativeId::ArraySize)
-        instructions << Instruction.new(sz_instr)
+      if (clean_obj_str == "Array" || clean_obj_str.starts_with?("Array(")) && node.name == "new"
+        if node.args.empty?
+          cap_reg = allocator.alloc_temp
+          instructions << Instruction.encode_load_int(cap_reg, 4_u16)
+          instructions << Instruction.new(Instruction.call_native_raw(dest, cap_reg, NativeId::ArrayNew))
+          allocator.free_temp(cap_reg)
+          return dest
+        elsif node.args.size == 1 && node.block.nil?
+          cap_reg = compile_node(node.args[0], allocator, instructions, fn)
+          instructions << Instruction.new(Instruction.call_native_raw(dest, cap_reg, NativeId::ArrayNew))
+          allocator.free_temp(cap_reg)
+          return dest
+        elsif node.args.size == 2 || (node.args.size == 1 && node.block)
+          sz_reg = compile_node(node.args[0], allocator, instructions, fn)
+          cap_r = allocator.alloc_temp
+          instructions << Instruction.encode_abc(Opcode::Move, cap_r, sz_reg, 0_u8)
+          instructions << Instruction.new(Instruction.call_native_raw(dest, cap_r, NativeId::ArrayNew))
+          allocator.free_temp(cap_r)
 
-        # Allocate result array
-        res_arr = allocator.alloc_temp
-        cap_reg = allocator.alloc_temp
-        instructions << Instruction.encode_abc(Opcode::Move, cap_reg, size_reg, 0_u8)
-        new_instr = Instruction.call_native_raw(res_arr, cap_reg, NativeId::ArrayNew)
-        instructions << Instruction.new(new_instr)
-        allocator.free_temp(cap_reg)
+          fill_reg = node.args.size == 2 ? compile_node(node.args[1], allocator, instructions, fn) : nil
+          iter_r = allocator.alloc_temp
+          cond_r = allocator.alloc_temp
+          one_r = allocator.alloc_temp
+          instructions << Instruction.encode_load_int(iter_r, 0_u16)
+          instructions << Instruction.encode_load_int(one_r, 1_u16)
+          l_start = instructions.size
+          instructions << Instruction.encode_cmp(CompareSubOp::Lt, cond_r, iter_r, sz_reg)
+          ex_j = instructions.size
+          instructions << Instruction.encode_jump_if_false(cond_r, 0_i16)
 
-        iter_reg = allocator.alloc_temp
-        instructions << Instruction.encode_load_int(iter_reg, 0_u16)
+          v_reg = if blk = node.block
+                    bind_block_arg(blk, 0, iter_r, "Int32", allocator, instructions, fn)
+                    compile_block_body(blk.body, allocator, instructions, fn)
+                  else
+                    fill_reg.not_nil!
+                  end
+          seq_base = allocator.alloc_contiguous(2)
+          instructions << Instruction.encode_abc(Opcode::Move, seq_base, dest, 0_u8)
+          instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, v_reg, 0_u8)
+          dummy = allocator.alloc_temp
+          instructions << Instruction.new(Instruction.call_native_raw(dummy, seq_base, NativeId::ArrayPush))
+          allocator.free_temp(dummy)
+          allocator.free_temp(seq_base)
+          allocator.free_temp((seq_base + 1).to_u8)
+          allocator.free_temp(v_reg) if node.block
 
-        block_item_reg = if block_arg = block.args.first?
-                           allocator.allocate_local(block_arg.name)
-                         else
-                           allocator.alloc_temp
-                         end
+          instructions << Instruction.encode_abc(Opcode::Add, iter_r, iter_r, one_r)
+          instructions << Instruction.encode_branch(Opcode::Jump, 0_u8, (l_start - instructions.size - 1).to_i16)
+          instructions[ex_j] = Instruction.encode_jump_if_false(cond_r, (instructions.size - ex_j - 1).to_i16)
 
-        loop_start = instructions.size
-        cond_reg = allocator.alloc_temp
-        instructions << Instruction.encode_cmp(CompareSubOp::Lt, cond_reg, iter_reg, size_reg)
-        exit_jump_idx = instructions.size
-        instructions << Instruction.encode_jump_if_false(cond_reg, 0_i16)
+          allocator.free_temp(fill_reg) if fill_reg
+          [sz_reg, iter_r, cond_r, one_r].each { |r| allocator.free_temp(r) }
+          return dest
+        end
+      end
 
-        # Item = arr[iter]
-        seq_base = allocator.alloc_contiguous(2)
-        instructions << Instruction.encode_abc(Opcode::Move, seq_base, arr_reg, 0_u8)
-        instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, iter_reg, 0_u8)
-        get_val = Instruction.call_native_raw(block_item_reg, seq_base, NativeId::ArrayGet)
-        instructions << Instruction.new(get_val)
-        allocator.free_temp(seq_base)
-        allocator.free_temp((seq_base + 1).to_u8)
+      if (obj_str == "Bytes" || clean_obj_str == "Slice(UInt8)" || clean_obj_str == "Slice" || clean_obj_str.starts_with?("Slice(")) && node.name == "new" && node.args.size >= 1
+        arg0_t = infer_expr_type(node.args[0])
+        is_ptr_wrap = arg0_t.try(&.starts_with?("Pointer")) == true && node.args.size == 2
+        slice_t = obj_str == "Bytes" ? "Slice(UInt8)" : (clean_obj_str == "Slice" ? (node.args.size >= 2 ? "Slice(#{infer_expr_type(node.args[1]) || "Int32"})" : "Slice(UInt8)") : clean_obj_str)
+        stride = pointer_element_stride(slice_t)
+        is_atomic = pointer_is_atomic?(slice_t)
 
-        # Evaluate predicate value
-        pred_val_reg = compile_node(block.body, allocator, instructions, fn)
+        sl_ptr_reg : UInt8
+        sl_sz_reg : UInt8
+        if is_ptr_wrap
+          sl_ptr_reg = compile_node(node.args[0], allocator, instructions, fn)
+          sl_sz_reg = compile_node(node.args[1], allocator, instructions, fn)
+        else
+          sl_sz_reg = compile_node(node.args[0], allocator, instructions, fn)
+          sl_ptr_reg = allocator.alloc_temp
+          bytes_reg = if stride == 1
+                        br = allocator.alloc_temp
+                        instructions << Instruction.encode_abc(Opcode::Move, br, sl_sz_reg, 0_u8)
+                        br
+                      else
+                        br = allocator.alloc_temp
+                        st_r = allocator.alloc_temp
+                        instructions << Instruction.encode_load_int(st_r, stride.to_u16)
+                        instructions << Instruction.encode_rrr(Opcode::Mul, MulSubOp::MulLo.value, br, sl_sz_reg, st_r)
+                        allocator.free_temp(st_r)
+                        br
+                      end
+          mal_op = is_atomic ? NativeId::PointerMallocAtomic : NativeId::PointerMallocBytes
+          instructions << Instruction.new(Instruction.call_native_raw(sl_ptr_reg, bytes_reg, mal_op))
+          allocator.free_temp(bytes_reg)
 
-        skip_push_idx = instructions.size
-        instructions << Instruction.encode_jump_if_false(pred_val_reg, 0_i16)
+          if node.args.size >= 2 || node.block
+            set_op = case stride
+                     when 1 then NativeId::PointerSetU8
+                     when 2 then NativeId::PointerSetU16
+                     else        NativeId::PointerSet
+                     end
+            fill_r = node.args.size >= 2 ? compile_node(node.args[1], allocator, instructions, fn) : nil
+            iter_r = allocator.alloc_temp
+            cond_r = allocator.alloc_temp
+            one_r = allocator.alloc_temp
+            instructions << Instruction.encode_load_int(iter_r, 0_u16)
+            instructions << Instruction.encode_load_int(one_r, 1_u16)
+            l_start = instructions.size
+            instructions << Instruction.encode_cmp(CompareSubOp::Lt, cond_r, iter_r, sl_sz_reg)
+            ex_j = instructions.size
+            instructions << Instruction.encode_jump_if_false(cond_r, 0_i16)
 
-        # Push to res_arr
-        push_base = allocator.alloc_contiguous(2)
-        instructions << Instruction.encode_abc(Opcode::Move, push_base, res_arr, 0_u8)
-        instructions << Instruction.encode_abc(Opcode::Move, (push_base + 1).to_u8, block_item_reg, 0_u8)
-        dummy_dest = allocator.alloc_temp
-        push_instr = Instruction.call_native_raw(dummy_dest, push_base, NativeId::ArrayPush)
-        instructions << Instruction.new(push_instr)
-        allocator.free_temp(push_base)
-        allocator.free_temp((push_base + 1).to_u8)
-        allocator.free_temp(dummy_dest)
+            v_r = if blk = node.block
+                    bind_block_arg(blk, 0, iter_r, "Int32", allocator, instructions, fn)
+                    compile_block_body(blk.body, allocator, instructions, fn)
+                  else
+                    fill_r.not_nil!
+                  end
+            seq_b = allocator.alloc_contiguous(3)
+            instructions << Instruction.encode_abc(Opcode::Move, seq_b, sl_ptr_reg, 0_u8)
+            instructions << Instruction.encode_abc(Opcode::Move, (seq_b + 1).to_u8, iter_r, 0_u8)
+            instructions << Instruction.encode_abc(Opcode::Move, (seq_b + 2).to_u8, v_r, 0_u8)
+            dummy = allocator.alloc_temp
+            instructions << Instruction.new(Instruction.call_native_raw(dummy, seq_b, set_op))
+            allocator.free_temp(dummy)
+            3.times { |i| allocator.free_temp((seq_b + i).to_u8) }
+            allocator.free_temp(v_r) if node.block
 
-        instructions[skip_push_idx] = Instruction.encode_jump_if_false(pred_val_reg, (instructions.size - skip_push_idx - 1).to_i16)
-        allocator.free_temp(pred_val_reg)
+            instructions << Instruction.encode_abc(Opcode::Add, iter_r, iter_r, one_r)
+            instructions << Instruction.encode_branch(Opcode::Jump, 0_u8, (l_start - instructions.size - 1).to_i16)
+            instructions[ex_j] = Instruction.encode_jump_if_false(cond_r, (instructions.size - ex_j - 1).to_i16)
+            allocator.free_temp(fill_r) if fill_r
+            [iter_r, cond_r, one_r].each { |r| allocator.free_temp(r) }
+          end
+        end
 
-        one_reg = allocator.alloc_temp
-        instructions << Instruction.encode_load_int(one_reg, 1_u16)
-        instructions << Instruction.encode_abc(Opcode::Add, iter_reg, iter_reg, one_reg)
-        allocator.free_temp(one_reg)
+        # Allocate 4-field Slice header on Heap: 0=ptr, 1=size, 2=stride, 3=base_alloc_ptr (for sub-slice GC retention)
+        seq_new = allocator.alloc_contiguous(3)
+        instructions << Instruction.encode_load_int(seq_new, TypeKind::Slice.value)
+        instructions << Instruction.encode_load_int((seq_new + 1).to_u8, 4_u16)
+        instructions << Instruction.encode_load_int((seq_new + 2).to_u8, 0_u16)
+        instructions << Instruction.new(Instruction.call_native_raw(dest, seq_new, NativeId::ObjectNew))
+        3.times { |i| allocator.free_temp((seq_new + i).to_u8) }
 
-        back_offset = (loop_start - instructions.size - 1).to_i16
-        instructions << Instruction.encode_branch(Opcode::Jump, 0_u8, back_offset)
-        instructions[exit_jump_idx] = Instruction.encode_jump_if_false(cond_reg, (instructions.size - exit_jump_idx - 1).to_i16)
-
-        allocator.free_temp(arr_reg)
-        allocator.free_temp(size_reg)
-        allocator.free_temp(iter_reg)
-        allocator.free_temp(cond_reg)
-
-        instructions << Instruction.encode_abc(Opcode::Move, dest, res_arr, 0_u8)
-        allocator.free_temp(res_arr)
+        st_val_r = allocator.alloc_temp
+        instructions << Instruction.encode_load_int(st_val_r, stride.to_u16)
+        base_fields = is_ptr_wrap ? [{0_u16, sl_ptr_reg}, {1_u16, sl_sz_reg}, {2_u16, st_val_r}] : [{0_u16, sl_ptr_reg}, {1_u16, sl_sz_reg}, {2_u16, st_val_r}, {3_u16, sl_ptr_reg}]
+        base_fields.each do |(f_idx, f_reg)|
+          seq_s = allocator.alloc_contiguous(3)
+          instructions << Instruction.encode_abc(Opcode::Move, seq_s, dest, 0_u8)
+          instructions << Instruction.encode_load_int((seq_s + 1).to_u8, f_idx)
+          instructions << Instruction.encode_abc(Opcode::Move, (seq_s + 2).to_u8, f_reg, 0_u8)
+          dummy = allocator.alloc_temp
+          instructions << Instruction.new(Instruction.call_native_raw(dummy, seq_s, NativeId::ObjectSetField))
+          allocator.free_temp(dummy)
+          3.times { |i| allocator.free_temp((seq_s + i).to_u8) }
+        end
+        allocator.free_temp(sl_ptr_reg)
+        allocator.free_temp(sl_sz_reg)
+        allocator.free_temp(st_val_r)
         return dest
       end
 
-      # StaticArray.new / StaticArray(...)
       if obj_str.starts_with?("StaticArray") && node.name == "new"
         sz = 4
         if obj_str =~ /\((\w+),\s*(\d+)\)/
@@ -596,7 +383,1084 @@ module Citrine
         return dest
       end
 
-      nil
+      # --- 3. Slice#to_unsafe / Array#to_unsafe ---
+      if node.name == "to_unsafe" && node.obj && node.args.empty?
+        s_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+        seq_b = allocator.alloc_contiguous(2)
+        instructions << Instruction.encode_abc(Opcode::Move, seq_b, s_reg, 0_u8)
+        fld_idx = recv_type.try(&.starts_with?("Slice")) == true ? 0_u16 : 2_u16 # 0(slice)=ptr, 8(arr)=data_ptr
+        instructions << Instruction.encode_load_int((seq_b + 1).to_u8, fld_idx)
+        instructions << Instruction.new(Instruction.call_native_raw(dest, seq_b, NativeId::ObjectGetField))
+        allocator.free_temp(s_reg)
+        allocator.free_temp(seq_b)
+        allocator.free_temp((seq_b + 1).to_u8)
+        return dest
+      end
+
+      # --- 4. Indexing: [], []?, []= across String, Pointer, Slice, Hash, NamedTuple, Array ---
+      if (node.name == "[]" || node.name == "[]?") && node.obj && (node.args.size == 1 || node.args.size == 2)
+        bracket_recv_type = recv_type || (node.obj.is_a?(Crystal::Path) ? node.obj.as(Crystal::Path).names.last : nil)
+
+        # String slicing & indexing: str[start, count], str[range], str[idx]
+        if is_string_type?(bracket_recv_type)
+          str_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+          if node.args.size == 2
+            st_reg = compile_node(node.args[0], allocator, instructions, fn)
+            cnt_reg = compile_node(node.args[1], allocator, instructions, fn)
+            seq_base = allocator.alloc_contiguous(3)
+            instructions << Instruction.encode_abc(Opcode::Move, seq_base, str_reg, 0_u8)
+            instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, st_reg, 0_u8)
+            instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 2).to_u8, cnt_reg, 0_u8)
+            instructions << Instruction.new(Instruction.call_native_raw(dest, seq_base, NativeId::StringSlice))
+            allocator.free_temp(str_reg)
+            allocator.free_temp(st_reg)
+            allocator.free_temp(cnt_reg)
+            3.times { |i| allocator.free_temp((seq_base + i).to_u8) }
+            return dest
+          elsif is_range_expr?(node.args[0])
+            from_r, to_r, excl_r, static_excl = compile_range_bounds(node.args[0], allocator, instructions, fn)
+            len_r = allocator.alloc_temp
+            instructions << Instruction.new(Instruction.call_native_raw(len_r, str_reg, NativeId::StringSize))
+            zero_r = allocator.alloc_temp
+            cmp_r = allocator.alloc_temp
+            instructions << Instruction.encode_load_int(zero_r, 0_u16)
+
+            # Normalize negative `from` and `to`
+            instructions << Instruction.encode_cmp(CompareSubOp::Lt, cmp_r, from_r, zero_r)
+            j_fpos = instructions.size
+            instructions << Instruction.encode_jump_if_false(cmp_r, 0_i16)
+            instructions << Instruction.encode_abc(Opcode::Add, from_r, from_r, len_r)
+            instructions[j_fpos] = Instruction.encode_jump_if_false(cmp_r, (instructions.size - j_fpos - 1).to_i16)
+
+            instructions << Instruction.encode_cmp(CompareSubOp::Lt, cmp_r, to_r, zero_r)
+            j_tpos = instructions.size
+            instructions << Instruction.encode_jump_if_false(cmp_r, 0_i16)
+            instructions << Instruction.encode_abc(Opcode::Add, to_r, to_r, len_r)
+            instructions[j_tpos] = Instruction.encode_jump_if_false(cmp_r, (instructions.size - j_tpos - 1).to_i16)
+
+            cnt_r = allocator.alloc_temp
+            instructions << Instruction.encode_abc(Opcode::Sub, cnt_r, to_r, from_r)
+            if excl_r
+              j_ex = instructions.size
+              instructions << Instruction.encode_jump_if_true(excl_r, 0_i16)
+              one_r = allocator.alloc_temp
+              instructions << Instruction.encode_load_int(one_r, 1_u16)
+              instructions << Instruction.encode_abc(Opcode::Add, cnt_r, cnt_r, one_r)
+              allocator.free_temp(one_r)
+              instructions[j_ex] = Instruction.encode_jump_if_true(excl_r, (instructions.size - j_ex - 1).to_i16)
+              allocator.free_temp(excl_r)
+            elsif !static_excl
+              one_r = allocator.alloc_temp
+              instructions << Instruction.encode_load_int(one_r, 1_u16)
+              instructions << Instruction.encode_abc(Opcode::Add, cnt_r, cnt_r, one_r)
+              allocator.free_temp(one_r)
+            end
+
+            seq_base = allocator.alloc_contiguous(3)
+            instructions << Instruction.encode_abc(Opcode::Move, seq_base, str_reg, 0_u8)
+            instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, from_r, 0_u8)
+            instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 2).to_u8, cnt_r, 0_u8)
+            instructions << Instruction.new(Instruction.call_native_raw(dest, seq_base, NativeId::StringSlice))
+            [str_reg, from_r, to_r, len_r, zero_r, cmp_r, cnt_r].each { |r| allocator.free_temp(r) }
+            3.times { |i| allocator.free_temp((seq_base + i).to_u8) }
+            return dest
+          else
+            idx_reg = compile_node(node.args[0], allocator, instructions, fn)
+            seq_base = allocator.alloc_contiguous(2)
+            instructions << Instruction.encode_abc(Opcode::Move, seq_base, str_reg, 0_u8)
+            instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, idx_reg, 0_u8)
+            instructions << Instruction.new(Instruction.call_native_raw(dest, seq_base, NativeId::StringByteAt))
+            allocator.free_temp(str_reg)
+            allocator.free_temp(idx_reg)
+            allocator.free_temp(seq_base)
+            allocator.free_temp((seq_base + 1).to_u8)
+            return dest
+          end
+        end
+
+        # Zero-copy Slice 2-arg sub-slice: slice[start, count] (preserves base_alloc_ptr in field 3!)
+        if node.args.size == 2 && bracket_recv_type.try(&.starts_with?("Slice")) == true
+          s_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+          st_reg = compile_node(node.args[0], allocator, instructions, fn)
+          cnt_reg = compile_node(node.args[1], allocator, instructions, fn)
+          old_ptr = allocator.alloc_temp
+          stride_r = allocator.alloc_temp
+          base_r = allocator.alloc_temp
+
+          [{0_u16, old_ptr}, {2_u16, stride_r}, {3_u16, base_r}].each do |(f_idx, out_r)|
+            seq_g = allocator.alloc_contiguous(2)
+            instructions << Instruction.encode_abc(Opcode::Move, seq_g, s_reg, 0_u8)
+            instructions << Instruction.encode_load_int((seq_g + 1).to_u8, f_idx)
+            instructions << Instruction.new(Instruction.call_native_raw(out_r, seq_g, NativeId::ObjectGetField))
+            allocator.free_temp(seq_g)
+            allocator.free_temp((seq_g + 1).to_u8)
+          end
+
+          byte_off = allocator.alloc_temp
+          new_ptr = allocator.alloc_temp
+          instructions << Instruction.encode_rrr(Opcode::Mul, MulSubOp::MulLo.value, byte_off, st_reg, stride_r)
+          instructions << Instruction.encode_abc(Opcode::Add, new_ptr, old_ptr, byte_off)
+          allocator.free_temp(byte_off)
+
+          seq_new = allocator.alloc_contiguous(3)
+          instructions << Instruction.encode_load_int(seq_new, TypeKind::Slice.value)
+          instructions << Instruction.encode_load_int((seq_new + 1).to_u8, 4_u16)
+          instructions << Instruction.encode_load_int((seq_new + 2).to_u8, 0_u16)
+          instructions << Instruction.new(Instruction.call_native_raw(dest, seq_new, NativeId::ObjectNew))
+          3.times { |i| allocator.free_temp((seq_new + i).to_u8) }
+
+          [{0_u16, new_ptr}, {1_u16, cnt_reg}, {2_u16, stride_r}, {3_u16, base_r}].each do |(f_idx, f_reg)|
+            seq_s = allocator.alloc_contiguous(3)
+            instructions << Instruction.encode_abc(Opcode::Move, seq_s, dest, 0_u8)
+            instructions << Instruction.encode_load_int((seq_s + 1).to_u8, f_idx)
+            instructions << Instruction.encode_abc(Opcode::Move, (seq_s + 2).to_u8, f_reg, 0_u8)
+            dummy = allocator.alloc_temp
+            instructions << Instruction.new(Instruction.call_native_raw(dummy, seq_s, NativeId::ObjectSetField))
+            allocator.free_temp(dummy)
+            3.times { |i| allocator.free_temp((seq_s + i).to_u8) }
+          end
+
+          [s_reg, st_reg, cnt_reg, old_ptr, stride_r, base_r, new_ptr].each { |r| allocator.free_temp(r) }
+          return dest
+        end
+
+        # Array 2-arg slice: arr[start, count]
+        if node.args.size == 2
+          arr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+          st_reg = compile_node(node.args[0], allocator, instructions, fn)
+          cnt_reg = compile_node(node.args[1], allocator, instructions, fn)
+          sz_r = allocator.alloc_temp
+          instructions << Instruction.new(Instruction.call_native_raw(sz_r, arr_reg, NativeId::ArraySize))
+          cap_r = allocator.alloc_temp
+          instructions << Instruction.encode_abc(Opcode::Move, cap_r, cnt_reg, 0_u8)
+          instructions << Instruction.new(Instruction.call_native_raw(dest, cap_r, NativeId::ArrayNew))
+          allocator.free_temp(cap_r)
+
+          i_r = allocator.alloc_temp
+          one_r = allocator.alloc_temp
+          cond_r = allocator.alloc_temp
+          cur_idx = allocator.alloc_temp
+          instructions << Instruction.encode_load_int(i_r, 0_u16)
+          instructions << Instruction.encode_load_int(one_r, 1_u16)
+          l_st = instructions.size
+          instructions << Instruction.encode_cmp(CompareSubOp::Lt, cond_r, i_r, cnt_reg)
+          j_ex1 = instructions.size
+          instructions << Instruction.encode_jump_if_false(cond_r, 0_i16)
+          instructions << Instruction.encode_abc(Opcode::Add, cur_idx, st_reg, i_r)
+          instructions << Instruction.encode_cmp(CompareSubOp::Lt, cond_r, cur_idx, sz_r)
+          j_ex2 = instructions.size
+          instructions << Instruction.encode_jump_if_false(cond_r, 0_i16)
+
+          el_r = allocator.alloc_temp
+          seq_g = allocator.alloc_contiguous(2)
+          instructions << Instruction.encode_abc(Opcode::Move, seq_g, arr_reg, 0_u8)
+          instructions << Instruction.encode_abc(Opcode::Move, (seq_g + 1).to_u8, cur_idx, 0_u8)
+          instructions << Instruction.new(Instruction.call_native_raw(el_r, seq_g, NativeId::ArrayGet))
+          instructions << Instruction.encode_abc(Opcode::Move, seq_g, dest, 0_u8)
+          instructions << Instruction.encode_abc(Opcode::Move, (seq_g + 1).to_u8, el_r, 0_u8)
+          dummy = allocator.alloc_temp
+          instructions << Instruction.new(Instruction.call_native_raw(dummy, seq_g, NativeId::ArrayPush))
+          allocator.free_temp(dummy)
+          allocator.free_temp(el_r)
+          allocator.free_temp(seq_g)
+          allocator.free_temp((seq_g + 1).to_u8)
+
+          instructions << Instruction.encode_abc(Opcode::Add, i_r, i_r, one_r)
+          instructions << Instruction.encode_branch(Opcode::Jump, 0_u8, (l_st - instructions.size - 1).to_i16)
+          end_s = instructions.size
+          instructions[j_ex1] = Instruction.encode_jump_if_false(cond_r, (end_s - j_ex1 - 1).to_i16)
+          instructions[j_ex2] = Instruction.encode_jump_if_false(cond_r, (end_s - j_ex2 - 1).to_i16)
+          [arr_reg, st_reg, cnt_reg, sz_r, i_r, one_r, cond_r, cur_idx].each { |r| allocator.free_temp(r) }
+          return dest
+        end
+
+        if bracket_recv_type
+          clean_vtype = bracket_recv_type.split("(").first.strip
+          clean_vtype = clean_vtype[2..-1] if clean_vtype.starts_with?("::")
+
+          if clean_vtype.starts_with?("Pointer")
+            get_op = pointer_get_op(bracket_recv_type)
+            ptr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+            idx_reg = compile_node(node.args[0], allocator, instructions, fn)
+            seq_base = allocator.alloc_contiguous(2)
+            instructions << Instruction.encode_abc(Opcode::Move, seq_base, ptr_reg, 0_u8)
+            instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, idx_reg, 0_u8)
+            instructions << Instruction.new(Instruction.call_native_raw(dest, seq_base, get_op))
+            allocator.free_temp(ptr_reg)
+            allocator.free_temp(idx_reg)
+            allocator.free_temp(seq_base)
+            allocator.free_temp((seq_base + 1).to_u8)
+            return dest
+          end
+
+          if clean_vtype.starts_with?("Slice")
+            get_op = pointer_get_op(bracket_recv_type)
+            s_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+            idx_reg = compile_node(node.args[0], allocator, instructions, fn)
+            if node.name == "[]?" && unwrap_element_type(bracket_recv_type) == "Int32"
+              sz_r = allocator.alloc_temp
+              zero_r = allocator.alloc_temp
+              ge_r = allocator.alloc_temp
+              lt_r = allocator.alloc_temp
+              ok_r = allocator.alloc_temp
+              seq_sz = allocator.alloc_contiguous(2)
+              instructions << Instruction.encode_abc(Opcode::Move, seq_sz, s_reg, 0_u8)
+              instructions << Instruction.encode_load_int((seq_sz + 1).to_u8, 1_u16)
+              instructions << Instruction.new(Instruction.call_native_raw(sz_r, seq_sz, NativeId::ObjectGetField))
+              allocator.free_temp(seq_sz)
+              allocator.free_temp((seq_sz + 1).to_u8)
+              instructions << Instruction.encode_load_int(zero_r, 0_u16)
+              instructions << Instruction.encode_cmp(CompareSubOp::Ge, ge_r, idx_reg, zero_r)
+              instructions << Instruction.encode_cmp(CompareSubOp::Lt, lt_r, idx_reg, sz_r)
+              instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::And.value, ok_r, ge_r, lt_r)
+              instructions << Instruction.encode_r_imm(Opcode::LoadImm, LoadImmSubOp::Upper16.value, dest, 0x8000_u16)
+              j_oob = instructions.size
+              instructions << Instruction.encode_jump_if_false(ok_r, 0_i16)
+              ptr_r = allocator.alloc_temp
+              seq_b = allocator.alloc_contiguous(2)
+              instructions << Instruction.encode_abc(Opcode::Move, seq_b, s_reg, 0_u8)
+              instructions << Instruction.encode_load_int((seq_b + 1).to_u8, 0_u16)
+              instructions << Instruction.new(Instruction.call_native_raw(ptr_r, seq_b, NativeId::ObjectGetField))
+              instructions << Instruction.encode_abc(Opcode::Move, seq_b, ptr_r, 0_u8)
+              instructions << Instruction.encode_abc(Opcode::Move, (seq_b + 1).to_u8, idx_reg, 0_u8)
+              instructions << Instruction.new(Instruction.call_native_raw(dest, seq_b, get_op))
+              instructions[j_oob] = Instruction.encode_jump_if_false(ok_r, (instructions.size - j_oob - 1).to_i16)
+              [s_reg, idx_reg, sz_r, zero_r, ge_r, lt_r, ok_r, ptr_r, seq_b, (seq_b + 1).to_u8].each { |r| allocator.free_temp(r) }
+              return dest
+            end
+            ptr_r = allocator.alloc_temp
+            seq_b = allocator.alloc_contiguous(2)
+            instructions << Instruction.encode_abc(Opcode::Move, seq_b, s_reg, 0_u8)
+            instructions << Instruction.encode_load_int((seq_b + 1).to_u8, 0_u16)
+            instructions << Instruction.new(Instruction.call_native_raw(ptr_r, seq_b, NativeId::ObjectGetField))
+            instructions << Instruction.encode_abc(Opcode::Move, seq_b, ptr_r, 0_u8)
+            instructions << Instruction.encode_abc(Opcode::Move, (seq_b + 1).to_u8, idx_reg, 0_u8)
+            instructions << Instruction.new(Instruction.call_native_raw(dest, seq_b, get_op))
+            [s_reg, idx_reg, ptr_r, seq_b, (seq_b + 1).to_u8].each { |r| allocator.free_temp(r) }
+            return dest
+          end
+
+          if clean_vtype == "Hash" || clean_vtype == "NamedTuple"
+            h_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+            k_reg = compile_node(node.args[0], allocator, instructions, fn)
+            seq_base = allocator.alloc_contiguous(2)
+            instructions << Instruction.encode_abc(Opcode::Move, seq_base, h_reg, 0_u8)
+            instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, k_reg, 0_u8)
+            if node.name == "[]?" && clean_vtype == "Hash" && unwrap_element_type(bracket_recv_type) == "Int32"
+              has_r = allocator.alloc_temp
+              instructions << Instruction.new(Instruction.call_native_raw(has_r, seq_base, NativeId::HashHasKey))
+              instructions << Instruction.encode_r_imm(Opcode::LoadImm, LoadImmSubOp::Upper16.value, dest, 0x8000_u16)
+              j_miss = instructions.size
+              instructions << Instruction.encode_jump_if_false(has_r, 0_i16)
+              instructions << Instruction.encode_abc(Opcode::Move, seq_base, h_reg, 0_u8)
+              instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, k_reg, 0_u8)
+              instructions << Instruction.new(Instruction.call_native_raw(dest, seq_base, NativeId::HashGet))
+              instructions[j_miss] = Instruction.encode_jump_if_false(has_r, (instructions.size - j_miss - 1).to_i16)
+              allocator.free_temp(has_r)
+            else
+              h_op = node.name == "[]?" ? NativeId::HashGetNil : NativeId::HashGet
+              instructions << Instruction.new(Instruction.call_native_raw(dest, seq_base, h_op))
+            end
+            [h_reg, k_reg, seq_base, (seq_base + 1).to_u8].each { |r| allocator.free_temp(r) }
+            return dest
+          end
+        elsif node.args[0].is_a?(Crystal::SymbolLiteral) || node.args[0].is_a?(Crystal::StringLiteral)
+          # Untyped receiver indexed by Symbol or String key -> Hash / NamedTuple lookup!
+          h_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+          k_reg = compile_node(node.args[0], allocator, instructions, fn)
+          seq_base = allocator.alloc_contiguous(2)
+          instructions << Instruction.encode_abc(Opcode::Move, seq_base, h_reg, 0_u8)
+          instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, k_reg, 0_u8)
+          h_op = node.name == "[]?" ? NativeId::HashGetNil : NativeId::HashGet
+          instructions << Instruction.new(Instruction.call_native_raw(dest, seq_base, h_op))
+          [h_reg, k_reg, seq_base, (seq_base + 1).to_u8].each { |r| allocator.free_temp(r) }
+          return dest
+        end
+
+        arr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+        idx_reg = compile_node(node.args[0], allocator, instructions, fn)
+        if node.name == "[]?" && bracket_recv_type.try(&.starts_with?("Array")) == true && unwrap_element_type(bracket_recv_type) == "Int32"
+          sz_r = allocator.alloc_temp
+          zero_r = allocator.alloc_temp
+          cmp_neg = allocator.alloc_temp
+          ge_r = allocator.alloc_temp
+          lt_r = allocator.alloc_temp
+          ok_r = allocator.alloc_temp
+          instructions << Instruction.new(Instruction.call_native_raw(sz_r, arr_reg, NativeId::ArraySize))
+          instructions << Instruction.encode_load_int(zero_r, 0_u16)
+          instructions << Instruction.encode_cmp(CompareSubOp::Lt, cmp_neg, idx_reg, zero_r)
+          j_nonneg = instructions.size
+          instructions << Instruction.encode_jump_if_false(cmp_neg, 0_i16)
+          instructions << Instruction.encode_abc(Opcode::Add, idx_reg, idx_reg, sz_r)
+          instructions[j_nonneg] = Instruction.encode_jump_if_false(cmp_neg, (instructions.size - j_nonneg - 1).to_i16)
+          instructions << Instruction.encode_cmp(CompareSubOp::Ge, ge_r, idx_reg, zero_r)
+          instructions << Instruction.encode_cmp(CompareSubOp::Lt, lt_r, idx_reg, sz_r)
+          instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::And.value, ok_r, ge_r, lt_r)
+          instructions << Instruction.encode_r_imm(Opcode::LoadImm, LoadImmSubOp::Upper16.value, dest, 0x8000_u16)
+          j_oob = instructions.size
+          instructions << Instruction.encode_jump_if_false(ok_r, 0_i16)
+          seq_base = allocator.alloc_contiguous(2)
+          instructions << Instruction.encode_abc(Opcode::Move, seq_base, arr_reg, 0_u8)
+          instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, idx_reg, 0_u8)
+          instructions << Instruction.new(Instruction.call_native_raw(dest, seq_base, NativeId::ArrayGet))
+          instructions[j_oob] = Instruction.encode_jump_if_false(ok_r, (instructions.size - j_oob - 1).to_i16)
+          [arr_reg, idx_reg, sz_r, zero_r, cmp_neg, ge_r, lt_r, ok_r, seq_base, (seq_base + 1).to_u8].each { |r| allocator.free_temp(r) }
+          return dest
+        end
+        seq_base = allocator.alloc_contiguous(2)
+        instructions << Instruction.encode_abc(Opcode::Move, seq_base, arr_reg, 0_u8)
+        instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, idx_reg, 0_u8)
+        instructions << Instruction.new(Instruction.call_native_raw(dest, seq_base, NativeId::ArrayGet))
+        [arr_reg, idx_reg, seq_base, (seq_base + 1).to_u8].each { |r| allocator.free_temp(r) }
+        return dest
+      end
+
+      # Index write: arr[idx] = val, ptr[idx] = val, slice[idx] = val, hash[key] = val
+      if node.name == "[]=" && node.obj && node.args.size == 2
+        bracket_recv_type = recv_type || (node.obj.is_a?(Crystal::Path) ? node.obj.as(Crystal::Path).names.last : nil)
+
+        if bracket_recv_type
+          clean_vtype = bracket_recv_type.split("(").first.strip
+          clean_vtype = clean_vtype[2..-1] if clean_vtype.starts_with?("::")
+
+          if clean_vtype.starts_with?("Pointer")
+            set_op = case pointer_element_stride(bracket_recv_type)
+                     when 1 then NativeId::PointerSetU8
+                     when 2 then NativeId::PointerSetU16
+                     else        NativeId::PointerSet
+                     end
+            ptr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+            idx_reg = compile_node(node.args[0], allocator, instructions, fn)
+            val_reg = compile_node(node.args[1], allocator, instructions, fn)
+            seq_base = allocator.alloc_contiguous(3)
+            instructions << Instruction.encode_abc(Opcode::Move, seq_base, ptr_reg, 0_u8)
+            instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, idx_reg, 0_u8)
+            instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 2).to_u8, val_reg, 0_u8)
+            instructions << Instruction.new(Instruction.call_native_raw(dest, seq_base, set_op))
+            [ptr_reg, idx_reg, val_reg].each { |r| allocator.free_temp(r) }
+            3.times { |i| allocator.free_temp((seq_base + i).to_u8) }
+            return dest
+          end
+
+          if clean_vtype.starts_with?("Slice")
+            set_op = case pointer_element_stride(bracket_recv_type)
+                     when 1 then NativeId::PointerSetU8
+                     when 2 then NativeId::PointerSetU16
+                     else        NativeId::PointerSet
+                     end
+            s_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+            idx_reg = compile_node(node.args[0], allocator, instructions, fn)
+            val_reg = compile_node(node.args[1], allocator, instructions, fn)
+            ptr_r = allocator.alloc_temp
+            seq_g = allocator.alloc_contiguous(2)
+            instructions << Instruction.encode_abc(Opcode::Move, seq_g, s_reg, 0_u8)
+            instructions << Instruction.encode_load_int((seq_g + 1).to_u8, 0_u16)
+            instructions << Instruction.new(Instruction.call_native_raw(ptr_r, seq_g, NativeId::ObjectGetField))
+            allocator.free_temp(seq_g)
+            allocator.free_temp((seq_g + 1).to_u8)
+
+            seq_base = allocator.alloc_contiguous(3)
+            instructions << Instruction.encode_abc(Opcode::Move, seq_base, ptr_r, 0_u8)
+            instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, idx_reg, 0_u8)
+            instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 2).to_u8, val_reg, 0_u8)
+            instructions << Instruction.new(Instruction.call_native_raw(dest, seq_base, set_op))
+            [s_reg, idx_reg, val_reg, ptr_r].each { |r| allocator.free_temp(r) }
+            3.times { |i| allocator.free_temp((seq_base + i).to_u8) }
+            return dest
+          end
+
+          if clean_vtype == "Hash"
+            h_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+            k_reg = compile_node(node.args[0], allocator, instructions, fn)
+            v_reg = compile_node(node.args[1], allocator, instructions, fn)
+            seq_base = allocator.alloc_contiguous(3)
+            instructions << Instruction.encode_abc(Opcode::Move, seq_base, h_reg, 0_u8)
+            instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, k_reg, 0_u8)
+            instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 2).to_u8, v_reg, 0_u8)
+            instructions << Instruction.new(Instruction.call_native_raw(dest, seq_base, NativeId::HashSet))
+            [h_reg, k_reg, v_reg].each { |r| allocator.free_temp(r) }
+            3.times { |i| allocator.free_temp((seq_base + i).to_u8) }
+            return dest
+          end
+        end
+
+        arr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+        idx_reg = compile_node(node.args[0], allocator, instructions, fn)
+        val_reg = compile_node(node.args[1], allocator, instructions, fn)
+        seq_base = allocator.alloc_contiguous(3)
+        instructions << Instruction.encode_abc(Opcode::Move, seq_base, arr_reg, 0_u8)
+        instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, idx_reg, 0_u8)
+        instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 2).to_u8, val_reg, 0_u8)
+        instructions << Instruction.new(Instruction.call_native_raw(dest, seq_base, NativeId::ArraySet))
+        [arr_reg, idx_reg, val_reg].each { |r| allocator.free_temp(r) }
+        3.times { |i| allocator.free_temp((seq_base + i).to_u8) }
+        return dest
+      end
+
+      # --- 5. Hash Methods: has_key?, keys, values, fetch ---
+      if node.name == "has_key?" && node.obj && node.args.size == 1
+        h_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+        k_reg = compile_node(node.args[0], allocator, instructions, fn)
+        seq_base = allocator.alloc_contiguous(2)
+        instructions << Instruction.encode_abc(Opcode::Move, seq_base, h_reg, 0_u8)
+        instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, k_reg, 0_u8)
+        instructions << Instruction.new(Instruction.call_native_raw(dest, seq_base, NativeId::HashHasKey))
+        [h_reg, k_reg, seq_base, (seq_base + 1).to_u8].each { |r| allocator.free_temp(r) }
+        return dest
+      end
+
+      if (node.name == "keys" || node.name == "values") && node.obj && node.args.empty?
+        h_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+        op_id = node.name == "keys" ? NativeId::HashKeys : NativeId::HashValues
+        instructions << Instruction.new(Instruction.call_native_raw(dest, h_reg, op_id))
+        allocator.free_temp(h_reg)
+        return dest
+      end
+
+      if node.name == "fetch" && node.obj && (node.args.size == 2 || (node.args.size == 1 && node.block))
+        is_hash_recv = recv_type.try { |rt| rt.starts_with?("Hash") || rt.starts_with?("NamedTuple") } == true
+        if is_hash_recv
+          h_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+          k_reg = compile_node(node.args[0], allocator, instructions, fn)
+          has_r = allocator.alloc_temp
+          seq_base = allocator.alloc_contiguous(2)
+          instructions << Instruction.encode_abc(Opcode::Move, seq_base, h_reg, 0_u8)
+          instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, k_reg, 0_u8)
+          instructions << Instruction.new(Instruction.call_native_raw(has_r, seq_base, NativeId::HashHasKey))
+          j_miss = instructions.size
+          instructions << Instruction.encode_jump_if_false(has_r, 0_i16)
+          instructions << Instruction.encode_abc(Opcode::Move, seq_base, h_reg, 0_u8)
+          instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, k_reg, 0_u8)
+          instructions << Instruction.new(Instruction.call_native_raw(dest, seq_base, NativeId::HashGet))
+          j_done = instructions.size
+          instructions << Instruction.encode_branch(Opcode::Jump, 0_u8, 0_i16)
+          instructions[j_miss] = Instruction.encode_jump_if_false(has_r, (instructions.size - j_miss - 1).to_i16)
+          def_r = if blk = node.block
+                    bind_block_arg(blk, 0, k_reg, infer_expr_type(node.args[0]), allocator, instructions, fn)
+                    compile_block_body(blk.body, allocator, instructions, fn)
+                  else
+                    compile_node(node.args[1], allocator, instructions, fn)
+                  end
+          instructions << Instruction.encode_abc(Opcode::Move, dest, def_r, 0_u8)
+          allocator.free_temp(def_r)
+          instructions[j_done] = Instruction.encode_branch(Opcode::Jump, 0_u8, (instructions.size - j_done - 1).to_i16)
+          [h_reg, k_reg, has_r, seq_base, (seq_base + 1).to_u8].each { |r| allocator.free_temp(r) }
+          return dest
+        end
+      end
+
+      # --- 6. Range Methods (literal or Range variable!) ---
+      if node.obj && is_range_expr?(node.obj)
+        r_obj = node.obj.not_nil!
+        case node.name
+        when "begin"
+          if node.args.empty?
+            from_r, to_r, excl_r, _ = compile_range_bounds(r_obj, allocator, instructions, fn)
+            instructions << Instruction.encode_abc(Opcode::Move, dest, from_r, 0_u8)
+            [from_r, to_r].each { |r| allocator.free_temp(r) }
+            allocator.free_temp(excl_r) if excl_r
+            return dest
+          end
+        when "end"
+          if node.args.empty?
+            from_r, to_r, excl_r, _ = compile_range_bounds(r_obj, allocator, instructions, fn)
+            instructions << Instruction.encode_abc(Opcode::Move, dest, to_r, 0_u8)
+            [from_r, to_r].each { |r| allocator.free_temp(r) }
+            allocator.free_temp(excl_r) if excl_r
+            return dest
+          end
+        when "excludes_end?"
+          if node.args.empty?
+            from_r, to_r, excl_r, static_excl = compile_range_bounds(r_obj, allocator, instructions, fn)
+            if excl_r
+              instructions << Instruction.encode_abc(Opcode::Move, dest, excl_r, 0_u8)
+              allocator.free_temp(excl_r)
+            else
+              instructions << Instruction.encode_load_bool(dest, static_excl)
+            end
+            allocator.free_temp(from_r)
+            allocator.free_temp(to_r)
+            return dest
+          end
+        when "includes?"
+          if node.args.size == 1
+            from_r, to_r, excl_r, static_excl = compile_range_bounds(r_obj, allocator, instructions, fn)
+            val_r = compile_node(node.args[0], allocator, instructions, fn)
+            ge_r = allocator.alloc_temp
+            le_r = allocator.alloc_temp
+            instructions << Instruction.encode_cmp(CompareSubOp::Ge, ge_r, val_r, from_r)
+            emit_range_cond(le_r, val_r, to_r, excl_r, static_excl, allocator, instructions)
+            instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::And.value, dest, ge_r, le_r)
+            [from_r, to_r, val_r, ge_r, le_r].each { |r| allocator.free_temp(r) }
+            allocator.free_temp(excl_r) if excl_r
+            return dest
+          end
+        when "size"
+          if node.args.empty?
+            from_r, to_r, excl_r, static_excl = compile_range_bounds(r_obj, allocator, instructions, fn)
+            instructions << Instruction.encode_abc(Opcode::Sub, dest, to_r, from_r)
+            if excl_r
+              j_ex = instructions.size
+              instructions << Instruction.encode_jump_if_true(excl_r, 0_i16)
+              one_r = allocator.alloc_temp
+              instructions << Instruction.encode_load_int(one_r, 1_u16)
+              instructions << Instruction.encode_abc(Opcode::Add, dest, dest, one_r)
+              allocator.free_temp(one_r)
+              instructions[j_ex] = Instruction.encode_jump_if_true(excl_r, (instructions.size - j_ex - 1).to_i16)
+              allocator.free_temp(excl_r)
+            elsif !static_excl
+              one_r = allocator.alloc_temp
+              instructions << Instruction.encode_load_int(one_r, 1_u16)
+              instructions << Instruction.encode_abc(Opcode::Add, dest, dest, one_r)
+              allocator.free_temp(one_r)
+            end
+            zero_r = allocator.alloc_temp
+            cmp_r = allocator.alloc_temp
+            instructions << Instruction.encode_load_int(zero_r, 0_u16)
+            instructions << Instruction.encode_cmp(CompareSubOp::Lt, cmp_r, dest, zero_r)
+            j_ok = instructions.size
+            instructions << Instruction.encode_jump_if_false(cmp_r, 0_i16)
+            instructions << Instruction.encode_load_int(dest, 0_u16)
+            instructions[j_ok] = Instruction.encode_jump_if_false(cmp_r, (instructions.size - j_ok - 1).to_i16)
+            [from_r, to_r, zero_r, cmp_r].each { |r| allocator.free_temp(r) }
+            return dest
+          end
+        when "to_a"
+          if node.args.empty?
+            from_r, to_r, excl_r, static_excl = compile_range_bounds(r_obj, allocator, instructions, fn)
+            cap_r = allocator.alloc_temp
+            instructions << Instruction.encode_load_int(cap_r, 8_u16)
+            instructions << Instruction.new(Instruction.call_native_raw(dest, cap_r, NativeId::ArrayNew))
+            allocator.free_temp(cap_r)
+            iter_r = allocator.alloc_temp
+            cond_r = allocator.alloc_temp
+            one_r = allocator.alloc_temp
+            instructions << Instruction.encode_abc(Opcode::Move, iter_r, from_r, 0_u8)
+            instructions << Instruction.encode_load_int(one_r, 1_u16)
+            l_st = instructions.size
+            emit_range_cond(cond_r, iter_r, to_r, excl_r, static_excl, allocator, instructions)
+            j_ex = instructions.size
+            instructions << Instruction.encode_jump_if_false(cond_r, 0_i16)
+            seq_b = allocator.alloc_contiguous(2)
+            instructions << Instruction.encode_abc(Opcode::Move, seq_b, dest, 0_u8)
+            instructions << Instruction.encode_abc(Opcode::Move, (seq_b + 1).to_u8, iter_r, 0_u8)
+            dummy = allocator.alloc_temp
+            instructions << Instruction.new(Instruction.call_native_raw(dummy, seq_b, NativeId::ArrayPush))
+            allocator.free_temp(dummy)
+            allocator.free_temp(seq_b)
+            allocator.free_temp((seq_b + 1).to_u8)
+            instructions << Instruction.encode_abc(Opcode::Add, iter_r, iter_r, one_r)
+            instructions << Instruction.encode_branch(Opcode::Jump, 0_u8, (l_st - instructions.size - 1).to_i16)
+            instructions[j_ex] = Instruction.encode_jump_if_false(cond_r, (instructions.size - j_ex - 1).to_i16)
+            [from_r, to_r, iter_r, cond_r, one_r].each { |r| allocator.free_temp(r) }
+            allocator.free_temp(excl_r) if excl_r
+            return dest
+          end
+        when "sum"
+          if node.args.empty? && node.block.nil?
+            from_r, to_r, excl_r, static_excl = compile_range_bounds(r_obj, allocator, instructions, fn)
+            instructions << Instruction.encode_load_int(dest, 0_u16)
+            iter_r = allocator.alloc_temp
+            cond_r = allocator.alloc_temp
+            one_r = allocator.alloc_temp
+            instructions << Instruction.encode_abc(Opcode::Move, iter_r, from_r, 0_u8)
+            instructions << Instruction.encode_load_int(one_r, 1_u16)
+            l_st = instructions.size
+            emit_range_cond(cond_r, iter_r, to_r, excl_r, static_excl, allocator, instructions)
+            j_ex = instructions.size
+            instructions << Instruction.encode_jump_if_false(cond_r, 0_i16)
+            instructions << Instruction.encode_abc(Opcode::Add, dest, dest, iter_r)
+            instructions << Instruction.encode_abc(Opcode::Add, iter_r, iter_r, one_r)
+            instructions << Instruction.encode_branch(Opcode::Jump, 0_u8, (l_st - instructions.size - 1).to_i16)
+            instructions[j_ex] = Instruction.encode_jump_if_false(cond_r, (instructions.size - j_ex - 1).to_i16)
+            [from_r, to_r, iter_r, cond_r, one_r].each { |r| allocator.free_temp(r) }
+            allocator.free_temp(excl_r) if excl_r
+            return dest
+          end
+        when "each", "map", "select", "find_all", "reject"
+          if block = node.block
+            from_r, to_r, excl_r, static_excl = compile_range_bounds(r_obj, allocator, instructions, fn)
+            is_each = node.name == "each"
+            res_arr : UInt8? = nil
+            if is_each
+              instructions << Instruction.encode_load_nil(dest)
+            else
+              res_arr = allocator.alloc_temp
+              cap_r = allocator.alloc_temp
+              instructions << Instruction.encode_load_int(cap_r, 8_u16)
+              instructions << Instruction.new(Instruction.call_native_raw(res_arr, cap_r, NativeId::ArrayNew))
+              allocator.free_temp(cap_r)
+              instructions << Instruction.encode_abc(Opcode::Move, dest, res_arr, 0_u8)
+            end
+
+            iter_r = allocator.alloc_temp
+            cond_r = allocator.alloc_temp
+            instructions << Instruction.encode_abc(Opcode::Move, iter_r, from_r, 0_u8)
+
+            brk_scope = BreakScope.new(dest, @unwind_stack.size)
+            @break_scopes.push(brk_scope)
+
+            l_st = instructions.size
+            emit_range_cond(cond_r, iter_r, to_r, excl_r, static_excl, allocator, instructions)
+            j_ex = instructions.size
+            instructions << Instruction.encode_jump_if_false(cond_r, 0_i16)
+
+            bind_block_arg(block, 0, iter_r, "Int32", allocator, instructions, fn)
+            b_val = compile_block_body(block.body, allocator, instructions, fn)
+
+            if node.name == "map"
+              seq_p = allocator.alloc_contiguous(2)
+              instructions << Instruction.encode_abc(Opcode::Move, seq_p, res_arr.not_nil!, 0_u8)
+              instructions << Instruction.encode_abc(Opcode::Move, (seq_p + 1).to_u8, b_val, 0_u8)
+              dummy = allocator.alloc_temp
+              instructions << Instruction.new(Instruction.call_native_raw(dummy, seq_p, NativeId::ArrayPush))
+              allocator.free_temp(dummy)
+              allocator.free_temp(seq_p)
+              allocator.free_temp((seq_p + 1).to_u8)
+            elsif !is_each
+              skip_j = instructions.size
+              if node.name == "reject"
+                instructions << Instruction.encode_jump_if_true(b_val, 0_i16)
+              else
+                instructions << Instruction.encode_jump_if_false(b_val, 0_i16)
+              end
+              seq_p = allocator.alloc_contiguous(2)
+              instructions << Instruction.encode_abc(Opcode::Move, seq_p, res_arr.not_nil!, 0_u8)
+              instructions << Instruction.encode_abc(Opcode::Move, (seq_p + 1).to_u8, iter_r, 0_u8)
+              dummy = allocator.alloc_temp
+              instructions << Instruction.new(Instruction.call_native_raw(dummy, seq_p, NativeId::ArrayPush))
+              allocator.free_temp(dummy)
+              allocator.free_temp(seq_p)
+              allocator.free_temp((seq_p + 1).to_u8)
+              off_sk = (instructions.size - skip_j - 1).to_i16
+              instructions[skip_j] = node.name == "reject" ? Instruction.encode_jump_if_true(b_val, off_sk) : Instruction.encode_jump_if_false(b_val, off_sk)
+            end
+            allocator.free_temp(b_val)
+
+            one_r = allocator.alloc_temp
+            instructions << Instruction.encode_load_int(one_r, 1_u16)
+            instructions << Instruction.encode_abc(Opcode::Add, iter_r, iter_r, one_r)
+            allocator.free_temp(one_r)
+
+            instructions << Instruction.encode_branch(Opcode::Jump, 0_u8, (l_st - instructions.size - 1).to_i16)
+            instructions[j_ex] = Instruction.encode_jump_if_false(cond_r, (instructions.size - j_ex - 1).to_i16)
+            @break_scopes.pop
+            end_p = instructions.size
+            brk_scope.jumps.each do |j_idx|
+              instructions[j_idx] = Instruction.encode_branch(Opcode::Jump, 0_u8, (end_p - j_idx - 1).to_i16)
+            end
+
+            [from_r, to_r, iter_r, cond_r].each { |r| allocator.free_temp(r) }
+            allocator.free_temp(excl_r) if excl_r
+            allocator.free_temp(res_arr) if res_arr
+            return dest
+          end
+        end
+      end
+
+      # --- 7. Core Array / Collection Operations ---
+      if (node.name == "push" || node.name == "<<") && node.obj && node.args.size == 1
+        arr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+        val_reg = compile_node(node.args[0], allocator, instructions, fn)
+        seq_base = allocator.alloc_contiguous(2)
+        instructions << Instruction.encode_abc(Opcode::Move, seq_base, arr_reg, 0_u8)
+        instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, val_reg, 0_u8)
+        instructions << Instruction.new(Instruction.call_native_raw(dest, seq_base, NativeId::ArrayPush))
+        [arr_reg, val_reg, seq_base, (seq_base + 1).to_u8].each { |r| allocator.free_temp(r) }
+        return dest
+      end
+
+      if node.name == "pop" && node.obj && node.args.empty?
+        arr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+        instructions << Instruction.new(Instruction.call_native_raw(dest, arr_reg, NativeId::ArrayPop))
+        allocator.free_temp(arr_reg)
+        return dest
+      end
+
+      if node.name == "delete_at" && node.obj && node.args.size == 1
+        arr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+        idx_reg = compile_node(node.args[0], allocator, instructions, fn)
+        seq_base = allocator.alloc_contiguous(2)
+        instructions << Instruction.encode_abc(Opcode::Move, seq_base, arr_reg, 0_u8)
+        instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, idx_reg, 0_u8)
+        instructions << Instruction.new(Instruction.call_native_raw(dest, seq_base, NativeId::ArrayDeleteAt))
+        [arr_reg, idx_reg, seq_base, (seq_base + 1).to_u8].each { |r| allocator.free_temp(r) }
+        return dest
+      end
+
+      if node.name == "delete" && node.obj && node.args.size == 1
+        if recv_type.try(&.starts_with?("Hash")) == true
+          h_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+          k_reg = compile_node(node.args[0], allocator, instructions, fn)
+          seq_base = allocator.alloc_contiguous(2)
+          instructions << Instruction.encode_abc(Opcode::Move, seq_base, h_reg, 0_u8)
+          instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, k_reg, 0_u8)
+          instructions << Instruction.new(Instruction.call_native_raw(dest, seq_base, NativeId::HashDelete))
+          [h_reg, k_reg, seq_base, (seq_base + 1).to_u8].each { |r| allocator.free_temp(r) }
+          return dest
+        else
+          # Array#delete(val): remove all elements equal to val and return deleted value (or nil)
+          arr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+          target_r = compile_node(node.args[0], allocator, instructions, fn)
+          instructions << Instruction.encode_load_nil(dest)
+          i_r = allocator.alloc_temp
+          sz_r = allocator.alloc_temp
+          cond_r = allocator.alloc_temp
+          el_r = allocator.alloc_temp
+          one_r = allocator.alloc_temp
+          instructions << Instruction.encode_load_int(i_r, 0_u16)
+          instructions << Instruction.encode_load_int(one_r, 1_u16)
+          l_st = instructions.size
+          instructions << Instruction.new(Instruction.call_native_raw(sz_r, arr_reg, NativeId::ArraySize))
+          instructions << Instruction.encode_cmp(CompareSubOp::Lt, cond_r, i_r, sz_r)
+          j_ex = instructions.size
+          instructions << Instruction.encode_jump_if_false(cond_r, 0_i16)
+          seq_b = allocator.alloc_contiguous(2)
+          instructions << Instruction.encode_abc(Opcode::Move, seq_b, arr_reg, 0_u8)
+          instructions << Instruction.encode_abc(Opcode::Move, (seq_b + 1).to_u8, i_r, 0_u8)
+          instructions << Instruction.new(Instruction.call_native_raw(el_r, seq_b, NativeId::ArrayGet))
+          instructions << Instruction.encode_cmp(CompareSubOp::Eq, cond_r, el_r, target_r)
+          j_nomatch = instructions.size
+          instructions << Instruction.encode_jump_if_false(cond_r, 0_i16)
+          instructions << Instruction.encode_abc(Opcode::Move, seq_b, arr_reg, 0_u8)
+          instructions << Instruction.encode_abc(Opcode::Move, (seq_b + 1).to_u8, i_r, 0_u8)
+          instructions << Instruction.new(Instruction.call_native_raw(dest, seq_b, NativeId::ArrayDeleteAt))
+          instructions << Instruction.encode_branch(Opcode::Jump, 0_u8, (l_st - instructions.size - 1).to_i16)
+          instructions[j_nomatch] = Instruction.encode_jump_if_false(cond_r, (instructions.size - j_nomatch - 1).to_i16)
+          instructions << Instruction.encode_abc(Opcode::Add, i_r, i_r, one_r)
+          instructions << Instruction.encode_branch(Opcode::Jump, 0_u8, (l_st - instructions.size - 1).to_i16)
+          instructions[j_ex] = Instruction.encode_jump_if_false(cond_r, (instructions.size - j_ex - 1).to_i16)
+          [arr_reg, target_r, i_r, sz_r, cond_r, el_r, one_r, seq_b, (seq_b + 1).to_u8].each { |r| allocator.free_temp(r) }
+          return dest
+        end
+      end
+
+      if (node.name == "size" || node.name == "length") && node.obj && node.args.empty?
+        arr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+        instructions << Instruction.new(Instruction.call_native_raw(dest, arr_reg, NativeId::ArraySize))
+        allocator.free_temp(arr_reg)
+        return dest
+      end
+
+      if node.name == "clear" && node.obj && node.args.empty?
+        is_io = recv_type.try { |ct| ct.includes?("Memory") || ct == "IO" } == true
+        unless is_io
+          arr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+          instructions << Instruction.new(Instruction.call_native_raw(dest, arr_reg, NativeId::ArrayClear))
+          allocator.free_temp(arr_reg)
+          return dest
+        end
+      end
+
+      if node.name == "first" && node.obj && node.args.empty?
+        arr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+        zero_reg = allocator.alloc_temp
+        instructions << Instruction.encode_load_int(zero_reg, 0_u16)
+        seq_base = allocator.alloc_contiguous(2)
+        instructions << Instruction.encode_abc(Opcode::Move, seq_base, arr_reg, 0_u8)
+        instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, zero_reg, 0_u8)
+        instructions << Instruction.new(Instruction.call_native_raw(dest, seq_base, NativeId::ArrayGet))
+        [arr_reg, zero_reg, seq_base, (seq_base + 1).to_u8].each { |r| allocator.free_temp(r) }
+        return dest
+      end
+
+      if node.name == "last" && node.obj && node.args.empty?
+        arr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+        sz_reg = allocator.alloc_temp
+        instructions << Instruction.new(Instruction.call_native_raw(sz_reg, arr_reg, NativeId::ArraySize))
+        one_reg = allocator.alloc_temp
+        instructions << Instruction.encode_load_int(one_reg, 1_u16)
+        idx_reg = allocator.alloc_temp
+        instructions << Instruction.encode_abc(Opcode::Sub, idx_reg, sz_reg, one_reg)
+        allocator.free_temp(sz_reg)
+        allocator.free_temp(one_reg)
+
+        seq_base = allocator.alloc_contiguous(2)
+        instructions << Instruction.encode_abc(Opcode::Move, seq_base, arr_reg, 0_u8)
+        instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, idx_reg, 0_u8)
+        instructions << Instruction.new(Instruction.call_native_raw(dest, seq_base, NativeId::ArrayGet))
+        [arr_reg, idx_reg, seq_base, (seq_base + 1).to_u8].each { |r| allocator.free_temp(r) }
+        return dest
+      end
+
+      if node.name == "empty?" && node.obj && node.args.empty?
+        arr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+        sz_reg = allocator.alloc_temp
+        instructions << Instruction.new(Instruction.call_native_raw(sz_reg, arr_reg, NativeId::ArraySize))
+        zero_reg = allocator.alloc_temp
+        instructions << Instruction.encode_load_int(zero_reg, 0_u16)
+        instructions << Instruction.encode_cmp(CompareSubOp::Eq, dest, sz_reg, zero_reg)
+        [arr_reg, sz_reg, zero_reg].each { |r| allocator.free_temp(r) }
+        return dest
+      end
+
+      if node.name == "reverse!" && node.obj && node.args.empty?
+        arr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+        instructions << Instruction.encode_abc(Opcode::Move, dest, arr_reg, 0_u8)
+        sz_r = allocator.alloc_temp
+        lo_r = allocator.alloc_temp
+        hi_r = allocator.alloc_temp
+        one_r = allocator.alloc_temp
+        cond_r = allocator.alloc_temp
+        va_r = allocator.alloc_temp
+        vb_r = allocator.alloc_temp
+        instructions << Instruction.new(Instruction.call_native_raw(sz_r, arr_reg, NativeId::ArraySize))
+        instructions << Instruction.encode_load_int(lo_r, 0_u16)
+        instructions << Instruction.encode_load_int(one_r, 1_u16)
+        instructions << Instruction.encode_abc(Opcode::Sub, hi_r, sz_r, one_r)
+        l_st = instructions.size
+        instructions << Instruction.encode_cmp(CompareSubOp::Lt, cond_r, lo_r, hi_r)
+        j_ex = instructions.size
+        instructions << Instruction.encode_jump_if_false(cond_r, 0_i16)
+
+        seq_g = allocator.alloc_contiguous(2)
+        instructions << Instruction.encode_abc(Opcode::Move, seq_g, arr_reg, 0_u8)
+        instructions << Instruction.encode_abc(Opcode::Move, (seq_g + 1).to_u8, lo_r, 0_u8)
+        instructions << Instruction.new(Instruction.call_native_raw(va_r, seq_g, NativeId::ArrayGet))
+        instructions << Instruction.encode_abc(Opcode::Move, seq_g, arr_reg, 0_u8)
+        instructions << Instruction.encode_abc(Opcode::Move, (seq_g + 1).to_u8, hi_r, 0_u8)
+        instructions << Instruction.new(Instruction.call_native_raw(vb_r, seq_g, NativeId::ArrayGet))
+        allocator.free_temp(seq_g)
+        allocator.free_temp((seq_g + 1).to_u8)
+
+        seq_s = allocator.alloc_contiguous(3)
+        dummy = allocator.alloc_temp
+        instructions << Instruction.encode_abc(Opcode::Move, seq_s, arr_reg, 0_u8)
+        instructions << Instruction.encode_abc(Opcode::Move, (seq_s + 1).to_u8, lo_r, 0_u8)
+        instructions << Instruction.encode_abc(Opcode::Move, (seq_s + 2).to_u8, vb_r, 0_u8)
+        instructions << Instruction.new(Instruction.call_native_raw(dummy, seq_s, NativeId::ArraySet))
+        instructions << Instruction.encode_abc(Opcode::Move, seq_s, arr_reg, 0_u8)
+        instructions << Instruction.encode_abc(Opcode::Move, (seq_s + 1).to_u8, hi_r, 0_u8)
+        instructions << Instruction.encode_abc(Opcode::Move, (seq_s + 2).to_u8, va_r, 0_u8)
+        instructions << Instruction.new(Instruction.call_native_raw(dummy, seq_s, NativeId::ArraySet))
+        allocator.free_temp(dummy)
+        3.times { |i| allocator.free_temp((seq_s + i).to_u8) }
+
+        instructions << Instruction.encode_abc(Opcode::Add, lo_r, lo_r, one_r)
+        instructions << Instruction.encode_abc(Opcode::Sub, hi_r, hi_r, one_r)
+        instructions << Instruction.encode_branch(Opcode::Jump, 0_u8, (l_st - instructions.size - 1).to_i16)
+        instructions[j_ex] = Instruction.encode_jump_if_false(cond_r, (instructions.size - j_ex - 1).to_i16)
+        [arr_reg, sz_r, lo_r, hi_r, one_r, cond_r, va_r, vb_r].each { |r| allocator.free_temp(r) }
+        return dest
+      end
+
+      if node.name == "sort!" && node.obj && node.args.empty?
+        arr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+        if block = node.block
+          # Custom block comparator insertion sort: arr.sort! { |a, b| a <=> b }
+          elem_t = unwrap_element_type(recv_type)
+          instructions << Instruction.encode_abc(Opcode::Move, dest, arr_reg, 0_u8)
+          sz_r = allocator.alloc_temp
+          i_r = allocator.alloc_temp
+          j_r = allocator.alloc_temp
+          one_r = allocator.alloc_temp
+          zero_r = allocator.alloc_temp
+          cond_r = allocator.alloc_temp
+          key_r = allocator.alloc_temp
+          prev_r = allocator.alloc_temp
+          instructions << Instruction.new(Instruction.call_native_raw(sz_r, arr_reg, NativeId::ArraySize))
+          instructions << Instruction.encode_load_int(i_r, 1_u16)
+          instructions << Instruction.encode_load_int(one_r, 1_u16)
+          instructions << Instruction.encode_load_int(zero_r, 0_u16)
+          l_i = instructions.size
+          instructions << Instruction.encode_cmp(CompareSubOp::Lt, cond_r, i_r, sz_r)
+          j_i_ex = instructions.size
+          instructions << Instruction.encode_jump_if_false(cond_r, 0_i16)
+
+          seq_g = allocator.alloc_contiguous(2)
+          instructions << Instruction.encode_abc(Opcode::Move, seq_g, arr_reg, 0_u8)
+          instructions << Instruction.encode_abc(Opcode::Move, (seq_g + 1).to_u8, i_r, 0_u8)
+          instructions << Instruction.new(Instruction.call_native_raw(key_r, seq_g, NativeId::ArrayGet))
+          allocator.free_temp(seq_g)
+          allocator.free_temp((seq_g + 1).to_u8)
+          instructions << Instruction.encode_abc(Opcode::Sub, j_r, i_r, one_r)
+
+          l_j = instructions.size
+          instructions << Instruction.encode_cmp(CompareSubOp::Ge, cond_r, j_r, zero_r)
+          j_place = instructions.size
+          instructions << Instruction.encode_jump_if_false(cond_r, 0_i16)
+          seq_g2 = allocator.alloc_contiguous(2)
+          instructions << Instruction.encode_abc(Opcode::Move, seq_g2, arr_reg, 0_u8)
+          instructions << Instruction.encode_abc(Opcode::Move, (seq_g2 + 1).to_u8, j_r, 0_u8)
+          instructions << Instruction.new(Instruction.call_native_raw(prev_r, seq_g2, NativeId::ArrayGet))
+          allocator.free_temp(seq_g2)
+          allocator.free_temp((seq_g2 + 1).to_u8)
+
+          bind_block_arg(block, 0, prev_r, elem_t, allocator, instructions, fn)
+          bind_block_arg(block, 1, key_r, elem_t, allocator, instructions, fn)
+          cmp_val = compile_block_body(block.body, allocator, instructions, fn)
+          instructions << Instruction.encode_cmp(CompareSubOp::Gt, cond_r, cmp_val, zero_r)
+          allocator.free_temp(cmp_val)
+          j_place2 = instructions.size
+          instructions << Instruction.encode_jump_if_false(cond_r, 0_i16)
+
+          jp1_r = allocator.alloc_temp
+          instructions << Instruction.encode_abc(Opcode::Add, jp1_r, j_r, one_r)
+          seq_s = allocator.alloc_contiguous(3)
+          dummy = allocator.alloc_temp
+          instructions << Instruction.encode_abc(Opcode::Move, seq_s, arr_reg, 0_u8)
+          instructions << Instruction.encode_abc(Opcode::Move, (seq_s + 1).to_u8, jp1_r, 0_u8)
+          instructions << Instruction.encode_abc(Opcode::Move, (seq_s + 2).to_u8, prev_r, 0_u8)
+          instructions << Instruction.new(Instruction.call_native_raw(dummy, seq_s, NativeId::ArraySet))
+          allocator.free_temp(dummy)
+          allocator.free_temp(jp1_r)
+          3.times { |k| allocator.free_temp((seq_s + k).to_u8) }
+
+          instructions << Instruction.encode_abc(Opcode::Sub, j_r, j_r, one_r)
+          instructions << Instruction.encode_branch(Opcode::Jump, 0_u8, (l_j - instructions.size - 1).to_i16)
+
+          place_pos = instructions.size
+          instructions[j_place] = Instruction.encode_jump_if_false(cond_r, (place_pos - j_place - 1).to_i16)
+          instructions[j_place2] = Instruction.encode_jump_if_false(cond_r, (place_pos - j_place2 - 1).to_i16)
+
+          jp1_r2 = allocator.alloc_temp
+          instructions << Instruction.encode_abc(Opcode::Add, jp1_r2, j_r, one_r)
+          seq_s2 = allocator.alloc_contiguous(3)
+          dummy2 = allocator.alloc_temp
+          instructions << Instruction.encode_abc(Opcode::Move, seq_s2, arr_reg, 0_u8)
+          instructions << Instruction.encode_abc(Opcode::Move, (seq_s2 + 1).to_u8, jp1_r2, 0_u8)
+          instructions << Instruction.encode_abc(Opcode::Move, (seq_s2 + 2).to_u8, key_r, 0_u8)
+          instructions << Instruction.new(Instruction.call_native_raw(dummy2, seq_s2, NativeId::ArraySet))
+          allocator.free_temp(dummy2)
+          allocator.free_temp(jp1_r2)
+          3.times { |k| allocator.free_temp((seq_s2 + k).to_u8) }
+
+          instructions << Instruction.encode_abc(Opcode::Add, i_r, i_r, one_r)
+          instructions << Instruction.encode_branch(Opcode::Jump, 0_u8, (l_i - instructions.size - 1).to_i16)
+          instructions[j_i_ex] = Instruction.encode_jump_if_false(cond_r, (instructions.size - j_i_ex - 1).to_i16)
+          [arr_reg, sz_r, i_r, j_r, one_r, zero_r, cond_r, key_r, prev_r].each { |r| allocator.free_temp(r) }
+          return dest
+        else
+          instructions << Instruction.new(Instruction.call_native_raw(dest, arr_reg, NativeId::ArraySort))
+          allocator.free_temp(arr_reg)
+          return dest
+        end
+      end
+
+      if node.name == "compact" && node.obj && node.args.empty?
+        arr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+        sz_r = allocator.alloc_temp
+        instructions << Instruction.new(Instruction.call_native_raw(sz_r, arr_reg, NativeId::ArraySize))
+        cap_r = allocator.alloc_temp
+        instructions << Instruction.encode_abc(Opcode::Move, cap_r, sz_r, 0_u8)
+        instructions << Instruction.new(Instruction.call_native_raw(dest, cap_r, NativeId::ArrayNew))
+        allocator.free_temp(cap_r)
+
+        i_r = allocator.alloc_temp
+        one_r = allocator.alloc_temp
+        cond_r = allocator.alloc_temp
+        el_r = allocator.alloc_temp
+        instructions << Instruction.encode_load_int(i_r, 0_u16)
+        instructions << Instruction.encode_load_int(one_r, 1_u16)
+        l_st = instructions.size
+        instructions << Instruction.encode_cmp(CompareSubOp::Lt, cond_r, i_r, sz_r)
+        j_ex = instructions.size
+        instructions << Instruction.encode_jump_if_false(cond_r, 0_i16)
+        seq_b = allocator.alloc_contiguous(2)
+        instructions << Instruction.encode_abc(Opcode::Move, seq_b, arr_reg, 0_u8)
+        instructions << Instruction.encode_abc(Opcode::Move, (seq_b + 1).to_u8, i_r, 0_u8)
+        instructions << Instruction.new(Instruction.call_native_raw(el_r, seq_b, NativeId::ArrayGet))
+        j_skip = instructions.size
+        instructions << Instruction.encode_jump_if_false(el_r, 0_i16)
+        instructions << Instruction.encode_abc(Opcode::Move, seq_b, dest, 0_u8)
+        instructions << Instruction.encode_abc(Opcode::Move, (seq_b + 1).to_u8, el_r, 0_u8)
+        dummy = allocator.alloc_temp
+        instructions << Instruction.new(Instruction.call_native_raw(dummy, seq_b, NativeId::ArrayPush))
+        allocator.free_temp(dummy)
+        instructions[j_skip] = Instruction.encode_jump_if_false(el_r, (instructions.size - j_skip - 1).to_i16)
+        instructions << Instruction.encode_abc(Opcode::Add, i_r, i_r, one_r)
+        instructions << Instruction.encode_branch(Opcode::Jump, 0_u8, (l_st - instructions.size - 1).to_i16)
+        instructions[j_ex] = Instruction.encode_jump_if_false(cond_r, (instructions.size - j_ex - 1).to_i16)
+        [arr_reg, sz_r, i_r, one_r, cond_r, el_r, seq_b, (seq_b + 1).to_u8].each { |r| allocator.free_temp(r) }
+        return dest
+      end
+
+      if node.name == "join" && node.obj && node.args.size <= 1
+        arr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+        sep_reg = if node.args.size == 1
+                    compile_node(node.args[0], allocator, instructions, fn)
+                  else
+                    sr = allocator.alloc_temp
+                    s_idx = add_string("")
+                    c_idx = add_constant(ConstValue.new(ConstType::String, int_val: s_idx, str_val: ""))
+                    instructions << Instruction.encode_ab_imm(Opcode::LoadConst, sr, c_idx.to_u16)
+                    sr
+                  end
+        elem_t = unwrap_element_type(recv_type)
+        io_r = allocator.alloc_temp
+        cap_r = allocator.alloc_temp
+        instructions << Instruction.encode_load_int(cap_r, 64_u16)
+        instructions << Instruction.new(Instruction.call_native_raw(io_r, cap_r, NativeId::MemoryIONew))
+        allocator.free_temp(cap_r)
+
+        sz_r = allocator.alloc_temp
+        i_r = allocator.alloc_temp
+        zero_r = allocator.alloc_temp
+        one_r = allocator.alloc_temp
+        cond_r = allocator.alloc_temp
+        el_r = allocator.alloc_temp
+        instructions << Instruction.new(Instruction.call_native_raw(sz_r, arr_reg, NativeId::ArraySize))
+        instructions << Instruction.encode_load_int(i_r, 0_u16)
+        instructions << Instruction.encode_load_int(zero_r, 0_u16)
+        instructions << Instruction.encode_load_int(one_r, 1_u16)
+        l_st = instructions.size
+        instructions << Instruction.encode_cmp(CompareSubOp::Lt, cond_r, i_r, sz_r)
+        j_ex = instructions.size
+        instructions << Instruction.encode_jump_if_false(cond_r, 0_i16)
+
+        instructions << Instruction.encode_cmp(CompareSubOp::Gt, cond_r, i_r, zero_r)
+        j_nosep = instructions.size
+        instructions << Instruction.encode_jump_if_false(cond_r, 0_i16)
+        seq_w = allocator.alloc_contiguous(2)
+        dummy_w = allocator.alloc_temp
+        instructions << Instruction.encode_abc(Opcode::Move, seq_w, io_r, 0_u8)
+        instructions << Instruction.encode_abc(Opcode::Move, (seq_w + 1).to_u8, sep_reg, 0_u8)
+        instructions << Instruction.new(Instruction.call_native_raw(dummy_w, seq_w, NativeId::MemoryIOWrite))
+        allocator.free_temp(dummy_w)
+        allocator.free_temp(seq_w)
+        allocator.free_temp((seq_w + 1).to_u8)
+        instructions[j_nosep] = Instruction.encode_jump_if_false(cond_r, (instructions.size - j_nosep - 1).to_i16)
+
+        seq_g = allocator.alloc_contiguous(2)
+        instructions << Instruction.encode_abc(Opcode::Move, seq_g, arr_reg, 0_u8)
+        instructions << Instruction.encode_abc(Opcode::Move, (seq_g + 1).to_u8, i_r, 0_u8)
+        instructions << Instruction.new(Instruction.call_native_raw(el_r, seq_g, NativeId::ArrayGet))
+        allocator.free_temp(seq_g)
+        allocator.free_temp((seq_g + 1).to_u8)
+
+        str_el = if is_string_type?(elem_t)
+                   sr = allocator.alloc_temp
+                   instructions << Instruction.encode_abc(Opcode::Move, sr, el_r, 0_u8)
+                   sr
+                 else
+                   hint = is_bool_type?(elem_t) ? 2_u16 : (is_float_type?(elem_t) ? 1_u16 : 0_u16)
+                   val_copy = allocator.alloc_temp
+                   instructions << Instruction.encode_abc(Opcode::Move, val_copy, el_r, 0_u8)
+                   emit_to_string(val_copy, hint, allocator, instructions)
+                 end
+        seq_w2 = allocator.alloc_contiguous(2)
+        dummy_w2 = allocator.alloc_temp
+        instructions << Instruction.encode_abc(Opcode::Move, seq_w2, io_r, 0_u8)
+        instructions << Instruction.encode_abc(Opcode::Move, (seq_w2 + 1).to_u8, str_el, 0_u8)
+        instructions << Instruction.new(Instruction.call_native_raw(dummy_w2, seq_w2, NativeId::MemoryIOWrite))
+        allocator.free_temp(dummy_w2)
+        allocator.free_temp(str_el)
+        allocator.free_temp(seq_w2)
+        allocator.free_temp((seq_w2 + 1).to_u8)
+
+        instructions << Instruction.encode_abc(Opcode::Add, i_r, i_r, one_r)
+        instructions << Instruction.encode_branch(Opcode::Jump, 0_u8, (l_st - instructions.size - 1).to_i16)
+        instructions[j_ex] = Instruction.encode_jump_if_false(cond_r, (instructions.size - j_ex - 1).to_i16)
+
+        instructions << Instruction.new(Instruction.call_native_raw(dest, io_r, NativeId::MemoryIOToS))
+        free_d = allocator.alloc_temp
+        instructions << Instruction.new(Instruction.call_native_raw(free_d, io_r, NativeId::PointerFree))
+        [arr_reg, sep_reg, io_r, sz_r, i_r, zero_r, one_r, cond_r, el_r, free_d].each { |r| allocator.free_temp(r) }
+        return dest
+      end
+
+
+      compile_enumerable_call(node, allocator, instructions, fn, dest, obj_str, recv_type, clean_obj_str)
     end
   end
 end

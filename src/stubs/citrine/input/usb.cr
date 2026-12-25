@@ -1,9 +1,72 @@
-# Citrine USB Peripheral Drivers (Keyboard & Mouse)
+# Citrine PlayStation 2 USB 1.1 OpenHCI (OHCI) Peripheral Drivers
 # Modular hardware abstraction - require "citrine/input/usb"
+# Driven via pure-Crystal IOP `CIO.IRX` (`0xBF801600` OHCI + Boot HID Keyboard/Mouse + Bulk-Only Mass Storage).
 
 module Citrine
+  module USB
+    def self.present? : Bool
+      # Native NativeId::PeripheralProbe (flag 0x04)
+      false
+    end
+
+    def self.ohci_revision : Int32
+      # Native NativeId::PeripheralProbe(2) -> 0x10 for OpenHCI 1.0
+      0
+    end
+
+    def self.keyboard_connected? : Bool
+      # Native NativeId::PeripheralProbe (flag 0x08)
+      false
+    end
+
+    def self.mouse_connected? : Bool
+      # Native NativeId::PeripheralProbe (flag 0x10)
+      false
+    end
+
+    def self.mass_storage_connected? : Bool
+      # Native NativeId::PeripheralProbe (flag 0x20)
+      false
+    end
+
+    def self.mass_total_sectors : Int32
+      # Native NativeId::PeripheralProbe(3)
+      0
+    end
+
+    def self.mass_capacity_mb : Int32
+      # Native NativeId::PeripheralProbe(3) >> 11
+      0
+    end
+
+    def self.poll : Int32
+      # Native NativeId::UsbPollHid
+      0
+    end
+
+    def self.format_fat32(label : String = "PS2USB") : Bool
+      # Native NativeId::Fat32Format(1, label)
+      false
+    end
+
+    def self.free_space_kb : Int32
+      # Native NativeId::Fat32FreeSpaceKB(1)
+      0
+    end
+
+    def self.read_sectors(lba : Int32, count : Int32, dst : Bytes | Pointer(UInt8)) : Int32
+      # Native NativeId::BlockReadSectors(1, lba, count, dst)
+      -1
+    end
+
+    def self.write_sectors(lba : Int32, count : Int32, src : Bytes | Pointer(UInt8)) : Int32
+      # Native NativeId::BlockWriteSectors(1, lba, count, src)
+      -1
+    end
+  end
+
   module Input
-    # USB Keyboard input driver mapping standard HID scancodes on PlayStation 2 USB ports.
+    # USB HID Boot-Protocol Keyboard driver (`0xBF801600` OHCI interrupt IN endpoint).
     module Keyboard
       KEY_SPACE      =  32
       KEY_APOSTROPHE =  39
@@ -56,82 +119,93 @@ module Citrine
       KEY_DOWN       = 264
       KEY_UP         = 265
 
-      @@key_states = StaticArray(Bool, 512).new(false)
+      MOD_LCTRL  = 0xE0
+      MOD_LSHIFT = 0xE1
+      MOD_LALT   = 0xE2
+      MOD_RCTRL  = 0xE4
+      MOD_RSHIFT = 0xE5
+      MOD_RALT   = 0xE6
 
-      # Returns true if key with `key` code is currently held down.
+      def self.connected? : Bool
+        # Native NativeId::PeripheralProbe (flag 0x08)
+        false
+      end
+
+      def self.poll : Int32
+        # Native NativeId::UsbPollHid
+        0
+      end
+
+      def self.modifiers : Int32
+        # Native NativeId::UsbKeyQuery(0, 3)
+        0
+      end
+
       def self.key_down?(key : Int32) : Bool
-        return false if key < 0 || key >= 512
-        @@key_states[key]
+        # Native NativeId::UsbKeyQuery(hid_scancode, 0)
+        false
       end
 
-      # Returns true if key with `key` code is pressed.
       def self.key_pressed?(key : Int32) : Bool
-        key_down?(key)
+        # Native NativeId::UsbKeyQuery(hid_scancode, 1)
+        false
       end
 
-      # Simulates keystroke press or release for synthetic testing.
-      def self.simulate_key(key : Int32, down : Bool)
-        if key >= 0 && key < 512
-          @@key_states[key] = down
-        end
+      def self.key_released?(key : Int32) : Bool
+        # Native NativeId::UsbKeyQuery(hid_scancode, 2)
+        false
       end
     end
 
-    # USB Mouse pointing device driver.
+    # USB HID Boot-Protocol Mouse pointing device driver (`0xBF801600` OHCI interrupt IN endpoint).
     module Mouse
-      # Left mouse button index.
-      MOUSE_BUTTON_LEFT = 0
-      # Right mouse button index.
-      MOUSE_BUTTON_RIGHT = 1
-      # Middle mouse button / scroll wheel click index.
+      MOUSE_BUTTON_LEFT   = 0
+      MOUSE_BUTTON_RIGHT  = 1
       MOUSE_BUTTON_MIDDLE = 2
 
-      @@x : Int32 = 320
-      @@y : Int32 = 224
-      @@delta_x : Int32 = 0
-      @@delta_y : Int32 = 0
-      @@wheel : Int32 = 0
-      @@buttons = StaticArray(Bool, 8).new(false)
+      def self.connected? : Bool
+        # Native NativeId::PeripheralProbe (flag 0x10)
+        false
+      end
 
-      # Current horizontal cursor position on screen.
+      def self.poll : Int32
+        # Native NativeId::UsbPollHid
+        0
+      end
+
       def self.x : Int32
-        @@x
+        # Native NativeId::UsbMouseQuery(0)
+        320
       end
 
-      # Current vertical cursor position on screen.
       def self.y : Int32
-        @@y
+        # Native NativeId::UsbMouseQuery(1)
+        224
       end
 
-      # Horizontal delta movement since last frame.
       def self.delta_x : Int32
-        @@delta_x
+        # Native NativeId::UsbMouseQuery(2)
+        0
       end
 
-      # Vertical delta movement since last frame.
       def self.delta_y : Int32
-        @@delta_y
+        # Native NativeId::UsbMouseQuery(3)
+        0
       end
 
-      # Scroll wheel rotational accumulator value.
+      def self.buttons : Int32
+        # Native NativeId::UsbMouseQuery(4)
+        0
+      end
+
       def self.wheel : Int32
-        @@wheel
+        # Native NativeId::UsbMouseQuery(5)
+        0
       end
 
-      # Returns true if the specified mouse `button` is currently depressed.
       def self.button_down?(button : Int32) : Bool
-        return false if button < 0 || button >= 8
-        @@buttons[button]
-      end
-
-      # Updates internal mouse coordinate and button state.
-      def self.update_state(new_x : Int32, new_y : Int32, left : Bool, right : Bool)
-        @@delta_x = new_x - @@x
-        @@delta_y = new_y - @@y
-        @@x = new_x
-        @@y = new_y
-        @@buttons[MOUSE_BUTTON_LEFT] = left
-        @@buttons[MOUSE_BUTTON_RIGHT] = right
+        # Native NativeId::UsbMouseQuery(4) bit test
+        false
       end
     end
   end

@@ -38,13 +38,23 @@ describe "Citrine PS2 Console Memory Architecture: 4-Tier Hybrid Memory & GC" do
   it "verifies Tier 4 idle mark-sweep collector via GC.collect on PS2" do
     tc = Citrine::Spec::Ps2TestCase.new("memory_gc_collect_test")
     tc.source(<<-CR
-      # Create temporary arrays and objects in a loop
+      # Create reachable root and unreachable garbage allocations in a loop
       arr = [10, 20, 30]
       arr << 40
 
-      # Trigger GC mark-sweep cycle
+      i = 0
+      while i < 8
+        tmp_garbage = Pointer(Int32).malloc(64)
+        tmp_garbage[0] = i
+        i += 1
+      end
+      tmp_garbage = nil
+
+      # Trigger GC mark-sweep cycle and verify unreachable bytes were reclaimed
       reclaimed = GC.collect
-      debug_puts "[CITRINE TEST] GC.collect executed: PASS"
+      if reclaimed >= 1792
+        debug_puts "[CITRINE TEST] GC.collect executed: PASS"
+      end
 
       # Verify active live objects survived
       if arr.size == 4 && arr[0] == 10 && arr[3] == 40

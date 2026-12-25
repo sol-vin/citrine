@@ -23,9 +23,28 @@ module Citrine
       end
     end
 
+    # Declarative physical disc zone specification for co-located `.PAK` packing,
+    # `side_by_side` LBA adjacency, and GTA-style spatial asset duplication (`replicates`).
+    class DiscZoneSpec
+      property name : String
+      property zone_id : UInt16
+      property pack_name : String?
+      property place_patterns : Array(String) = [] of String
+      property replicate_patterns : Array(String) = [] of String
+      property side_by_side_items : Array(String) = [] of String
+
+      def initialize(@name : String, @zone_id : UInt16, @pack_name : String? = nil)
+      end
+    end
+
     class DiscManifest
       property assets : Array(DiscAsset) = [] of DiscAsset
-      property media_type : Symbol = :cd # :cd or :dvd
+      property media_type : Symbol = :dvd # :cd (700 MB) or :dvd (4.70 GB)
+      property pack_by_default : Bool = true
+      property default_pack_name : String = "ASSETS.PAK"
+      property zones : Array(DiscZoneSpec) = [] of DiscZoneSpec
+      property side_by_side_groups : Array(Array(String)) = [] of Array(String)
+      property loose_patterns : Array(String) = [] of String
 
       # Global singleton manifest for current compilation session
       @@current : DiscManifest? = nil
@@ -40,15 +59,55 @@ module Citrine
 
       def clear
         @assets.clear
+        @zones.clear
+        @side_by_side_groups.clear
+        @loose_patterns.clear
+        @pack_by_default = true
+        @default_pack_name = "ASSETS.PAK"
+      end
+
+      def ensure_zone(name : String, pack_name : String? = nil) : DiscZoneSpec
+        clean = name.strip.downcase
+        if existing = @zones.find { |z| z.name.downcase == clean }
+          existing.pack_name = pack_name if pack_name
+          return existing
+        end
+        zid = (@zones.size + 1).to_u16
+        default_pak = pack_name || "#{clean.upcase.gsub(/[^A-Z0-9_]/, "_")}.PAK"
+        spec = DiscZoneSpec.new(clean, zid, default_pak)
+        @zones << spec
+        spec
+      end
+
+      def zone_id_for(name : String) : UInt16
+        clean = name.strip.downcase
+        return 0_u16 if clean.empty? || clean == "default" || clean == "boot"
+        ensure_zone(clean).zone_id
+      end
+
+      def add_side_by_side(items : Array(String))
+        cleaned = items.map(&.strip).reject(&.empty?)
+        @side_by_side_groups << cleaned if cleaned.size >= 2
+      end
+
+      def add_loose_pattern(pattern : String)
+        p = pattern.strip
+        @loose_patterns << p unless p.empty? || @loose_patterns.includes?(p)
       end
 
       def has_file?(name : String) : Bool
-        @assets.any? { |a| a.target_name == name }
+        norm = name.gsub('\\', '/').downcase
+        @assets.any? { |a| a.target_name.gsub('\\', '/').downcase == norm }
       end
 
-      def add_file(source : String, target : String? = nil) : DiscAsset
+      def add_file(source : String, target : String? = nil, metadata : Hash(String, String) = {} of String => String) : DiscAsset
         tname = target || File.basename(source)
-        asset = DiscAsset.new(source, tname, TrackType::Data)
+        if existing = @assets.find { |a| a.track_type == TrackType::Data && a.target_name.gsub('\\', '/').downcase == tname.gsub('\\', '/').downcase }
+          existing.source_path = source
+          metadata.each { |k, v| existing.metadata[k] = v }
+          return existing
+        end
+        asset = DiscAsset.new(source, tname, TrackType::Data, metadata: metadata)
         @assets << asset
         asset
       end
@@ -61,9 +120,18 @@ module Citrine
           "clut"   => clut.to_s,
           "kind"   => "texture",
         }
-        asset = DiscAsset.new(source, tname, TrackType::Data, metadata: meta)
-        @assets << asset
-        asset
+        add_file(source, tname, meta)
+      end
+
+      def add_video(source : String, target : String? = nil, fps : Int32 = 15, width : Int32 = 320, height : Int32 = 224) : DiscAsset
+        tname = target || File.basename(source).sub(/\.(mp4|avi|mov|mkv|webm)$/i, ".cvf")
+        meta = {
+          "fps"    => fps.to_s,
+          "width"  => width.to_s,
+          "height" => height.to_s,
+          "kind"   => "video",
+        }
+        add_file(source, tname, meta)
       end
 
       def add_cd_track(source : String, track_num : Int32? = nil) : DiscAsset
@@ -92,9 +160,7 @@ module Citrine
         meta = {
           "kind" => "spu2_sound",
         }
-        asset = DiscAsset.new(source, tname, TrackType::Data, metadata: meta)
-        @assets << asset
-        asset
+        add_file(source, tname, meta)
       end
 
       def next_cd_track_number : Int32

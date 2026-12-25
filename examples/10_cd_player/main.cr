@@ -33,8 +33,12 @@ album_title = album.title
 Citrine.init_window(640, 448, "#{album.artist} - #{album.title} (Citrine PS2 Stream Player)")
 Citrine.set_target_fps(60)
 
-# Load album cover texture (512x512 High-Res GS CLUT8)
+# Load album cover texture (512x512 High-Res GS CLUT8) and query actual dimensions
 cover_tex = Citrine.load_texture("cover.cbt")
+cover_w = Citrine.texture_query(cover_tex, 1)
+cover_h = Citrine.texture_query(cover_tex, 2)
+cover_w = 512 if cover_w <= 0
+cover_h = 512 if cover_h <= 0
 
 track_idx = 0
 is_playing = true
@@ -249,32 +253,32 @@ Citrine.main_loop do
     Citrine.draw_rectangle(0, 0, 640, 36, Color::Blue)
     Citrine.draw_text("ALBUM ART SHOWCASE: #{album_title.upcase}", 32, 10, 16, Color::White)
 
-    # Dynamic Spinning Vinyl Record behind cover art
-    vinyl_x = 290
-    vinyl_y = 175
+    # Dynamic Spinning Vinyl Record peeking out from behind album sleeve
+    vinyl_x = 240
+    vinyl_y = 174
     Citrine.draw_circle(vinyl_x, vinyl_y, 95, Color.new(20_u8, 20_u8, 26_u8, 255_u8))
     Citrine.draw_circle(vinyl_x, vinyl_y, 88, Color.new(35_u8, 35_u8, 45_u8, 255_u8))
     Citrine.draw_circle(vinyl_x, vinyl_y, 65, Color.new(20_u8, 20_u8, 26_u8, 255_u8))
     Citrine.draw_circle(vinyl_x, vinyl_y, 35, Color::Yellow)
     Citrine.draw_circle(vinyl_x, vinyl_y, 8, Color.new(12_u8, 14_u8, 22_u8, 255_u8))
 
-    # High-Resolution 512x512 Cover Art (236x236 on screen)
+    # High-Resolution 512x512 Cover Art (232x232 centered inside 240x240 sleeve card)
     Citrine.draw_rectangle(32, 54, 240, 240, Color::DarkGray)
     Citrine.draw_rectangle(34, 56, 236, 236, Color::Black)
-    Citrine.draw_texture_pro(cover_tex, 0, 0, 512, 512, 34, 56, 236, 236, 0.0_f32, 0, 0, Color::White)
+    Citrine.draw_texture_pro(cover_tex, 0, 0, cover_w, cover_h, 36, 58, 232, 232, 0.0_f32, 0, 0, Color::White)
 
     # Showcase Metadata Panel
-    Citrine.draw_rectangle(300, 54, 308, 240, Color::DarkGray)
-    Citrine.draw_rectangle(302, 56, 304, 236, Color.new(20_u8, 24_u8, 36_u8, 255_u8))
-    Citrine.draw_text(album_header, 314, 66, 10, Color::Yellow)
-    Citrine.draw_text(track_title, 314, 86, 10, Color::White)
-    Citrine.draw_text(opt_str, 314, 106, 10, Color::LightGray)
-    Citrine.draw_text("STATUS: #{status_str}  #{is_looping ? "[LOOP: ON]" : "[LOOP: OFF]"}", 314, 126, 10, status_col)
-    Citrine.draw_text(time_str, 314, 146, 12, Color::Cyan)
-    Citrine.draw_text("TEXTURE: 512x512 High-Res PSMT8 CLUT8", 314, 172, 10, Color::Green)
-    Citrine.draw_text("PIPELINE: Draw2D Hardware Accelerated", 314, 192, 10, Color::LightGray)
-    Citrine.draw_text("DISC: Red Book Multi-Track Mixed Mode", 314, 212, 10, Color::LightGray)
-    Citrine.draw_text("PRESS TRIANGLE TO RETURN TO PLAYER", 314, 236, 10, Color::Yellow)
+    Citrine.draw_rectangle(344, 54, 264, 240, Color::DarkGray)
+    Citrine.draw_rectangle(346, 56, 260, 236, Color.new(20_u8, 24_u8, 36_u8, 255_u8))
+    Citrine.draw_text(album_header, 356, 66, 10, Color::Yellow)
+    Citrine.draw_text(track_title, 356, 86, 10, Color::White)
+    Citrine.draw_text(opt_str, 356, 106, 10, Color::LightGray)
+    Citrine.draw_text("STATUS: #{status_str}  #{is_looping ? "[LOOP: ON]" : "[LOOP: OFF]"}", 356, 126, 10, status_col)
+    Citrine.draw_text(time_str, 356, 146, 12, Color::Cyan)
+    Citrine.draw_text("TEXTURE: 512x512 High-Res PSMT8 CLUT8", 356, 172, 10, Color::Green)
+    Citrine.draw_text("PIPELINE: Draw2D Hardware Accelerated", 356, 192, 10, Color::LightGray)
+    Citrine.draw_text("DISC: Red Book Multi-Track Mixed Mode", 356, 212, 10, Color::LightGray)
+    Citrine.draw_text("PRESS TRIANGLE TO RETURN TO PLAYER", 356, 236, 10, Color::Yellow)
 
     # Scrubber Bar in showcase
     Citrine.draw_rectangle(32, 308, 576, 8, Color::DarkGray)
@@ -307,10 +311,10 @@ Citrine.main_loop do
     Citrine.draw_line(578, 18, 602, 18, Color::Cyan)
     Citrine.draw_line(590, 6, 590, 30, Color::Cyan)
 
-    # Album Cover Card (High-Res 512x512 downsampled cleanly via Draw2D)
+    # Album Cover Card (High-Res 512x512 downsampled to 138x138 inside 146x146 card)
     Citrine.draw_rectangle(32, 48, 146, 146, Color::DarkGray)
     Citrine.draw_rectangle(34, 50, 142, 142, Color::Black)
-    Citrine.draw_texture(cover_tex, 41, 57)
+    Citrine.draw_texture_pro(cover_tex, 0, 0, cover_w, cover_h, 36, 52, 138, 138, 0.0_f32, 0, 0, Color::White)
 
     # Track Info Card
     Citrine.draw_rectangle(188, 48, 420, 146, Color::DarkGray)

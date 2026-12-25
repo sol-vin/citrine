@@ -7,54 +7,58 @@ module Citrine
   # Pseudo-random number generators, continuous probability distributions,
   # and coherent multidimensional Perlin gradient noise for procedural generation.
   module RNG
-    # Fast 64-bit XorShift* pseudo-random number generator offering excellent statistical distribution
-    # and minimal register footprint on the MIPS R5900.
+    # Fast 32-bit XorShift32* / SplitMix32 pseudo-random number generator offering full-period
+    # statistical distribution and native 32-bit register execution on the MIPS R5900.
     class PRNG
-      # Internal 64-bit seed / state register.
-      property state : UInt64
+      DEFAULT_SEED = 0x748FEA9B_u32
 
-      # Creates a new PRNG with optional initial 64-bit `seed`.
-      def initialize(seed : UInt64 = 0x853c49e6748fea9b_u64)
-        @state = seed == 0_u64 ? 0x853c49e6748fea9b_u64 : seed
+      # Internal 32-bit seed / state register.
+      property state : UInt32
+
+      # Creates a new PRNG with optional initial `seed`.
+      def initialize(seed : UInt32 = DEFAULT_SEED)
+        @state = seed == 0_u32 ? DEFAULT_SEED : seed
       end
 
       # Reseeds PRNG state from live PS2 hardware entropy pool
       def reseed_from_hardware
         ptr = Pointer(UInt32).new(0x700000E0_u32)
-        val = ptr[0].to_u64
-        if val == 0_u64
+        val = ptr[0]
+        if val == 0_u32
           ptr2 = Pointer(UInt32).new(0x70000034_u32)
-          val = ptr2[0].to_u64
+          val = ptr2[0]
         end
-        @state = val == 0_u64 ? 0x853c49e6748fea9b_u64 : (val | (val << 32))
+        @state = val == 0_u32 ? DEFAULT_SEED : val
       end
 
       # Reseeds the generator.
-      def seed(s : UInt64)
-        @state = s == 0_u64 ? 0x853c49e6748fea9b_u64 : s
+      def seed(s : UInt32)
+        @state = s == 0_u32 ? DEFAULT_SEED : s
       end
 
-      # Generates next 64-bit unsigned integer via XorShift64*.
-      def next_u64 : UInt64
-        x = @state
-        x = x ^ (x >> 12)
-        x = x ^ (x << 25)
-        x = x ^ (x >> 27)
-        @state = x
-        x &* 0x2545F4914F6CDD1D_u64
-      end
-
-      # Generates next 32-bit unsigned integer from upper state bits.
+      # Generates next 32-bit unsigned integer via Marsaglia XorShift32 (13, 17, 5) + Murmur3 mixer.
       def next_u32 : UInt32
-        (next_u64 >> 32).to_u32
+        x = @state
+        x = x ^ (x << 13)
+        x = x ^ (x >> 17)
+        x = x ^ (x << 5)
+        @state = x
+        z = (x ^ (x >> 16)) &* 0x85EBCA6B_u32
+        z = (z ^ (z >> 13)) &* 0xC2B2AE35_u32
+        z ^ (z >> 16)
+      end
+
+      # Generates next unsigned integer (32-bit value widened to UInt64 on 64-bit hosts).
+      def next_u64 : UInt64
+        next_u32.to_u64
       end
 
       # Generates next integer in range `[min, max]`.
       def next_int(min : Int32, max : Int32) : Int32
         return min if min >= max
-        range = (max - min + 1).to_i64
-        val = (next_u64 & 0x7FFFFFFF_u64).to_i64 % range
-        (min.to_i64 + val).to_i32
+        range = max - min + 1
+        val = (next_u32 & 0x7FFFFFFF_u32).to_i32 % range
+        min + val
       end
 
       # Generates next integer in range `[0, max]`.
@@ -185,7 +189,7 @@ module Citrine
         abb = @@perm[@@perm[@@perm[xi] + yi + 1] + zi + 1]
         baa = @@perm[@@perm[@@perm[xi + 1] + yi] + zi]
         bba = @@perm[@@perm[@@perm[xi + 1] + yi + 1] + zi]
-        bab = @@perm[@@perm[@@perm[xi + 1] + yi + 1] + zi + 1]
+        bab = @@perm[@@perm[@@perm[xi + 1] + yi] + zi + 1]
         bbb = @@perm[@@perm[@@perm[xi + 1] + yi + 1] + zi + 1]
 
         x1 = lerp(grad(aaa, xf, yf, zf), grad(baa, xf - 1.0_f32, yf, zf), u)
@@ -230,11 +234,11 @@ module Citrine
     end
 
     # Shared default PRNG stream for module-level convenience calls.
-    GLOBAL_PRNG = PRNG.new(0x853c49e6748fea9b_u64)
+    GLOBAL_PRNG = PRNG.new(PRNG::DEFAULT_SEED)
 
     # Returns pseudo-random float in `[0.0, 1.0)`.
     def self.rand_float : Float32
-      if GLOBAL_PRNG.state == 0x853c49e6748fea9b_u64
+      if GLOBAL_PRNG.state == PRNG::DEFAULT_SEED
         GLOBAL_PRNG.reseed_from_hardware
       end
       GLOBAL_PRNG.next_float

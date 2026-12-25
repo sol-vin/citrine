@@ -31,8 +31,12 @@ module Citrine
         io.puts "f spram.canary      = 0x70000000"
         io.puts "f spram.frame_count = 0x70000004"
         io.puts "f spram.vm_status   = 0x70000008"
+        io.puts "f spram.vregs       = 0x70000400"
+        io.puts "f spram.mid_canary  = 0x70003000"
+        io.puts "f spram.end_canary  = 0x70003FFC"
         io.puts "f spram.end         = 0x70004000"
         io.puts "f spram.size        = 0x4000"
+        io.puts "f stack.canary      = 0x01F00000"
 
         io.puts "\n# Graphics Synthesizer (GS) Privileged Control Registers (0x12000000 - 0x12001080)"
         io.puts "f gs.framebuffer0 = 0x00000000 # Default Frame Buffer Base (FBP=0)"
@@ -58,24 +62,25 @@ module Citrine
         io.puts "f dmac.d_pcr  = 0x1000E020 # DMAC Priority Control"
 
         io.puts "\n# Citrine Dynamic Memory Layout Flags"
-        io.puts "f mem.heap_start    = 0x00200000 # Citrine Dynamic Heap Start"
+        io.puts "f mem.heap_start    = 0x00A00000 # Citrine Dynamic Heap Start"
+        io.puts "f mem.heap_end      = 0x01C00000 # Citrine Dynamic Heap Limit"
         io.puts "f mem.scratch_start = 0x00400000 # Per-frame Scratch Pool Start (Ring Buffer)"
-        io.puts "f mem.scratch_end   = 0x00440000 # Per-frame Scratch Pool End (256 KB)"
+        io.puts "f mem.scratch_end   = 0x00480000 # Per-frame Scratch Pool End (512 KB)"
 
         io.puts "\n# Print Formats (pf)"
         io.puts "pf.gs_pmode ww (qword)raw (dword)low (dword)high"
         io.puts "pf.gs_dispfb ww (qword)raw (dword)fbp_fbw_psm (dword)dbx_dby"
         io.puts "pf.gs_display ww (qword)raw (dword)dx_dy_mag (dword)dw_dh"
         io.puts "pf.giftag qq (qword)low_nloop_eop_flg (qword)high_regs"
-        io.puts "pf.citrine_obj ii (dword)class_id (dword)field_count"
+        io.puts "pf.citrine_obj xxxx (dword)magic_flags (dword)payload_bytes (dword)class_id (dword)field_count"
 
         io.puts "\n# Helper Macros"
         io.puts "(ps2_info; iI; iS; iE)"
         io.puts "(ps2_spram; pxw 32 @ 0x70000000)"
-        io.puts "(ps2_canary_check; pxw 4 @ 0x70000000)"
-        io.puts "(ps2_heap_check; pxw 32 @ 0x00200000)"
+        io.puts "(ps2_canary_check; pxw 4 @ 0x70000000; pxw 4 @ 0x70003000; pxw 4 @ 0x70003FFC; pxw 4 @ 0x01F00000)"
+        io.puts "(ps2_heap_check; pxw 32 @ 0x00A00000)"
         io.puts "(ps2_scratch_check; pxw 32 @ 0x00400000)"
-        io.puts "(ps2_obj_dump; pf.citrine_obj @ 0x00200000; pxw 16 @ 0x00200008)"
+        io.puts "(ps2_obj_dump; pf.citrine_obj @ 0x00A00000; pxw 16 @ 0x00A00010)"
         io.puts "(ps2_regs; pxq 16 @ 0x12000000; pxq 16 @ 0x12001000)"
         io.puts "(ps2_dmac; pxw 16 @ 0x1000A000; pxw 16 @ 0x1000E000)"
         io.puts "(ps2_disasm; pd 8 @ 0x00100000; pd 20 @ 0x00100020)"
@@ -84,10 +89,11 @@ module Citrine
           sm = SourceMap.from_file(source_map_path)
           io.puts "\n# Citrine Source Map Symbols"
           sm.locations.each do |offset, loc|
-            byte_addr = offset * 4
+            byte_addr = 0x00100000_u32 + (offset.to_u32 * 4_u32)
+            addr_hex = sprintf("0x%08X", byte_addr)
             fn = loc.function ? "_#{loc.function}" : ""
-            io.puts "f sym.citrine.line#{loc.line}#{fn} = #{byte_addr}"
-            io.puts "CC #{File.basename(loc.file)}:#{loc.line} @ #{byte_addr}"
+            io.puts "f sym.citrine.line#{loc.line}#{fn} = #{addr_hex}"
+            io.puts "CC #{File.basename(loc.file)}:#{loc.line} @ #{addr_hex}"
           end
         end
 

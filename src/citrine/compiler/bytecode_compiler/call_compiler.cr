@@ -71,11 +71,11 @@ module Citrine
 
       if @in_main_loop
         if node.name == "exit" && (obj_str.empty? || obj_str == "Citrine")
-          if @loop_break_jumps.size > 0
+          if @main_loop_exit_jumps.size > 0
             dest = allocator.alloc_temp
             j = instructions.size
             instructions << Instruction.encode_branch(Opcode::Jump, 0_u8, 0_i16)
-            @loop_break_jumps.last << j
+            @main_loop_exit_jumps.last << j
             instructions << Instruction.encode_load_nil(dest)
             return dest
           end
@@ -91,24 +91,172 @@ module Citrine
         end
       end
 
-      is_collection_push = obj_str.downcase.includes?("arr") || obj_str.downcase.includes?("list") ||
-                           obj_str.downcase.includes?("io") || obj_str.downcase.includes?("buf") ||
-                           (node.obj.is_a?(Crystal::Var) && @var_types[node.obj.as(Crystal::Var).name]?.try { |t| t.starts_with?("Array") || t.includes?("IO") }) ||
-                           node.obj.is_a?(Crystal::ArrayLiteral) || node.args.first?.is_a?(Crystal::StringLiteral) ||
-                           (node.name == "<<" && node.args.first?.try { |arg| !arg.is_a?(Crystal::NumberLiteral) && !(arg.is_a?(Crystal::Var) && @var_types[arg.as(Crystal::Var).name]? == "Int") })
+      if node.name == "loop" && node.obj.nil? && node.args.empty? && (loop_blk = node.block)
+        instructions << Instruction.encode_load_nil(dest)
+        brk_scope = BreakScope.new(dest, @unwind_stack.size)
+        @break_scopes.push(brk_scope)
+        loop_start = instructions.size
+        b_reg = compile_block_body(loop_blk.body, allocator, instructions, fn)
+        allocator.free_temp(b_reg)
+        back_off = (loop_start - instructions.size - 1).to_i16
+        instructions << Instruction.encode_branch(Opcode::Jump, 0_u8, back_off)
+        @break_scopes.pop
+        end_pos = instructions.size
+        brk_scope.jumps.each do |j_idx|
+          instructions[j_idx] = Instruction.encode_branch(Opcode::Jump, 0_u8, (end_pos - j_idx - 1).to_i16)
+        end
+        return dest
+      end
 
-      if ["+", "-", "*", "/", "//", "%", "==", "!=", "<", "<=", ">", ">=", "&", "|", "^", "<<", ">>", "&*", "&+", "&-"].includes?(node.name) && node.obj && node.args.size == 1 && !(node.name == "<<" && is_collection_push)
-        is_string_add = (node.name == "+") && (
-          node.obj.is_a?(Crystal::StringLiteral) || node.obj.is_a?(Crystal::StringInterpolation) ||
-          node.args[0].is_a?(Crystal::StringLiteral) || node.args[0].is_a?(Crystal::StringInterpolation) ||
-          (node.obj.is_a?(Crystal::Var) && @var_types[node.obj.as(Crystal::Var).name]? == "String") ||
-          (node.args[0].is_a?(Crystal::Var) && @var_types[node.args[0].as(Crystal::Var).name]? == "String") ||
-          (node.obj.is_a?(Crystal::Call) && node.obj.as(Crystal::Call).name == "to_s") ||
-          (node.args[0].is_a?(Crystal::Call) && node.args[0].as(Crystal::Call).name == "to_s")
-        )
+      recv_inferred = infer_expr_type(node.obj)
+      is_collection_push = (node.name == "<<") && (
+        node.obj.is_a?(Crystal::ArrayLiteral) ||
+        node.args.first?.is_a?(Crystal::StringLiteral) ||
+        (recv_inferred.try { |rt| rt.starts_with?("Array") || rt.includes?("IO") || rt.includes?("Socket") } == true)
+      )
+
+      if node.name == "===" && node.obj && node.args.size == 1 && !user_type_defines_method?(node.obj, "===")
+        if node.obj.is_a?(Crystal::RangeLiteral) || recv_inferred.try(&.starts_with?("Range"))
+          inc_call = Crystal::Call.new(node.obj, "includes?", node.args)
+          res = compile_node(inc_call, allocator, instructions, fn)
+          instructions << Instruction.encode_abc(Opcode::Move, dest, res, 0_u8)
+          allocator.free_temp(res)
+          return dest
+        elsif recv_inferred == "Regex" || node.obj.is_a?(Crystal::RegexLiteral)
+          m_call = Crystal::Call.new(node.obj, "matches?", node.args)
+          res = compile_node(m_call, allocator, instructions, fn)
+          instructions << Instruction.encode_abc(Opcode::Move, dest, res, 0_u8)
+          allocator.free_temp(res)
+          return dest
+        elsif node.obj.is_a?(Crystal::Path) && resolve_type_id(node.obj.to_s)
+          isa_node = Crystal::IsA.new(node.args[0], node.obj.not_nil!)
+          res = compile_node(isa_node, allocator, instructions, fn)
+          instructions << Instruction.encode_abc(Opcode::Move, dest, res, 0_u8)
+          allocator.free_temp(res)
+          return dest
+        else
+          l_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+          r_reg = compile_node(node.args[0], allocator, instructions, fn)
+          instructions << Instruction.encode_cmp(CompareSubOp::Eq, dest, l_reg, r_reg)
+          allocator.free_temp(l_reg)
+          allocator.free_temp(r_reg)
+          return dest
+        end
+      end
+
+      if node.name == "**" && node.obj && node.args.size == 1 && !user_type_defines_method?(node.obj, "**")
+        right_type = infer_expr_type(node.args[0])
+        l_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+        r_reg = compile_node(node.args[0], allocator, instructions, fn)
+        if is_float_type?(recv_inferred) || is_float_type?(right_type)
+          unless is_float_type?(recv_inferred)
+            conv_l = allocator.alloc_temp
+            instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::FcvtSW.value, conv_l, l_reg, 1_u8)
+            allocator.free_temp(l_reg)
+            l_reg = conv_l
+          end
+          if is_float_type?(right_type)
+            conv_r = allocator.alloc_temp
+            instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::FcvtSW.value, conv_r, r_reg, 0_u8)
+            allocator.free_temp(r_reg)
+            r_reg = conv_r
+          end
+          seq_base = allocator.alloc_contiguous(2)
+          instructions << Instruction.encode_abc(Opcode::Move, seq_base, l_reg, 0_u8)
+          instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, r_reg, 0_u8)
+          instructions << Instruction.new(Instruction.call_native_raw(dest, seq_base, NativeId::MathPow))
+          allocator.free_temp(seq_base)
+          allocator.free_temp((seq_base + 1).to_u8)
+        else
+          # Exact 32-bit integer exponentiation by squaring
+          base_acc = allocator.alloc_temp
+          exp_acc = allocator.alloc_temp
+          zero_r = allocator.alloc_temp
+          one_r = allocator.alloc_temp
+          cmp_r = allocator.alloc_temp
+          bit_r = allocator.alloc_temp
+          instructions << Instruction.encode_abc(Opcode::Move, base_acc, l_reg, 0_u8)
+          instructions << Instruction.encode_abc(Opcode::Move, exp_acc, r_reg, 0_u8)
+          instructions << Instruction.encode_load_int(zero_r, 0_u16)
+          instructions << Instruction.encode_load_int(one_r, 1_u16)
+          instructions << Instruction.encode_load_int(dest, 1_u16)
+          instructions << Instruction.encode_cmp(CompareSubOp::Lt, cmp_r, exp_acc, zero_r)
+          neg_j = instructions.size
+          instructions << Instruction.encode_jump_if_false(cmp_r, 0_i16)
+          instructions << Instruction.encode_load_int(dest, 0_u16)
+          neg_done_j = instructions.size
+          instructions << Instruction.encode_branch(Opcode::Jump, 0_u8, 0_i16)
+          instructions[neg_j] = Instruction.encode_jump_if_false(cmp_r, (instructions.size - neg_j - 1).to_i16)
+
+          pow_loop = instructions.size
+          instructions << Instruction.encode_cmp(CompareSubOp::Gt, cmp_r, exp_acc, zero_r)
+          pow_exit_j = instructions.size
+          instructions << Instruction.encode_jump_if_false(cmp_r, 0_i16)
+          instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::And.value, bit_r, exp_acc, one_r)
+          odd_skip_j = instructions.size
+          instructions << Instruction.encode_jump_if_false(bit_r, 0_i16)
+          instructions << Instruction.encode_rrr(Opcode::Mul, MulSubOp::MulLo.value, dest, dest, base_acc)
+          instructions[odd_skip_j] = Instruction.encode_jump_if_false(bit_r, (instructions.size - odd_skip_j - 1).to_i16)
+          instructions << Instruction.encode_rrr(Opcode::Mul, MulSubOp::MulLo.value, base_acc, base_acc, base_acc)
+          instructions << Instruction.encode_rrr(Opcode::Shift, ShiftSubOp::Srl.value, exp_acc, exp_acc, one_r)
+          instructions << Instruction.encode_branch(Opcode::Jump, 0_u8, (pow_loop - instructions.size - 1).to_i16)
+          instructions[pow_exit_j] = Instruction.encode_jump_if_false(cmp_r, (instructions.size - pow_exit_j - 1).to_i16)
+          instructions[neg_done_j] = Instruction.encode_branch(Opcode::Jump, 0_u8, (instructions.size - neg_done_j - 1).to_i16)
+          [base_acc, exp_acc, zero_r, one_r, cmp_r, bit_r].each { |r| allocator.free_temp(r) }
+        end
+        allocator.free_temp(l_reg)
+        allocator.free_temp(r_reg)
+        return dest
+      end
+
+      if node.name == "<=>" && node.obj && node.args.size == 1 && !user_type_defines_method?(node.obj, "<=>")
+        right_type = infer_expr_type(node.args[0])
+        l_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+        r_reg = compile_node(node.args[0], allocator, instructions, fn)
+        if is_float_type?(recv_inferred) || is_float_type?(right_type)
+          unless is_float_type?(recv_inferred)
+            conv_l = allocator.alloc_temp
+            instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::FcvtSW.value, conv_l, l_reg, 1_u8)
+            allocator.free_temp(l_reg)
+            l_reg = conv_l
+          end
+          unless is_float_type?(right_type)
+            conv_r = allocator.alloc_temp
+            instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::FcvtSW.value, conv_r, r_reg, 1_u8)
+            allocator.free_temp(r_reg)
+            r_reg = conv_r
+          end
+          diff_r = allocator.alloc_temp
+          zero_r = allocator.alloc_temp
+          lt_r = allocator.alloc_temp
+          gt_r = allocator.alloc_temp
+          instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::Fsub.value, diff_r, l_reg, r_reg)
+          instructions << Instruction.encode_load_int(zero_r, 0_u16)
+          instructions << Instruction.encode_cmp(CompareSubOp::Gt, gt_r, diff_r, zero_r)
+          instructions << Instruction.encode_cmp(CompareSubOp::Lt, lt_r, diff_r, zero_r)
+          instructions << Instruction.encode_rrr(Opcode::Sub, SubSubOp::SubI32.value, dest, gt_r, lt_r)
+          [diff_r, zero_r, lt_r, gt_r].each { |r| allocator.free_temp(r) }
+        else
+          seq_base = allocator.alloc_contiguous(2)
+          instructions << Instruction.encode_abc(Opcode::Move, seq_base, l_reg, 0_u8)
+          instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, r_reg, 0_u8)
+          instructions << Instruction.new(Instruction.call_native_raw(dest, seq_base, NativeId::SpaceshipCmp))
+          allocator.free_temp(seq_base)
+          allocator.free_temp((seq_base + 1).to_u8)
+        end
+        allocator.free_temp(l_reg)
+        allocator.free_temp(r_reg)
+        return dest
+      end
+
+      if ["+", "-", "*", "/", "//", "%", "==", "!=", "<", "<=", ">", ">=", "&", "|", "^", "<<", ">>", "&*", "&+", "&-"].includes?(node.name) && node.obj && node.args.size == 1 && !is_collection_push && !user_type_defines_method?(node.obj, node.name)
+        left_type = recv_inferred
+        right_type = infer_expr_type(node.args[0])
+        is_string_add = (node.name == "+") && (is_string_type?(left_type) || is_string_type?(right_type))
+
         if is_string_add
-          left_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
-          right_reg = compile_node(node.args[0], allocator, instructions, fn)
+          left_reg = is_string_type?(left_type) ? compile_node(node.obj.not_nil!, allocator, instructions, fn) : compile_interpolated_piece(node.obj.not_nil!, allocator, instructions, fn)
+          right_reg = is_string_type?(right_type) ? compile_node(node.args[0], allocator, instructions, fn) : compile_interpolated_piece(node.args[0], allocator, instructions, fn)
           seq_base = allocator.alloc_contiguous(2)
           instructions << Instruction.encode_abc(Opcode::Move, seq_base, left_reg, 0_u8)
           instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, right_reg, 0_u8)
@@ -121,15 +269,116 @@ module Citrine
           return dest
         end
 
+        if (node.name == "+" || node.name == "-") && left_type && left_type.starts_with?("Pointer")
+          ptr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+          rhs_reg = compile_node(node.args[0], allocator, instructions, fn)
+          stride = pointer_element_stride(left_type)
+          if node.name == "-" && right_type && right_type.starts_with?("Pointer")
+            diff_reg = allocator.alloc_temp
+            instructions << Instruction.encode_rrr(Opcode::Sub, SubSubOp::SubI32.value, diff_reg, ptr_reg, rhs_reg)
+            if stride == 1
+              instructions << Instruction.encode_abc(Opcode::Move, dest, diff_reg, 0_u8)
+            else
+              st_reg = allocator.alloc_temp
+              instructions << Instruction.encode_load_int(st_reg, stride.to_u16)
+              instructions << Instruction.encode_rrr(Opcode::DivMod, DivModSubOp::DivS32.value, dest, diff_reg, st_reg)
+              allocator.free_temp(st_reg)
+            end
+            allocator.free_temp(diff_reg)
+          else
+            delta_reg = if stride == 1
+                          rhs_reg
+                        else
+                          dr = allocator.alloc_temp
+                          st_reg = allocator.alloc_temp
+                          instructions << Instruction.encode_load_int(st_reg, stride.to_u16)
+                          instructions << Instruction.encode_rrr(Opcode::Mul, MulSubOp::MulLo.value, dr, rhs_reg, st_reg)
+                          allocator.free_temp(st_reg)
+                          dr
+                        end
+            p_op = node.name == "+" ? Opcode::Add : Opcode::Sub
+            p_sub = node.name == "+" ? AddSubOp::AddI32.value : SubSubOp::SubI32.value
+            instructions << Instruction.encode_rrr(p_op, p_sub, dest, ptr_reg, delta_reg)
+            allocator.free_temp(delta_reg) if delta_reg != rhs_reg
+          end
+          allocator.free_temp(ptr_reg)
+          allocator.free_temp(rhs_reg)
+          return dest
+        end
+
         if (node.name == "/" || node.name == "//" || node.name == "%") && node.args[0].is_a?(Crystal::NumberLiteral)
           num_str = node.args[0].as(Crystal::NumberLiteral).value
-          if num_str == "0" || num_str == "0.0"
+          if num_str == "0" || num_str == "0.0" || num_str == "0.0_f32"
             compile_error("Division by zero is undefined", node)
           end
         end
 
         left_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
         right_reg = compile_node(node.args[0], allocator, instructions, fn)
+
+        if (node.name == "==" || node.name == "!=")
+          if is_nilable_int_type?(left_type) && (node.args[0].is_a?(Crystal::NilLiteral) || right_type == "Nil")
+            instructions << Instruction.encode_r_imm(Opcode::LoadImm, LoadImmSubOp::Upper16.value, right_reg, 0x8000_u16)
+          elsif is_nilable_int_type?(right_type) && (node.obj.is_a?(Crystal::NilLiteral) || left_type == "Nil")
+            instructions << Instruction.encode_r_imm(Opcode::LoadImm, LoadImmSubOp::Upper16.value, left_reg, 0x8000_u16)
+          end
+        end
+
+        # Single-precision IEEE-754 COP1 Float32 arithmetic & relational comparisons
+        if (is_float_type?(left_type) || is_float_type?(right_type)) && ["+", "-", "*", "/", "==", "!=", "<", "<=", ">", ">="].includes?(node.name)
+          if !is_float_type?(left_type)
+            conv_l = allocator.alloc_temp
+            if is_ambiguous_number_type?(left_type)
+              emit_number_to_float32(conv_l, left_reg, allocator, instructions)
+            else
+              instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::FcvtSW.value, conv_l, left_reg, 1_u8)
+            end
+            allocator.free_temp(left_reg)
+            left_reg = conv_l
+          end
+          if !is_float_type?(right_type)
+            conv_r = allocator.alloc_temp
+            if is_ambiguous_number_type?(right_type)
+              emit_number_to_float32(conv_r, right_reg, allocator, instructions)
+            else
+              instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::FcvtSW.value, conv_r, right_reg, 1_u8)
+            end
+            allocator.free_temp(right_reg)
+            right_reg = conv_r
+          end
+
+          case node.name
+          when "+"
+            instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::Fadd.value, dest, left_reg, right_reg)
+          when "-"
+            instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::Fsub.value, dest, left_reg, right_reg)
+          when "*"
+            instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::Fmul.value, dest, left_reg, right_reg)
+          when "/"
+            instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::Fdiv.value, dest, left_reg, right_reg)
+          else
+            # Relational float compare via normalized COP1 difference (diff = left -_f right; -0.0 flushed to +0.0)
+            diff_reg = allocator.alloc_temp
+            zero_reg = allocator.alloc_temp
+            instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::Fsub.value, diff_reg, left_reg, right_reg)
+            instructions << Instruction.encode_load_int(zero_reg, 0_u16)
+            cmp_sub = case node.name
+                      when "==" then CompareSubOp::Eq
+                      when "!=" then CompareSubOp::Ne
+                      when "<"  then CompareSubOp::Lt
+                      when "<=" then CompareSubOp::Le
+                      when ">"  then CompareSubOp::Gt
+                      else           CompareSubOp::Ge
+                      end
+            instructions << Instruction.encode_cmp(cmp_sub, dest, diff_reg, zero_reg)
+            allocator.free_temp(diff_reg)
+            allocator.free_temp(zero_reg)
+          end
+          allocator.free_temp(left_reg)
+          allocator.free_temp(right_reg)
+          return dest
+        end
+
         op, subop = case node.name
                     when "+", "&+" then {Opcode::Add, AddSubOp::AddI32.value}
                     when "-", "&-" then {Opcode::Sub, SubSubOp::SubI32.value}
@@ -153,18 +402,91 @@ module Citrine
         allocator.free_temp(left_reg)
         allocator.free_temp(right_reg)
         return dest
-      elsif node.name == "!" && node.obj
+      elsif node.name == "!" && node.obj && node.args.empty?
         inner_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+        if is_always_truthy_type?(recv_inferred)
+          allocator.free_temp(inner_reg)
+          instructions << Instruction.encode_load_bool(dest, false)
+          return dest
+        end
         false_reg = allocator.alloc_temp
-        instructions << Instruction.encode_load_bool(false_reg, false)
+        if is_nilable_int_type?(recv_inferred)
+          instructions << Instruction.encode_r_imm(Opcode::LoadImm, LoadImmSubOp::Upper16.value, false_reg, 0x8000_u16)
+        else
+          instructions << Instruction.encode_load_bool(false_reg, false)
+        end
         instructions << Instruction.encode_cmp(CompareSubOp::Eq, dest, inner_reg, false_reg)
         allocator.free_temp(inner_reg)
         allocator.free_temp(false_reg)
         return dest
+      elsif ["even?", "odd?", "zero?", "positive?", "negative?", "sign"].includes?(node.name) && node.obj && node.args.empty? && !user_type_defines_method?(node.obj, node.name)
+        val_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+        if is_float_type?(recv_inferred)
+          zero_r = allocator.alloc_temp
+          diff_r = allocator.alloc_temp
+          instructions << Instruction.encode_load_int(zero_r, 0_u16)
+          instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::Fsub.value, diff_r, val_reg, zero_r)
+          case node.name
+          when "zero?"     then instructions << Instruction.encode_cmp(CompareSubOp::Eq, dest, diff_r, zero_r)
+          when "positive?" then instructions << Instruction.encode_cmp(CompareSubOp::Gt, dest, diff_r, zero_r)
+          when "negative?" then instructions << Instruction.encode_cmp(CompareSubOp::Lt, dest, diff_r, zero_r)
+          when "sign"
+            gt_r = allocator.alloc_temp
+            lt_r = allocator.alloc_temp
+            instructions << Instruction.encode_cmp(CompareSubOp::Gt, gt_r, diff_r, zero_r)
+            instructions << Instruction.encode_cmp(CompareSubOp::Lt, lt_r, diff_r, zero_r)
+            instructions << Instruction.encode_rrr(Opcode::Sub, SubSubOp::SubI32.value, dest, gt_r, lt_r)
+            allocator.free_temp(gt_r)
+            allocator.free_temp(lt_r)
+          else
+            instructions << Instruction.encode_load_bool(dest, false)
+          end
+          allocator.free_temp(zero_r)
+          allocator.free_temp(diff_r)
+        else
+          zero_r = allocator.alloc_temp
+          instructions << Instruction.encode_load_int(zero_r, 0_u16)
+          case node.name
+          when "even?"
+            one_r = allocator.alloc_temp
+            bit_r = allocator.alloc_temp
+            instructions << Instruction.encode_load_int(one_r, 1_u16)
+            instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::And.value, bit_r, val_reg, one_r)
+            instructions << Instruction.encode_cmp(CompareSubOp::Eq, dest, bit_r, zero_r)
+            allocator.free_temp(one_r)
+            allocator.free_temp(bit_r)
+          when "odd?"
+            one_r = allocator.alloc_temp
+            instructions << Instruction.encode_load_int(one_r, 1_u16)
+            instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::And.value, dest, val_reg, one_r)
+            allocator.free_temp(one_r)
+          when "zero?"
+            instructions << Instruction.encode_cmp(CompareSubOp::Eq, dest, val_reg, zero_r)
+          when "positive?"
+            instructions << Instruction.encode_cmp(CompareSubOp::Gt, dest, val_reg, zero_r)
+          when "negative?"
+            instructions << Instruction.encode_cmp(CompareSubOp::Lt, dest, val_reg, zero_r)
+          when "sign"
+            gt_r = allocator.alloc_temp
+            lt_r = allocator.alloc_temp
+            instructions << Instruction.encode_cmp(CompareSubOp::Gt, gt_r, val_reg, zero_r)
+            instructions << Instruction.encode_cmp(CompareSubOp::Lt, lt_r, val_reg, zero_r)
+            instructions << Instruction.encode_rrr(Opcode::Sub, SubSubOp::SubI32.value, dest, gt_r, lt_r)
+            allocator.free_temp(gt_r)
+            allocator.free_temp(lt_r)
+          end
+          allocator.free_temp(zero_r)
+        end
+        allocator.free_temp(val_reg)
+        return dest
       elsif node.name == "nil?" && node.obj
         obj_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
         nil_reg = allocator.alloc_temp
-        instructions << Instruction.encode_load_nil(nil_reg)
+        if is_nilable_int_type?(recv_inferred)
+          instructions << Instruction.encode_r_imm(Opcode::LoadImm, LoadImmSubOp::Upper16.value, nil_reg, 0x8000_u16)
+        else
+          instructions << Instruction.encode_load_nil(nil_reg)
+        end
         instructions << Instruction.encode_cmp(CompareSubOp::Eq, dest, obj_reg, nil_reg)
         allocator.free_temp(obj_reg)
         allocator.free_temp(nil_reg)
@@ -176,8 +498,220 @@ module Citrine
         return dest
       elsif node.name == "-" && node.obj && node.args.empty?
         inner_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
-        instructions << Instruction.encode_rrr(Opcode::Sub, SubSubOp::NegI32.value, dest, inner_reg, 0_u8)
+        if is_float_type?(recv_inferred)
+          instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::Fneg.value, dest, inner_reg, 0_u8)
+        else
+          instructions << Instruction.encode_rrr(Opcode::Sub, SubSubOp::NegI32.value, dest, inner_reg, 0_u8)
+        end
         allocator.free_temp(inner_reg)
+        return dest
+      elsif node.name == "+" && node.obj && node.args.empty?
+        inner_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+        instructions << Instruction.encode_abc(Opcode::Move, dest, inner_reg, 0_u8)
+        allocator.free_temp(inner_reg)
+        return dest
+      elsif node.name == "abs" && node.obj && node.args.empty?
+        inner_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+        if is_float_type?(recv_inferred)
+          instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::Fabs.value, dest, inner_reg, 0_u8)
+        else
+          instructions << Instruction.encode_abc(Opcode::Move, dest, inner_reg, 0_u8)
+          zero_reg = allocator.alloc_temp
+          cmp_reg = allocator.alloc_temp
+          instructions << Instruction.encode_load_int(zero_reg, 0_u16)
+          instructions << Instruction.encode_cmp(CompareSubOp::Lt, cmp_reg, dest, zero_reg)
+          skip_j = instructions.size
+          instructions << Instruction.encode_jump_if_false(cmp_reg, 0_i16)
+          instructions << Instruction.encode_rrr(Opcode::Sub, SubSubOp::NegI32.value, dest, dest, 0_u8)
+          instructions[skip_j] = Instruction.encode_jump_if_false(cmp_reg, (instructions.size - skip_j - 1).to_i16)
+          allocator.free_temp(zero_reg)
+          allocator.free_temp(cmp_reg)
+        end
+        allocator.free_temp(inner_reg)
+        return dest
+      elsif ["round", "floor", "ceil", "trunc"].includes?(node.name) && node.obj && node.args.empty? && !user_type_defines_method?(node.obj, node.name)
+        inner_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+        if is_float_type?(recv_inferred)
+          case node.name
+          when "trunc"
+            int_r = allocator.alloc_temp
+            instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::FcvtSW.value, int_r, inner_reg, 0_u8)
+            instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::FcvtSW.value, dest, int_r, 1_u8)
+            allocator.free_temp(int_r)
+          when "round"
+            half_c = add_constant(ConstValue.new(ConstType::Float32, float_val: 0.5_f32))
+            half_r = allocator.alloc_temp
+            zero_r = allocator.alloc_temp
+            diff_r = allocator.alloc_temp
+            cmp_r = allocator.alloc_temp
+            adj_r = allocator.alloc_temp
+            int_r = allocator.alloc_temp
+            instructions << Instruction.encode_ab_imm(Opcode::LoadConst, half_r, half_c.to_u16)
+            instructions << Instruction.encode_load_int(zero_r, 0_u16)
+            instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::Fsub.value, diff_r, inner_reg, zero_r)
+            instructions << Instruction.encode_cmp(CompareSubOp::Lt, cmp_r, diff_r, zero_r)
+            j_pos = instructions.size
+            instructions << Instruction.encode_jump_if_false(cmp_r, 0_i16)
+            instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::Fsub.value, adj_r, inner_reg, half_r)
+            j_done = instructions.size
+            instructions << Instruction.encode_branch(Opcode::Jump, 0_u8, 0_i16)
+            instructions[j_pos] = Instruction.encode_jump_if_false(cmp_r, (instructions.size - j_pos - 1).to_i16)
+            instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::Fadd.value, adj_r, inner_reg, half_r)
+            instructions[j_done] = Instruction.encode_branch(Opcode::Jump, 0_u8, (instructions.size - j_done - 1).to_i16)
+            instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::FcvtSW.value, int_r, adj_r, 0_u8)
+            instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::FcvtSW.value, dest, int_r, 1_u8)
+            [half_r, zero_r, diff_r, cmp_r, adj_r, int_r].each { |r| allocator.free_temp(r) }
+          when "floor", "ceil"
+            one_c = add_constant(ConstValue.new(ConstType::Float32, float_val: 1.0_f32))
+            one_r = allocator.alloc_temp
+            zero_r = allocator.alloc_temp
+            int_r = allocator.alloc_temp
+            diff_r = allocator.alloc_temp
+            cmp_r = allocator.alloc_temp
+            instructions << Instruction.encode_ab_imm(Opcode::LoadConst, one_r, one_c.to_u16)
+            instructions << Instruction.encode_load_int(zero_r, 0_u16)
+            instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::FcvtSW.value, int_r, inner_reg, 0_u8)
+            instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::FcvtSW.value, dest, int_r, 1_u8)
+            instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::Fsub.value, diff_r, inner_reg, dest)
+            if node.name == "floor"
+              instructions << Instruction.encode_cmp(CompareSubOp::Lt, cmp_r, diff_r, zero_r)
+              j_ok = instructions.size
+              instructions << Instruction.encode_jump_if_false(cmp_r, 0_i16)
+              instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::Fsub.value, dest, dest, one_r)
+              instructions[j_ok] = Instruction.encode_jump_if_false(cmp_r, (instructions.size - j_ok - 1).to_i16)
+            else
+              instructions << Instruction.encode_cmp(CompareSubOp::Gt, cmp_r, diff_r, zero_r)
+              j_ok = instructions.size
+              instructions << Instruction.encode_jump_if_false(cmp_r, 0_i16)
+              instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::Fadd.value, dest, dest, one_r)
+              instructions[j_ok] = Instruction.encode_jump_if_false(cmp_r, (instructions.size - j_ok - 1).to_i16)
+            end
+            [one_r, zero_r, int_r, diff_r, cmp_r].each { |r| allocator.free_temp(r) }
+          end
+        else
+          instructions << Instruction.encode_abc(Opcode::Move, dest, inner_reg, 0_u8)
+        end
+        allocator.free_temp(inner_reg)
+        return dest
+      elsif (obj_str == "Math" || obj_str == "Citrine::Math") && ["sqrt", "sin", "cos", "tan", "abs"].includes?(node.name) && node.args.size == 1
+        arg_t = infer_expr_type(node.args[0])
+        arg_reg = compile_node(node.args[0], allocator, instructions, fn)
+        if node.name == "abs" && !is_float_type?(arg_t)
+          instructions << Instruction.encode_abc(Opcode::Move, dest, arg_reg, 0_u8)
+          zero_reg = allocator.alloc_temp
+          cmp_reg = allocator.alloc_temp
+          instructions << Instruction.encode_load_int(zero_reg, 0_u16)
+          instructions << Instruction.encode_cmp(CompareSubOp::Lt, cmp_reg, dest, zero_reg)
+          skip_j = instructions.size
+          instructions << Instruction.encode_jump_if_false(cmp_reg, 0_i16)
+          instructions << Instruction.encode_rrr(Opcode::Sub, SubSubOp::NegI32.value, dest, dest, 0_u8)
+          instructions[skip_j] = Instruction.encode_jump_if_false(cmp_reg, (instructions.size - skip_j - 1).to_i16)
+          allocator.free_temp(zero_reg)
+          allocator.free_temp(cmp_reg)
+          allocator.free_temp(arg_reg)
+          return dest
+        end
+        unless is_float_type?(arg_t)
+          conv = allocator.alloc_temp
+          instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::FcvtSW.value, conv, arg_reg, 1_u8)
+          allocator.free_temp(arg_reg)
+          arg_reg = conv
+        end
+        case node.name
+        when "sqrt"
+          instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::Fsqrt.value, dest, arg_reg, 0_u8)
+        when "abs"
+          instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::Fabs.value, dest, arg_reg, 0_u8)
+        when "sin"
+          instr_val = Instruction.call_native_raw(dest, arg_reg, NativeId.from_value(205_u16))
+          instructions << Instruction.new(instr_val)
+        when "cos"
+          instr_val = Instruction.call_native_raw(dest, arg_reg, NativeId.from_value(206_u16))
+          instructions << Instruction.new(instr_val)
+        when "tan"
+          instr_val = Instruction.call_native_raw(dest, arg_reg, NativeId::MathTan)
+          instructions << Instruction.new(instr_val)
+        end
+        allocator.free_temp(arg_reg)
+        return dest
+      elsif (obj_str == "Math" || obj_str == "Citrine::Math") && ["atan2", "hypot", "min", "max"].includes?(node.name) && node.args.size == 2
+        t0 = infer_expr_type(node.args[0])
+        t1 = infer_expr_type(node.args[1])
+        r0 = compile_node(node.args[0], allocator, instructions, fn)
+        r1 = compile_node(node.args[1], allocator, instructions, fn)
+        if node.name == "min" || node.name == "max"
+          is_flt = is_float_type?(t0) || is_float_type?(t1)
+          if is_flt
+            unless is_float_type?(t0)
+              c0 = allocator.alloc_temp
+              instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::FcvtSW.value, c0, r0, 1_u8)
+              allocator.free_temp(r0)
+              r0 = c0
+            end
+            unless is_float_type?(t1)
+              c1 = allocator.alloc_temp
+              instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::FcvtSW.value, c1, r1, 1_u8)
+              allocator.free_temp(r1)
+              r1 = c1
+            end
+            diff_r = allocator.alloc_temp
+            zero_r = allocator.alloc_temp
+            cmp_r = allocator.alloc_temp
+            instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::Fsub.value, diff_r, r0, r1)
+            instructions << Instruction.encode_load_int(zero_r, 0_u16)
+            instructions << Instruction.encode_cmp(node.name == "min" ? CompareSubOp::Le : CompareSubOp::Ge, cmp_r, diff_r, zero_r)
+            instructions << Instruction.encode_abc(Opcode::Move, dest, r0, 0_u8)
+            j_keep = instructions.size
+            instructions << Instruction.encode_jump_if_true(cmp_r, 0_i16)
+            instructions << Instruction.encode_abc(Opcode::Move, dest, r1, 0_u8)
+            instructions[j_keep] = Instruction.encode_jump_if_true(cmp_r, (instructions.size - j_keep - 1).to_i16)
+            [diff_r, zero_r, cmp_r].each { |r| allocator.free_temp(r) }
+          else
+            cmp_r = allocator.alloc_temp
+            instructions << Instruction.encode_cmp(node.name == "min" ? CompareSubOp::Le : CompareSubOp::Ge, cmp_r, r0, r1)
+            instructions << Instruction.encode_abc(Opcode::Move, dest, r0, 0_u8)
+            j_keep = instructions.size
+            instructions << Instruction.encode_jump_if_true(cmp_r, 0_i16)
+            instructions << Instruction.encode_abc(Opcode::Move, dest, r1, 0_u8)
+            instructions[j_keep] = Instruction.encode_jump_if_true(cmp_r, (instructions.size - j_keep - 1).to_i16)
+            allocator.free_temp(cmp_r)
+          end
+          allocator.free_temp(r0)
+          allocator.free_temp(r1)
+          return dest
+        end
+
+        unless is_float_type?(t0)
+          c0 = allocator.alloc_temp
+          instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::FcvtSW.value, c0, r0, 1_u8)
+          allocator.free_temp(r0)
+          r0 = c0
+        end
+        unless is_float_type?(t1)
+          c1 = allocator.alloc_temp
+          instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::FcvtSW.value, c1, r1, 1_u8)
+          allocator.free_temp(r1)
+          r1 = c1
+        end
+        if node.name == "atan2"
+          seq_base = allocator.alloc_contiguous(2)
+          instructions << Instruction.encode_abc(Opcode::Move, seq_base, r0, 0_u8)
+          instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, r1, 0_u8)
+          instructions << Instruction.new(Instruction.call_native_raw(dest, seq_base, NativeId::MathAtan2))
+          allocator.free_temp(seq_base)
+          allocator.free_temp((seq_base + 1).to_u8)
+        else # hypot
+          sq0 = allocator.alloc_temp
+          sq1 = allocator.alloc_temp
+          sum_r = allocator.alloc_temp
+          instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::Fmul.value, sq0, r0, r0)
+          instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::Fmul.value, sq1, r1, r1)
+          instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::Fadd.value, sum_r, sq0, sq1)
+          instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::Fsqrt.value, dest, sum_r, 0_u8)
+          [sq0, sq1, sum_r].each { |r| allocator.free_temp(r) }
+        end
+        allocator.free_temp(r0)
+        allocator.free_temp(r1)
         return dest
       elsif node.name == "~" && node.obj && node.args.empty?
         inner_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
@@ -188,23 +722,51 @@ module Citrine
         val_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
         min_reg = compile_node(node.args[0], allocator, instructions, fn)
         max_reg = compile_node(node.args[1], allocator, instructions, fn)
+        is_flt_clamp = is_float_type?(recv_inferred) || is_float_type?(infer_expr_type(node.args[0]))
 
-        instructions << Instruction.encode_abc(Opcode::Move, dest, val_reg, 0_u8)
+        if is_flt_clamp && !is_float_type?(recv_inferred)
+          if is_ambiguous_number_type?(recv_inferred)
+            emit_number_to_float32(dest, val_reg, allocator, instructions)
+          else
+            instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::FcvtSW.value, dest, val_reg, 1_u8)
+          end
+        else
+          instructions << Instruction.encode_abc(Opcode::Move, dest, val_reg, 0_u8)
+        end
 
-        # If dest < min_reg -> dest = min_reg
         cmp_reg = allocator.alloc_temp
-        instructions << Instruction.encode_cmp(CompareSubOp::Lt, cmp_reg, dest, min_reg)
-        skip_min_j = instructions.size
-        instructions << Instruction.encode_branch(Opcode::BranchZ, cmp_reg, 0_i16)
-        instructions << Instruction.encode_abc(Opcode::Move, dest, min_reg, 0_u8)
-        instructions[skip_min_j] = Instruction.encode_branch(Opcode::BranchZ, cmp_reg, (instructions.size - skip_min_j - 1).to_i16)
+        if is_flt_clamp
+          diff_reg = allocator.alloc_temp
+          zero_reg = allocator.alloc_temp
+          instructions << Instruction.encode_load_int(zero_reg, 0_u16)
+          instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::Fsub.value, diff_reg, dest, min_reg)
+          instructions << Instruction.encode_cmp(CompareSubOp::Lt, cmp_reg, diff_reg, zero_reg)
+          skip_min_j = instructions.size
+          instructions << Instruction.encode_jump_if_false(cmp_reg, 0_i16)
+          instructions << Instruction.encode_abc(Opcode::Move, dest, min_reg, 0_u8)
+          instructions[skip_min_j] = Instruction.encode_jump_if_false(cmp_reg, (instructions.size - skip_min_j - 1).to_i16)
 
-        # If dest > max_reg -> dest = max_reg
-        instructions << Instruction.encode_cmp(CompareSubOp::Gt, cmp_reg, dest, max_reg)
-        skip_max_j = instructions.size
-        instructions << Instruction.encode_branch(Opcode::BranchZ, cmp_reg, 0_i16)
-        instructions << Instruction.encode_abc(Opcode::Move, dest, max_reg, 0_u8)
-        instructions[skip_max_j] = Instruction.encode_branch(Opcode::BranchZ, cmp_reg, (instructions.size - skip_max_j - 1).to_i16)
+          instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::Fsub.value, diff_reg, dest, max_reg)
+          instructions << Instruction.encode_cmp(CompareSubOp::Gt, cmp_reg, diff_reg, zero_reg)
+          skip_max_j = instructions.size
+          instructions << Instruction.encode_jump_if_false(cmp_reg, 0_i16)
+          instructions << Instruction.encode_abc(Opcode::Move, dest, max_reg, 0_u8)
+          instructions[skip_max_j] = Instruction.encode_jump_if_false(cmp_reg, (instructions.size - skip_max_j - 1).to_i16)
+          allocator.free_temp(diff_reg)
+          allocator.free_temp(zero_reg)
+        else
+          instructions << Instruction.encode_cmp(CompareSubOp::Lt, cmp_reg, dest, min_reg)
+          skip_min_j = instructions.size
+          instructions << Instruction.encode_jump_if_false(cmp_reg, 0_i16)
+          instructions << Instruction.encode_abc(Opcode::Move, dest, min_reg, 0_u8)
+          instructions[skip_min_j] = Instruction.encode_jump_if_false(cmp_reg, (instructions.size - skip_min_j - 1).to_i16)
+
+          instructions << Instruction.encode_cmp(CompareSubOp::Gt, cmp_reg, dest, max_reg)
+          skip_max_j = instructions.size
+          instructions << Instruction.encode_jump_if_false(cmp_reg, 0_i16)
+          instructions << Instruction.encode_abc(Opcode::Move, dest, max_reg, 0_u8)
+          instructions[skip_max_j] = Instruction.encode_jump_if_false(cmp_reg, (instructions.size - skip_max_j - 1).to_i16)
+        end
 
         allocator.free_temp(cmp_reg)
         allocator.free_temp(max_reg)
@@ -213,13 +775,41 @@ module Citrine
         return dest
       end
 
-      # Number conversions: .to_i, .to_i32, .to_i64, .to_u8, .to_u16, .to_u32, .to_u64, .to_f, .to_f32, .to_f64
-      if ["to_i", "to_i32", "to_i64", "to_u8", "to_u16", "to_u32", "to_u64", "to_f", "to_f32", "to_f64"].includes?(node.name) && node.obj && node.args.empty?
+      # Float32.from_bits(u32) / val.unsafe_as(Float32) / val.unsafe_as(Int32 | UInt32)
+      if ((obj_str == "Float32" || obj_str == "Float") && node.name == "from_bits" && node.args.size == 1) ||
+         (node.name == "unsafe_as" && node.obj && node.args.size == 1)
+        src_expr = node.name == "unsafe_as" ? node.obj.not_nil! : node.args[0]
+        src_reg = compile_node(src_expr, allocator, instructions, fn)
+        instructions << Instruction.encode_abc(Opcode::Move, dest, src_reg, 0_u8)
+        allocator.free_temp(src_reg)
+        return dest
+      end
+
+      # Number & String conversions: .to_i, .to_i32, .to_i64, .to_u8, .to_u16, .to_u32, .to_u64, .to_f, .to_f32, .to_f64
+      if ["to_i", "to_i8", "to_i16", "to_i32", "to_i64", "to_u8", "to_u16", "to_u32", "to_u64", "to_f", "to_f32", "to_f64"].includes?(node.name) && node.obj && node.args.empty? && !user_type_defines_method?(node.obj, node.name)
         obj_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
-        if ["to_i", "to_i32", "to_i64", "to_u8", "to_u16", "to_u32", "to_u64"].includes?(node.name)
-          instructions << Instruction.encode_abc(Opcode::FloatAlu, dest, obj_reg, 0_u8, subop: FloatAluSubOp::FcvtSW.value)
+        if is_string_type?(recv_inferred)
+          conv_op = ["to_f", "to_f32", "to_f64"].includes?(node.name) ? NativeId::StringToF : NativeId::StringToI
+          seq_base = allocator.alloc_contiguous(1)
+          instructions << Instruction.encode_abc(Opcode::Move, seq_base, obj_reg, 0_u8)
+          instructions << Instruction.new(Instruction.call_native_raw(dest, seq_base, conv_op))
+          allocator.free_temp(seq_base)
+        elsif ["to_f", "to_f32", "to_f64"].includes?(node.name)
+          if is_float_type?(recv_inferred)
+            instructions << Instruction.encode_abc(Opcode::Move, dest, obj_reg, 0_u8)
+          elsif is_ambiguous_number_type?(recv_inferred)
+            emit_number_to_float32(dest, obj_reg, allocator, instructions)
+          else
+            instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::FcvtSW.value, dest, obj_reg, 1_u8)
+          end
         else
-          instructions << Instruction.encode_abc(Opcode::Move, dest, obj_reg, 0_u8)
+          if is_float_type?(recv_inferred)
+            instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::FcvtSW.value, dest, obj_reg, 0_u8)
+          elsif is_ambiguous_number_type?(recv_inferred)
+            emit_number_to_int32(dest, obj_reg, allocator, instructions)
+          else
+            instructions << Instruction.encode_abc(Opcode::Move, dest, obj_reg, 0_u8)
+          end
         end
         allocator.free_temp(obj_reg)
         return dest
@@ -238,6 +828,12 @@ module Citrine
         return compile_spawn(node, allocator, instructions, fn)
       end
 
+      # PS2 Hardware Peripherals, File/Dir I/O, MemCard, HDD/USB FAT32, FireWire, and SMAP Net/Sockets
+      # (Must run before `compile_concurrency_call` so `UDPSocket#receive` / `TCPSocket#send` are not treated as Channel ops)
+      if periph_dest = compile_peripheral_call(node, allocator, instructions, fn, dest, obj_str)
+        return periph_dest
+      end
+
       # Concurrency calls (yield, Channel.new, send, receive, try_receive, size, capacity)
       if conc_dest = compile_concurrency_call(node, allocator, instructions, fn, dest, obj_str)
         return conc_dest
@@ -250,7 +846,16 @@ module Citrine
 
       # Native API Calls (Citrine.draw_rectangle, GL.begin, etc.)
       is_gl_obj = obj_str == "Citrine::GL" || obj_str == "GL"
-      is_pad_obj = obj_str == "Citrine" || obj_str.empty? || is_gl_obj || obj_str.includes?("VirtualPad") || obj_str.includes?("VU0") || obj_str.includes?("Audio") || obj_str.includes?("Compute") || obj_str.includes?("Shader") || obj_str.includes?("Draw2D") || obj_str.includes?("Draw3D")
+      is_audio_mod = obj_str == "Audio" || obj_str == "Citrine::Audio"
+      ns_has_crystal_def = obj_str.empty? && @current_method_name != node.name && (cur_ns = @current_namespace) && @function_indices.has_key?("#{cur_ns}.#{node.name}")
+      audio_has_crystal_def = is_audio_mod && (@function_indices.has_key?("Citrine::Audio.#{node.name}") || @function_indices.has_key?("Audio.#{node.name}"))
+      is_pad_obj = obj_str == "Citrine" || (obj_str.empty? && !ns_has_crystal_def) || is_gl_obj ||
+                   obj_str.ends_with?("VirtualPad") || obj_str.ends_with?("VU0") ||
+                   (is_audio_mod && (!audio_has_crystal_def || node.name == "free_memory" || node.name == "get_free_memory")) ||
+                   obj_str == "Compute" || obj_str == "Citrine::Compute" ||
+                   obj_str == "Shader" || obj_str == "Citrine::Shader" ||
+                   obj_str == "Draw2D" || obj_str == "Citrine::Draw2D" ||
+                   obj_str == "Draw3D" || obj_str == "Citrine::Draw3D"
       if is_pad_obj
         if native_id = map_native_call(node.name, is_gl_obj)
           validate_native_call_arity(native_id, node.name, node.args.size, node)
@@ -277,8 +882,17 @@ module Citrine
             return dest
           end
 
-          # Compile args into sequential registers
+          # Compile args into sequential registers (normalizing optional tint / flip defaults for DrawTexture*)
           arg_regs = node.args.map { |a| compile_node(a, allocator, instructions, fn) }
+          if native_id == NativeId::DrawTexture && arg_regs.size == 3
+            arg_regs << emit_int32_const_reg(-1, allocator, instructions) # 0xFFFFFFFF Color::White
+          elsif native_id == NativeId::DrawTextureRec && arg_regs.size == 7
+            arg_regs << emit_int32_const_reg(-1, allocator, instructions)
+          elsif native_id == NativeId::DrawTexturePro && arg_regs.size < 14
+            arg_regs << emit_int32_const_reg(0, allocator, instructions) if arg_regs.size == 11  # oy = 0.0f
+            arg_regs << emit_int32_const_reg(-1, allocator, instructions) if arg_regs.size == 12 # tint = White
+            arg_regs << emit_int32_const_reg(0, allocator, instructions) if arg_regs.size == 13  # flip_flags = 0
+          end
           base_reg = if arg_regs.empty?
                        0_u8
                      elsif arg_regs.size == 1
@@ -408,7 +1022,7 @@ module Citrine
         end
       end
 
-      has_class_method = @functions.any? { |f| f.name.ends_with?("##{node.name}") }
+      has_class_method = @instance_method_names.includes?(node.name)
       if !has_class_method
         if node.name == "x" && node.obj
           obj_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
@@ -448,6 +1062,83 @@ module Citrine
 
       # Object-Oriented Calls (Classes, super, instance methods, properties, free functions)
       compile_oop_call(node, allocator, instructions, fn, dest, obj_str)
+    end
+
+    # Converts an untyped `Number` (`Int32 | Float32`) 32-bit register to IEEE-754 `Float32`.
+    # Finite non-zero normalized `Float32` values have biased exponent `((bits >> 23) & 0xFF)` in `1..254`,
+    # whereas `Int32` values in `-8_388_608..8_388_607` have exponent bits `0` or `255` (and `0` == `0.0_f32`).
+    private def emit_number_to_float32(
+      dest : UInt8,
+      src_reg : UInt8,
+      allocator : RegisterAllocator,
+      instructions : Array(Instruction),
+    )
+      sh_r = allocator.alloc_temp
+      mask_r = allocator.alloc_temp
+      exp_r = allocator.alloc_temp
+      zero_r = allocator.alloc_temp
+      max_r = allocator.alloc_temp
+      gt_r = allocator.alloc_temp
+      lt_r = allocator.alloc_temp
+      flt_r = allocator.alloc_temp
+
+      instructions << Instruction.encode_load_int(sh_r, 23_u16)
+      instructions << Instruction.encode_load_int(mask_r, 255_u16)
+      instructions << Instruction.encode_rrr(Opcode::Shift, ShiftSubOp::Sra.value, exp_r, src_reg, sh_r)
+      instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::And.value, exp_r, exp_r, mask_r)
+      instructions << Instruction.encode_load_int(zero_r, 0_u16)
+      instructions << Instruction.encode_load_int(max_r, 255_u16)
+      instructions << Instruction.encode_cmp(CompareSubOp::Gt, gt_r, exp_r, zero_r)
+      instructions << Instruction.encode_cmp(CompareSubOp::Lt, lt_r, exp_r, max_r)
+      instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::And.value, flt_r, gt_r, lt_r)
+
+      j_conv = instructions.size
+      instructions << Instruction.encode_jump_if_false(flt_r, 0_i16)
+      instructions << Instruction.encode_abc(Opcode::Move, dest, src_reg, 0_u8)
+      j_done = instructions.size
+      instructions << Instruction.encode_branch(Opcode::Jump, 0_u8, 0_i16)
+      instructions[j_conv] = Instruction.encode_jump_if_false(flt_r, (instructions.size - j_conv - 1).to_i16)
+      instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::FcvtSW.value, dest, src_reg, 1_u8)
+      instructions[j_done] = Instruction.encode_branch(Opcode::Jump, 0_u8, (instructions.size - j_done - 1).to_i16)
+
+      [sh_r, mask_r, exp_r, zero_r, max_r, gt_r, lt_r, flt_r].each { |r| allocator.free_temp(r) }
+    end
+
+    private def emit_number_to_int32(
+      dest : UInt8,
+      src_reg : UInt8,
+      allocator : RegisterAllocator,
+      instructions : Array(Instruction),
+    )
+      sh_r = allocator.alloc_temp
+      mask_r = allocator.alloc_temp
+      exp_r = allocator.alloc_temp
+      zero_r = allocator.alloc_temp
+      max_r = allocator.alloc_temp
+      gt_r = allocator.alloc_temp
+      lt_r = allocator.alloc_temp
+      flt_r = allocator.alloc_temp
+
+      instructions << Instruction.encode_load_int(sh_r, 23_u16)
+      instructions << Instruction.encode_load_int(mask_r, 255_u16)
+      instructions << Instruction.encode_rrr(Opcode::Shift, ShiftSubOp::Sra.value, exp_r, src_reg, sh_r)
+      instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::And.value, exp_r, exp_r, mask_r)
+      instructions << Instruction.encode_load_int(zero_r, 0_u16)
+      instructions << Instruction.encode_load_int(max_r, 255_u16)
+      instructions << Instruction.encode_cmp(CompareSubOp::Gt, gt_r, exp_r, zero_r)
+      instructions << Instruction.encode_cmp(CompareSubOp::Lt, lt_r, exp_r, max_r)
+      instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::And.value, flt_r, gt_r, lt_r)
+
+      j_keep = instructions.size
+      instructions << Instruction.encode_jump_if_false(flt_r, 0_i16)
+      instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::FcvtSW.value, dest, src_reg, 0_u8)
+      j_done = instructions.size
+      instructions << Instruction.encode_branch(Opcode::Jump, 0_u8, 0_i16)
+      instructions[j_keep] = Instruction.encode_jump_if_false(flt_r, (instructions.size - j_keep - 1).to_i16)
+      instructions << Instruction.encode_abc(Opcode::Move, dest, src_reg, 0_u8)
+      instructions[j_done] = Instruction.encode_branch(Opcode::Jump, 0_u8, (instructions.size - j_done - 1).to_i16)
+
+      [sh_r, mask_r, exp_r, zero_r, max_r, gt_r, lt_r, flt_r].each { |r| allocator.free_temp(r) }
     end
   end
 end

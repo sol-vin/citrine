@@ -1,0 +1,133 @@
+require "citrine"
+require "citrine/assets"
+
+# 21 GTA-Style Multi-Zone Disc Streaming & Full-Motion Video (.CVF) - Citrine PS2
+# Demonstrates:
+# - Pack-by-default `.PAK` (`CPA1`) archives + zero-gap `side_by_side` physical LBA layout
+# - GTA-style physical asset duplication (`replicate "shared/**"`) across `:downtown` and `:docks`
+# - Laser-head-aware `Citrine::VFS` automatically picking the nearest physical DVD replica
+# - Scoped `Citrine::Assets` lifecycle (`:downtown` vs `:docks` GS VRAM + SPU2 unloading)
+# - Sector-interleaved `Citrine::VideoStream` (`CVF1` `.cvf`) FMV cutscene playback
+# - Optional PS2 ATA HDD FAT32 transparent asset installation (`VFS.install_to_hdd`)
+
+Citrine.disc_layout do
+  pack_by_default true
+
+  zone :downtown, pack: "DOWNTOWN.PAK" do
+    place "downtown/**"
+    replicate "shared/**"
+  end
+
+  zone :docks, pack: "DOCKS.PAK" do
+    place "docks/**"
+    replicate "shared/**"
+  end
+
+  side_by_side "DOWNTOWN.PAK", "DOCKS.PAK"
+end
+
+Citrine.init_window(640, 448, "21 GTA Disc Streaming & FMV - Citrine PS2")
+Citrine.set_target_fps(60)
+
+z_downtown = Citrine.zone_id(:downtown)
+z_docks = Citrine.zone_id(:docks)
+
+active_zone_sym = :downtown
+Assets.enter_zone(z_downtown)
+
+current_model = Assets.model("downtown/tower.cbm", :downtown)
+shared_prop = Assets.model("shared/streetlamp.cbm", :downtown)
+zone_sign = Assets.texture("downtown/sign.cbt", :downtown)
+horn_sfx = Assets.sound("sfx/horn.vag", :global)
+
+fmv = VideoStream.open("fmv/intro.cvf", loop: true)
+playing_fmv = fmv.valid?
+fmv.play if playing_fmv
+
+cam = Camera3D.new(
+  position: Vector3.new(0.0_f32, 3.5_f32, 9.0_f32),
+  target: Vector3.new(0.0_f32, 1.0_f32, 0.0_f32),
+  up: Vector3.new(0.0_f32, 1.0_f32, 0.0_f32),
+  fovy: 45.0_f32,
+  projection: 0
+)
+
+spin = 0.0_f32
+
+Citrine.main_loop do
+  pad = Citrine.player(0)
+  dt = Citrine.get_delta_time
+
+  # Toggle FMV overlay with Start
+  if pad.button_pressed?(Button::Start) && fmv.valid?
+    playing_fmv = !playing_fmv
+    if playing_fmv
+      fmv.play
+    else
+      fmv.pause
+    end
+  end
+
+  # Seamless GTA-style zone transition with Triangle (zero long seeks for replicated props!)
+  if pad.button_pressed?(Button::Triangle)
+    if active_zone_sym == :downtown
+      Assets.unload_scope(:downtown)
+      active_zone_sym = :docks
+      Assets.enter_zone(z_docks)
+      current_model = Assets.model("docks/crane.cbm", :docks)
+      shared_prop = Assets.model("shared/streetlamp.cbm", :docks)
+      zone_sign = Assets.texture("docks/sign.cbt", :docks)
+    else
+      Assets.unload_scope(:docks)
+      active_zone_sym = :downtown
+      Assets.enter_zone(z_downtown)
+      current_model = Assets.model("downtown/tower.cbm", :downtown)
+      shared_prop = Assets.model("shared/streetlamp.cbm", :downtown)
+      zone_sign = Assets.texture("downtown/sign.cbt", :downtown)
+    end
+  end
+
+  # Trigger dynamic SPU2 SFX with Cross
+  if pad.button_pressed?(Button::Cross)
+    horn_sfx.play
+  end
+
+  spin += 35.0_f32 * dt
+  spin -= 360.0_f32 if spin >= 360.0_f32
+
+  if playing_fmv
+    fmv.update(dt)
+  end
+
+  prop_lba = VFS.resolve_lba("shared/streetlamp.cbm")
+  head_lba = VFS.last_optical_lba
+  vram_free = Texture.vram_free_blocks
+
+  Citrine.begin_drawing
+  Citrine.clear_background(Color.new(18, 22, 34, 255))
+
+  if playing_fmv
+    fmv.draw(80, 56, 480, 336)
+    Citrine.draw_text("CVF1 STREAMING FMV (PRESS START FOR 3D WORLD)", 64, 20, 2, Color::Yellow)
+  else
+    Citrine.begin_mode_3d(cam)
+    Citrine.draw_grid(12, 1.0_f32)
+    current_model.draw_ex(
+      Vector3.new(-1.8_f32, 0.0_f32, 0.0_f32),
+      Vector3.new(0.0_f32, 1.0_f32, 0.0_f32),
+      spin,
+      Vector3.new(1.0_f32, 1.0_f32, 1.0_f32),
+      Color::White
+    )
+    shared_prop.draw(Vector3.new(2.0_f32, 0.0_f32, 0.5_f32), 1.0_f32, Color::Cyan)
+    Citrine.end_mode_3d
+
+    zone_sign.draw(540, 20, Color::White)
+    zone_label = active_zone_sym == :downtown ? "ZONE: DOWNTOWN.PAK" : "ZONE: DOCKS.PAK"
+    Citrine.draw_text(zone_label, 20, 18, 2, Color::Green)
+    Citrine.draw_text("HEAD LBA: #{head_lba}  REPLICA LBA: #{prop_lba}", 20, 44, 1, Color::Cyan)
+    Citrine.draw_text("GS FREE BLOCKS: #{vram_free}  [TRIANGLE] SWITCH ZONE  [X] HORN  [START] FMV", 20, 416, 1, Color::LightGray)
+  end
+
+  Citrine.end_drawing
+end

@@ -83,7 +83,7 @@ module Citrine
 
       # Plays this track through the streaming music engine
       def play : Bool
-        Citrine.play_stream(@index)
+        Audio.play_music(@index)
       end
 
       # Stops playback of this track
@@ -151,7 +151,7 @@ module Citrine
 
       # Plays specified track by index
       def play(track_idx : Int32) : Bool
-        Citrine.play_stream(track_idx)
+        Audio.play_music(track_idx)
       end
 
       # Pre-formatted array of track titles
@@ -239,6 +239,21 @@ module Citrine
       property path : String
 
       def initialize(@handle : UInt32, @path : String = "")
+      end
+
+      # Loads a `.vag` SPU2 4-bit ADPCM sound effect into SPU2 RAM (`0x24000..0x1FFFFF`).
+      def self.load(path : String) : Sound
+        eff = path
+        h = Citrine.load_sound(eff)
+        if h == 0_u32 && (eff.ends_with?(".wav") || eff.ends_with?(".ogg") || eff.ends_with?(".mp3"))
+          eff = eff[0, eff.bytesize - 4] + ".vag"
+          h = Citrine.load_sound(eff)
+        end
+        Sound.new(h, eff)
+      end
+
+      def valid? : Bool
+        @handle > 0_u32
       end
 
       # Plays this sound effect with volume, pitch, and stereo panning (-1.0 to 1.0)
@@ -455,13 +470,16 @@ module Citrine
     end
 
     private def self.resolve_bus(bus : Symbol | Bus) : Bus
-      case bus
-      when Bus     then bus
-      when :master then Bus::Master
-      when :music  then Bus::Music
-      when :sfx    then Bus::SFX
-      when :voice  then Bus::Voice
-      else              Bus::Master
+      if bus.is_a?(Symbol)
+        case bus
+        when :master then Bus::Master
+        when :music  then Bus::Music
+        when :sfx    then Bus::SFX
+        when :voice  then Bus::Voice
+        else              Bus::Master
+        end
+      else
+        bus
       end
     end
 
@@ -699,46 +717,37 @@ module Citrine
 
     def self.play_music(track_or_path : Track | String | Int32, loop : Bool = true, volume : Number = 1.0) : Bool
       update_hardware_stream_volume
-      case track_or_path
-      when Track
+      if track_or_path.is_a?(Track)
         @@current_music_track = track_or_path.index
         @@music_duration = track_or_path.duration
         @@music_time = 0.0_f32
         @@music_playing = true
         @@music_paused = false
         Citrine.play_stream(track_or_path.index)
-      when String
+      elsif track_or_path.is_a?(String)
         @@music_time = 0.0_f32
         @@music_playing = true
         @@music_paused = false
         Citrine.play_stream(track_or_path)
-      when Int32
+      else
+        # Int32 track index (including track 0, where unboxed 0 == 0x00000000!)
         @@current_music_track = track_or_path
         @@music_time = 0.0_f32
         @@music_playing = true
         @@music_paused = false
         Citrine.play_stream(track_or_path)
-      else
-        false
       end
     end
 
     def self.pause_music : Bool
-      if @@music_playing && !@@music_paused
-        @@music_paused = true
-        Citrine.pause_stream
-      else
-        false
-      end
+      @@music_paused = true if @@music_playing
+      Citrine.pause_stream
     end
 
     def self.resume_music : Bool
-      if @@music_playing && @@music_paused
-        @@music_paused = false
-        Citrine.resume_stream
-      else
-        false
-      end
+      @@music_playing = true
+      @@music_paused = false
+      Citrine.resume_stream
     end
 
     def self.stop_music : Bool
@@ -804,8 +813,10 @@ module Citrine
     end
 
     def self.set_volume(vol : Int32) : Int32
-      self.master_volume = vol
-      vol
+      clamped = vol.clamp(0, 255)
+      @@master_volume = clamped.to_f32 / 255.0_f32
+      update_hardware_stream_volume
+      clamped
     end
 
     def self.play_cdda(track : Int32) : Bool

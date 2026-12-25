@@ -16,7 +16,7 @@ describe "Citrine Tier 1: MIPS R5900 Native Dispatch & AOT Codegen Suite" do
     compiler = Citrine::BytecodeCompiler.new("draw.cr")
     cbc_bytes = compiler.compile(prog)
 
-    profile = Citrine::ISO::PhaseExtractor.extract(cbc_bytes)
+    profile = Citrine::ISO::ProgramProfile.from_cbc(cbc_bytes)
     rodata = Citrine::ISO::RodataSegmentBuilder.build(profile)
     text_bytes, emitter, mips_comp = Citrine::ISO::TextSegmentBuilder.build(profile, rodata, cbc_bytes)
 
@@ -42,7 +42,7 @@ describe "Citrine Tier 1: MIPS R5900 Native Dispatch & AOT Codegen Suite" do
     compiler = Citrine::BytecodeCompiler.new("audio.cr")
     cbc_bytes = compiler.compile(prog)
 
-    profile = Citrine::ISO::PhaseExtractor.extract(cbc_bytes)
+    profile = Citrine::ISO::ProgramProfile.from_cbc(cbc_bytes)
     rodata = Citrine::ISO::RodataSegmentBuilder.build(profile)
     text_bytes, emitter, mips_comp = Citrine::ISO::TextSegmentBuilder.build(profile, rodata, cbc_bytes)
 
@@ -66,7 +66,7 @@ describe "Citrine Tier 1: MIPS R5900 Native Dispatch & AOT Codegen Suite" do
     compiler = Citrine::BytecodeCompiler.new("coll.cr")
     cbc_bytes = compiler.compile(prog)
 
-    profile = Citrine::ISO::PhaseExtractor.extract(cbc_bytes)
+    profile = Citrine::ISO::ProgramProfile.from_cbc(cbc_bytes)
     rodata = Citrine::ISO::RodataSegmentBuilder.build(profile)
     text_bytes, emitter, mips_comp = Citrine::ISO::TextSegmentBuilder.build(profile, rodata, cbc_bytes)
 
@@ -90,7 +90,7 @@ describe "Citrine Tier 1: MIPS R5900 Native Dispatch & AOT Codegen Suite" do
     compiler = Citrine::BytecodeCompiler.new("input.cr")
     cbc_bytes = compiler.compile(prog)
 
-    profile = Citrine::ISO::PhaseExtractor.extract(cbc_bytes)
+    profile = Citrine::ISO::ProgramProfile.from_cbc(cbc_bytes)
     rodata = Citrine::ISO::RodataSegmentBuilder.build(profile)
     text_bytes, emitter, mips_comp = Citrine::ISO::TextSegmentBuilder.build(profile, rodata, cbc_bytes)
 

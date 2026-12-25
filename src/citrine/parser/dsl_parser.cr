@@ -6,7 +6,9 @@ require "../ast/vm_context"
 module Citrine
   class ParsedProgram
     property defs : Hash(String, Crystal::Def)
+    property all_defs : Array(Tuple(String, Crystal::Def)) = [] of Tuple(String, Crystal::Def)
     property structs : Hash(String, Crystal::ClassDef)
+    property generic_structs : Hash(String, Crystal::ClassDef)
     property modules : Hash(String, Crystal::ModuleDef)
     property enums : Hash(String, Crystal::EnumDef)
     property top_level_nodes : Array(Crystal::ASTNode)
@@ -21,6 +23,7 @@ module Citrine
     def initialize(@filename : String? = nil)
       @defs = {} of String => Crystal::Def
       @structs = {} of String => Crystal::ClassDef
+      @generic_structs = {} of String => Crystal::ClassDef
       @modules = {} of String => Crystal::ModuleDef
       @enums = {} of String => Crystal::EnumDef
       @constants = {} of String => Crystal::ASTNode
@@ -124,6 +127,7 @@ module Citrine
               ctx.defs[fname] = node
             end
             program.defs[fname] = node
+            program.all_defs << {fname, node}
           end
         end
       when Crystal::ClassDef
@@ -135,6 +139,12 @@ module Citrine
           end
         end
         cls_names.uniq!
+        if (tvs = node.type_vars) && !tvs.empty?
+          cls_names.each do |cname|
+            program.generic_structs[cname] = node
+          end
+          return
+        end
         cls_names.each do |cname|
           if existing = program.structs[cname]?
             existing_nodes = existing.body.is_a?(Crystal::Expressions) ? existing.body.as(Crystal::Expressions).expressions : [existing.body].compact
@@ -322,7 +332,7 @@ module Citrine
     end
 
     private def handle_require(req_name : String, program : ParsedProgram)
-      if req_name == "citrine" || req_name.ends_with?("stubs/citrine") || req_name.ends_with?("stubs/citrine.cr")
+      if req_name == "citrine" || req_name == "../citrine" || req_name == "../../citrine" || req_name.ends_with?("stubs/citrine") || req_name.ends_with?("stubs/citrine.cr")
         program.loaded_requires << "citrine"
         return
       end
@@ -353,8 +363,12 @@ module Citrine
       end
 
       if target_file && File.exists?(target_file)
-        program.loaded_requires << req_name
         canon_path = File.realpath(target_file) rescue target_file
+        if canon_path.gsub('\\', '/').ends_with?("/src/stubs/citrine.cr")
+          program.loaded_requires << "citrine"
+          return
+        end
+        program.loaded_requires << req_name
         return if program.loaded_requires.includes?(canon_path)
         program.loaded_requires << canon_path
 

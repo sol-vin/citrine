@@ -65,7 +65,28 @@
       io << "/" << @pattern << "/"
     end
   end
+{% end %}
 
+module Citrine
+  # Host-compatible stub wrapper for embedded regular expression matching.
+  class LeanRegex
+    getter pattern : String
+
+    def initialize(@pattern : String)
+      @rx = ::Regex.new(@pattern)
+    end
+
+    def match?(str : String) : Bool
+      @rx.matches?(str)
+    end
+
+    def matches?(str : String) : Bool
+      @rx.matches?(str)
+    end
+  end
+end
+
+{% unless @top_level.has_constant?("Regex") %}
   # Core String extensions for regex matching and formatting.
   class String
     # Matches string against regex and returns match offset or `nil`.

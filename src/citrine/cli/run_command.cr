@@ -18,6 +18,7 @@ module Citrine
         watch = args.includes?("--watch")
         batch = args.includes?("--batch")
         host_sim = args.includes?("--host")
+        loose = args.includes?("--loose")
 
         # Extract file target if specified
         file_arg = args.reject(&.starts_with?("--")).first?
@@ -73,10 +74,11 @@ module Citrine
         end
 
         runner = Runner.new
+        Citrine::ISO::DiscManifest.current.pack_by_default = false if loose
         if watch
           runner.watch_and_reload(input_file)
         else
-          runner.run(input_file, batch_mode: batch, host_sim: host_sim)
+          runner.run(input_file, batch_mode: batch, host_sim: host_sim, loose: loose)
         end
       end
     end

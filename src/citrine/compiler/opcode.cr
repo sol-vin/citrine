@@ -791,17 +791,17 @@ module Citrine
     # Maps a native function ID to its 3-bit hardware domain (0..7)
     def self.native_domain(native_id) : UInt8
       case native_id.to_i32
-      when 10..29, 34, 100..119
+      when 10..34, 56..58, 100..111, 230..232, 237..242
         CallNativeSubOp::SysGsDraw.value # 1: Graphics & GL
-      when 35..39, 220..225
+      when 35..37, 220..229, 233..234
         CallNativeSubOp::SysSpu2Audio.value # 2: SPU2 Audio & CD-DA
-      when 40..49
+      when 40..48
         CallNativeSubOp::SysPadInput.value # 3: DualShock 2 Input
       when 90..98
         CallNativeSubOp::SysVideoPlay.value # 4: Fluorite Video
       when 60, 70, 71
         CallNativeSubOp::SysHud.value # 5: HUD & Log
-      when 120..149
+      when 53..55, 72..79, 112..149
         CallNativeSubOp::SysIoFs.value # 6: Collections & IO
       when 210..219
         CallNativeSubOp::SysUserC.value # 7: User C & Coprocessor

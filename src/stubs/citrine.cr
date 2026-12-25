@@ -2,6 +2,12 @@
 # Modular engine abstraction - require "citrine"
 
 struct Pointer(T)
+  # Frees memory block on PS2 EE managed heap (maps to `Citrine_PointerFree` on PS2).
+  def free : Nil
+    GC.free(self.as(Void*))
+    nil
+  end
+
   # Allocates memory block, yields to block, and automatically deallocates upon block exit (RAII)
   def self.open(size : Int, &block : Pointer(T) ->)
     ptr = Pointer(T).malloc(size)
@@ -258,9 +264,39 @@ struct Texture
   def initialize(@handle : UInt32, @width : Int32, @height : Int32)
   end
 
-  # Loads an image file from optical disc or host filesystem and returns a `Texture`.
+  # Loads an image file (`.cbt`, `.png`, or `.bmp`) into GS VRAM (`TBP 8960..16383`) and returns a `Texture`.
   def self.load(path : String) : Texture
-    Texture.new(Citrine.load_texture(path), 64, 64)
+    h = Citrine.load_texture(path)
+    if h == 0_u32 && (path.ends_with?(".png") || path.ends_with?(".bmp"))
+      alt = path[0, path.bytesize - 4] + ".cbt"
+      h = Citrine.load_texture(alt)
+    end
+    w = h > 0_u32 ? Citrine.texture_query(h, 1) : 0
+    ht = h > 0_u32 ? Citrine.texture_query(h, 2) : 0
+    w = 64 if h > 0_u32 && w <= 0
+    ht = 64 if h > 0_u32 && ht <= 0
+    Texture.new(h, w, ht)
+  end
+
+  # Returns the number of free 256-byte GS VRAM blocks remaining in the texture pool (`0..7424`).
+  def self.vram_free_blocks : Int32
+    Citrine.texture_query(0_u32, 7)
+  end
+
+  def valid? : Bool
+    @handle > 0_u32 && Citrine.texture_query(@handle, 0) != 0
+  end
+
+  def tbp0 : Int32
+    Citrine.texture_query(@handle, 3)
+  end
+
+  def cbp : Int32
+    Citrine.texture_query(@handle, 4)
+  end
+
+  def psm : Int32
+    Citrine.texture_query(@handle, 5)
   end
 
   # Draws this texture in 2D mode with optional rotation, origin anchor, scale, tint, and palette.
@@ -350,6 +386,45 @@ struct Sprite
   end
 end
 
+# Runtime bitmap font (`CBF1` `.cbf`) uploaded to a GS `PSMT8` glyph atlas with CSM1 alpha ramp CLUT.
+class Font
+  getter path : String
+  getter size : Int32
+  getter atlas_width : Int32
+  getter atlas_height : Int32
+  getter glyph_count : Int32
+  getter tex_handle : UInt32
+
+  def self.load(path : String) : Font
+    Font.new(path)
+  end
+
+  def initialize(@path : String, @size : Int32 = 16, @atlas_width : Int32 = 256, @atlas_height : Int32 = 256, @glyph_count : Int32 = 95, @tex_handle : UInt32 = 1_u32)
+  end
+
+  def valid? : Bool
+    @tex_handle > 0_u32 && @glyph_count > 0
+  end
+
+  def measure(text : String, target_size : Int32 = @size) : Int32
+    (text.size * target_size) // 2
+  end
+
+  def draw(text : String, x : Number, y : Number, size : Number = @size, color : Color = Color::White) : Nil
+    Citrine.draw_text(text, x.to_i32, y.to_i32, size.to_i32, color)
+    nil
+  end
+
+  def unload : Nil
+    if @tex_handle > 0_u32
+      Citrine.unload_texture(@tex_handle)
+      @tex_handle = 0_u32
+    end
+    @glyph_count = 0
+    nil
+  end
+end
+
 # Prints diagnostic string `msg` to EE SIO / SIF console.
 def debug_puts(msg : String)
   Citrine.debug_puts(msg)
@@ -427,6 +502,7 @@ module Citrine
   alias Palette = ::Palette
   alias Texture = ::Texture
   alias Sprite = ::Sprite
+  alias Font = ::Font
 
   # =========================================================================
 
@@ -646,7 +722,22 @@ module Citrine
   end
 
   # Unloads texture from GS VRAM.
-  def self.unload_texture(texture : Texture | UInt32)
+  def self.unload_texture(texture : Texture | UInt32 | Int32)
+  end
+
+  # Uploads raw texels (and optional CSM1-swizzled CLUT) directly into GS VRAM (`DMA2 GIF IMAGE`).
+  def self.upload_texture_raw(width : Int32, height : Int32, psm : Int32, pixels_ptr : Pointer(UInt8), clut_ptr : Pointer(UInt8) = Pointer(UInt8).null, bilinear : Int32 = 0) : UInt32
+    1_u32
+  end
+
+  # Updates an existing GS VRAM texture slot in-place without reallocating VRAM blocks.
+  def self.update_texture_raw(handle : UInt32 | Int32, pixels_ptr : Pointer(UInt8), clut_ptr : Pointer(UInt8) = Pointer(UInt8).null) : Int32
+    1
+  end
+
+  # Queries GS texture slot metadata (0=valid, 1=width, 2=height, 3=tbp0, 4=cbp, 5=psm, 6=blocks, 7=free_pool_blocks).
+  def self.texture_query(handle : UInt32 | Int32, field : Int32) : Int32
+    field == 7 ? 7424 : 64
   end
 
   # =========================================================================
@@ -749,8 +840,8 @@ module Citrine
     1_u32
   end
 
-  # Starts playback of audio sample `sound_id` on an available SPU2 hardware voice channel.
-  def self.play_sound(sound_id : UInt32)
+  # Starts playback of audio sample `sound_id` (or `.cas` path) on an available SPU2 hardware voice channel.
+  def self.play_sound(sound_id : UInt32 | Int32 | String)
   end
 
   # Stops playback of audio sample `sound_id`.
@@ -765,8 +856,41 @@ module Citrine
   def self.set_sound_pitch(sound_id : UInt32 | UInt16 | Int32, pitch : Float32 | Float64 | Number)
   end
 
-  # Unloads sound sample from SPU2 sound memory.
+  # Unloads sound sample from SPU2 sound memory (`0x24000..0x1FFFFF`).
   def self.unload_sound(sound_id : UInt32 | UInt16 | Int32)
+  end
+
+  # Uploads raw 16-byte-aligned ADPCM data from EE RAM to SPU2 Sound RAM (`spu_addr`).
+  def self.spu_upload_raw(spu_addr : Int32, ee_ptr : Pointer(UInt8), byte_len : Int32) : Int32
+    1
+  end
+
+  # Controls SPU2 hardware voices (0=stop, 1=play, 2=vol/pitch).
+  def self.spu_voice_control(voice : Int32, op : Int32, spu_addr : Int32, loop_addr : Int32, pitch : Int32, vol : Int32) : Int32
+    1
+  end
+
+  # Starts streaming a `.cas` ADPCM track from `start_lba` across `num_banks` 32 KB banks at `pitch_reg`.
+  def self.play_lba_stream(start_lba : Int32, num_banks : Int32, pitch_reg : Int32) : Int32
+    1
+  end
+
+  # Returns free bytes remaining in the dynamic SPU2 SFX pool (`0x24000..0x1FFFFF`).
+  def self.free_memory : Int32
+    1_949_696
+  end
+
+  # Low-level VFS / optical sector helpers
+  def self.vfs_control(op : Int32, path : String, arg : Int32) : Int32
+    0
+  end
+
+  def self.cdvd_read_sectors(lba : Int32, count : Int32, dest_ptr : Pointer(UInt8)) : Int32
+    count * 2048
+  end
+
+  def self.fs_read_chunk(path : String, offset : Int32, dest_ptr : Pointer(UInt8), count : Int32) : Int32
+    0
   end
 
   # Plays a CD-DA optical audio track (e.g. track 2..99) streaming directly from the disc drive via SPU2.
@@ -1231,6 +1355,56 @@ module Citrine
     target || path
   end
 
+  def self.bake_pack(dir : String, target : String? = nil) : String
+    target || "#{File.basename(dir.rstrip('/'))}.PAK".upcase
+  end
+
+  def self.bake_video(path : String, target : String? = nil, fps : Int32 = 15, width : Int32 = 320, height : Int32 = 224) : String
+    target || File.basename(path).sub(/\.[^.]+$/, ".cvf")
+  end
+
+  def self.bake_font(path : String, target : String? = nil, size : Int32 = 16) : String
+    target || File.basename(path).sub(/\.[^.]+$/, ".cbf")
+  end
+
+  class DiscZoneBuilder
+    def place(*paths : String); end
+    def include_files(*paths : String); end
+    def replicate(*paths : String); end
+    def duplicate(*paths : String); end
+    def side_by_side(*paths : String); end
+    def stream(*paths : String); end
+  end
+
+  class DiscLayoutBuilder
+    def pack_by_default(enabled : Bool = true); end
+    def default_pack(name : String); end
+    def loose(*paths : String); end
+    def side_by_side(*paths : String); end
+    def replicate(path : String, across : Array(Symbol) | Array(String) = [] of Symbol); end
+    def zone(name : Symbol | String, pack : String? = nil, &block : DiscZoneBuilder -> Nil)
+      b = DiscZoneBuilder.new
+      with b yield b
+    end
+    def zone(name : Symbol | String, pack : String? = nil); end
+  end
+
+  def self.disc_layout(&block : DiscLayoutBuilder -> Nil) : Nil
+    b = DiscLayoutBuilder.new
+    with b yield b
+    nil
+  end
+
+  def self.zone_id(name : Symbol | String) : Int32
+    s = name.to_s.downcase
+    h = 0x811C9DC5_u32
+    s.each_byte do |b|
+      h ^= b.to_u32
+      h &*= 0x01000193_u32
+    end
+    ((h & 0x7FFF_u32) | 1_u32).to_i32
+  end
+
   def self.album_track_count(path : String = "album_metadata.json") : Int32
     0
   end
@@ -1276,6 +1450,26 @@ end
 
 def bake_spu2_sound(path : String, target : String? = nil) : String
   Citrine.bake_spu2_sound(path, target)
+end
+
+def bake_pack(dir : String, target : String? = nil) : String
+  Citrine.bake_pack(dir, target)
+end
+
+def bake_video(path : String, target : String? = nil, fps : Int32 = 15, width : Int32 = 320, height : Int32 = 224) : String
+  Citrine.bake_video(path, target, fps, width, height)
+end
+
+def bake_font(path : String, target : String? = nil, size : Int32 = 16) : String
+  Citrine.bake_font(path, target, size)
+end
+
+def disc_layout(&block : Citrine::DiscLayoutBuilder -> Nil) : Nil
+  Citrine.disc_layout(&block)
+end
+
+def zone_id(name : Symbol | String) : Int32
+  Citrine.zone_id(name)
 end
 
 def bake_stream(path : String, target : String? = nil, bitrate : Int32 = 96_000) : String
@@ -1329,6 +1523,7 @@ require "./citrine/hardware/virtual_pad"
 require "./citrine/hardware/gif"
 require "./citrine/hardware/dma"
 require "./citrine/audio"
+require "./citrine/video"
 require "./citrine/rng"
 
 module Citrine

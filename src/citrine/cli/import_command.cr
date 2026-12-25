@@ -81,19 +81,30 @@ module Citrine
           return
         end
 
-        out_path = extract_opt(args, "-o") || "#{File.basename(input, File.extname(input))}.pss"
+        out_path = extract_opt(args, "-o") || "#{File.basename(input, File.extname(input))}.cvf"
         fps = (extract_opt(args, "--fps") || "15").to_i
         bitrate = extract_opt(args, "--bitrate") || "2000k"
         dvd_track = args.includes?("--dvd-track")
+        use_cvf = out_path.downcase.ends_with?(".cvf") || args.includes?("--cvf")
 
-        width = 512
-        height = 448
+        width = use_cvf ? 320 : 512
+        height = use_cvf ? 224 : 448
         if res_str = extract_opt(args, "--resolution")
           parts = res_str.split("x")
           if parts.size == 2
             width = parts[0].to_i
             height = parts[1].to_i
           end
+        end
+
+        if use_cvf
+          puts "[Citrine Video] Transcoding #{input} -> #{out_path} (CVF1 #{width}x#{height} @ #{fps} FPS + SPU2 ADPCM)..."
+          if Importers::FluoriteMedia.convert_to_cvf(input, out_path, fps: fps, width: width, height: height, loop_video: args.includes?("--loop"))
+            puts "[SUCCESS] CVF1 video stream exported (#{File.size(out_path) // 1024} KB, #{File.size(out_path) // 2048} sectors)."
+          else
+            puts "[ERROR] CVF1 video transcoding failed."
+          end
+          return
         end
 
         puts "======================================================================"

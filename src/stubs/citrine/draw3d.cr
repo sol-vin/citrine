@@ -712,10 +712,210 @@ module Citrine
   # 3D Model & Mesh Engine Methods
   # =========================================================================
 
-  # Loads a 3D model (.cbm, .glb, or .obj) from optical disc or host filesystem.
+  # Loads a 3D model (`CBM2` or `CBM1` `.cbm`) from optical disc, `.PAK`, HDD cache, or host filesystem,
+  # automatically streaming multi-mesh geometry and uploading referenced `.cbt` material textures into GS VRAM.
   def self.load_model(path : String) : Model
-    handle = Citrine.load_model_handle(path)
-    Model.new(name: File.basename(path), handle: handle)
+    eff = path
+    if !::File.exists?(eff)
+      if eff.ends_with?(".glb") || eff.ends_with?(".obj")
+        eff = eff[0, eff.bytesize - 4] + ".cbm"
+      elsif eff.ends_with?(".gltf")
+        eff = eff[0, eff.bytesize - 5] + ".cbm"
+      end
+    end
+
+    # Extract model basename & directory using pure byte scanning (100% native on PS2 EE)
+    last_sep = -1
+    si = 0
+    slen = eff.bytesize
+    while si < slen
+      b = eff.byte_at(si)
+      if b == 47 || b == 92
+        last_sep = si
+      end
+      si += 1
+    end
+    model_name = last_sep >= 0 ? eff[last_sep + 1, slen - last_sep - 1] : eff
+    model_dir = last_sep > 0 ? eff[0, last_sep] : ""
+
+    return Model.new(name: model_name) unless ::File.exists?(eff)
+
+    meshes = [] of Mesh
+    materials = [] of Material
+    mesh_mats = [] of Int32
+    overall_bounds = BoundingBox.new
+
+    ::File.open(eff) do |io|
+      magic = io.read_string(4)
+      if magic == "CBM2"
+        _ver = io.read_u16
+        mat_count = io.read_u16
+        mesh_count = io.read_u16
+        _flags = io.read_u16
+        overall_bounds = BoundingBox.new(
+          Vector3.new(io.read_f32, io.read_f32, io.read_f32),
+          Vector3.new(io.read_f32, io.read_f32, io.read_f32)
+        )
+
+        raw_str_buf = Bytes.new(33)
+        mi = 0
+        while mi < mat_count
+          io.read_slice(raw_str_buf, 32)
+          io.read_slice(raw_str_buf, 32)
+          tlen = 0
+          while tlen < 32 && raw_str_buf[tlen] != 0_u8
+            tlen += 1
+          end
+          tex_rel = tlen > 0 ? String.new(raw_str_buf.to_unsafe, tlen) : ""
+
+          r = io.read_u8
+          g = io.read_u8
+          b_ch = io.read_u8
+          a = io.read_u8
+          cull_raw = io.read_u8
+          blend_raw = io.read_u8
+          _res = io.read_u16
+
+          mat_tex : Texture? = nil
+          if tlen > 0
+            cand = tex_rel
+            if !::File.exists?(cand) && model_dir != ""
+              cand = model_dir + "/" + tex_rel
+            end
+            if !::File.exists?(cand) && (cand.ends_with?(".png") || cand.ends_with?(".bmp"))
+              cand = cand[0, cand.bytesize - 4] + ".cbt"
+            end
+            if ::File.exists?(cand)
+              loaded_t = Texture.load(cand)
+              if loaded_t.handle > 0
+                mat_tex = loaded_t
+              end
+            end
+          end
+
+          cull_m = cull_raw == 0 ? CullMode::None : (cull_raw == 2 ? CullMode::Front : CullMode::Back)
+          blend_m = blend_raw == 1 ? BlendMode3D::Alpha : (blend_raw == 2 ? BlendMode3D::Additive : BlendMode3D::Opaque)
+          materials << Material.new(
+            texture: mat_tex,
+            color: Color.new(r, g, b_ch, a),
+            cull_mode: cull_m,
+            blend_mode: blend_m
+          )
+          mi += 1
+        end
+        GC.free(raw_str_buf.to_unsafe.as(Void*))
+
+        msi = 0
+        while msi < mesh_count
+          mat_idx = io.read_u16
+          _mflags = io.read_u16
+          v_cnt = io.read_i32
+          i_cnt = io.read_i32
+          m_bounds = BoundingBox.new(
+            Vector3.new(io.read_f32, io.read_f32, io.read_f32),
+            Vector3.new(io.read_f32, io.read_f32, io.read_f32)
+          )
+
+          m = Mesh.new("mesh_#{msi}", mat_idx)
+          m.bounds = m_bounds
+
+          if v_cnt > 0
+            v_bytes = v_cnt * 32
+            v_buf = Bytes.new(v_bytes)
+            io.read_slice(v_buf, v_bytes)
+            v_ptr = v_buf.to_unsafe.as(Pointer(Float32))
+            m.vertices = Array(Float32).new(v_cnt * 3)
+            m.normals = Array(Float32).new(v_cnt * 3)
+            m.texcoords = Array(Float32).new(v_cnt * 2)
+            vi = 0
+            while vi < v_cnt
+              vbase = vi << 3
+              m.vertices << v_ptr[vbase] << v_ptr[vbase + 1] << v_ptr[vbase + 2]
+              m.normals << v_ptr[vbase + 3] << v_ptr[vbase + 4] << v_ptr[vbase + 5]
+              m.texcoords << v_ptr[vbase + 6] << v_ptr[vbase + 7]
+              vi += 1
+            end
+            GC.free(v_buf.to_unsafe.as(Void*))
+          end
+
+          if i_cnt > 0
+            i_bytes = i_cnt * 2
+            i_buf = Bytes.new(i_bytes)
+            io.read_slice(i_buf, i_bytes)
+            i_ptr = i_buf.to_unsafe.as(Pointer(UInt16))
+            m.indices = Array(UInt16).new(i_cnt)
+            ii = 0
+            while ii < i_cnt
+              m.indices << i_ptr[ii]
+              ii += 1
+            end
+            GC.free(i_buf.to_unsafe.as(Void*))
+          end
+
+          meshes << m
+          mesh_mats << mat_idx
+          msi += 1
+        end
+      elsif magic == "CBM1"
+        _ver = io.read_u16
+        v_cnt = io.read_i32
+        i_cnt = io.read_i32
+        m_bounds = BoundingBox.new(
+          Vector3.new(io.read_f32, io.read_f32, io.read_f32),
+          Vector3.new(io.read_f32, io.read_f32, io.read_f32)
+        )
+        overall_bounds = m_bounds
+        m = Mesh.new(model_name, 0)
+        m.bounds = m_bounds
+
+        if v_cnt > 0
+          v_bytes = v_cnt * 32
+          v_buf = Bytes.new(v_bytes)
+          io.read_slice(v_buf, v_bytes)
+          v_ptr = v_buf.to_unsafe.as(Pointer(Float32))
+          m.vertices = Array(Float32).new(v_cnt * 3)
+          m.normals = Array(Float32).new(v_cnt * 3)
+          m.texcoords = Array(Float32).new(v_cnt * 2)
+          vi = 0
+          while vi < v_cnt
+            vbase = vi << 3
+            m.vertices << v_ptr[vbase] << v_ptr[vbase + 1] << v_ptr[vbase + 2]
+            m.normals << v_ptr[vbase + 3] << v_ptr[vbase + 4] << v_ptr[vbase + 5]
+            m.texcoords << v_ptr[vbase + 6] << v_ptr[vbase + 7]
+            vi += 1
+          end
+          GC.free(v_buf.to_unsafe.as(Void*))
+        end
+
+        if i_cnt > 0
+          i_bytes = i_cnt * 2
+          i_buf = Bytes.new(i_bytes)
+          io.read_slice(i_buf, i_bytes)
+          i_ptr = i_buf.to_unsafe.as(Pointer(UInt16))
+          m.indices = Array(UInt16).new(i_cnt)
+          ii = 0
+          while ii < i_cnt
+            m.indices << i_ptr[ii]
+            ii += 1
+          end
+          GC.free(i_buf.to_unsafe.as(Void*))
+        end
+
+        materials << Material.default
+        meshes << m
+        mesh_mats << 0
+      end
+    end
+
+    mdl = Model.new(
+      name: model_name,
+      meshes: meshes,
+      materials: materials,
+      mesh_materials: mesh_mats,
+      handle: meshes.size > 0 ? 1_u32 : 0_u32
+    )
+    mdl.bounds = overall_bounds if meshes.size > 0
+    mdl
   end
 
   # Low-level handle loader dispatched to native VM
@@ -723,8 +923,22 @@ module Citrine
     1_u32
   end
 
-  # Frees GPU memory and unloads textures associated with a model.
-  def self.unload_model(model : Model)
+  # Frees GS VRAM textures and clears mesh geometry buffers associated with a model.
+  def self.unload_model(model : Model) : Nil
+    mi = 0
+    while mi < model.materials.size
+      mat = model.materials[mi]
+      if tex = mat.texture
+        tex.unload
+        mat.texture = nil
+      end
+      mi += 1
+    end
+    model.meshes.clear
+    model.materials.clear
+    model.mesh_materials.clear
+    model.handle = 0_u32
+    nil
   end
 
   # Draws a 3D model at position `pos` with uniform `scale` and `tint`.

@@ -269,18 +269,19 @@ module Citrine
             results << "  [WARN] TEST_1 not found in environment packet"
           end
 
-          draw_offset = rodata.offset + 16 + (env_tag.nloop * 16)
-          if draw_offset + 16 <= @raw_bytes.size
-            draw_tag = decode_giftag(@raw_bytes[draw_offset, 16])
-            results << "  [PASS] Draw GIFTag: NLOOP=#{draw_tag.nloop}, FLG=#{draw_tag.flg}, EOP=#{draw_tag.eop}"
+          if splash = @sections[".splash"]?
+            if splash.offset + 16 <= @raw_bytes.size
+              draw_tag = decode_giftag(@raw_bytes[splash.offset, 16])
+              results << "  [PASS] Draw GIFTag: NLOOP=#{draw_tag.nloop}, FLG=#{draw_tag.flg}, EOP=#{draw_tag.eop}"
 
-            draw_items = dissect_gif_packet(draw_offset, [draw_tag.nloop.to_i, 50].min)
-            has_kick = draw_items.any? { |it| it.reg_id == 0x05 }
-            has_nokick = draw_items.any? { |it| it.reg_id == 0x0D }
-            if has_kick && has_nokick
-              results << "  [PASS] Vertex Submissions: Pairwise XYZ3 (no kick) -> XYZ2 (draw kick) verified"
-            elsif has_kick
-              results << "  [INFO] Vertex Submissions: Draw kicks (XYZ2) detected"
+              draw_items = dissect_gif_packet(splash.offset, [draw_tag.nloop.to_i, 50].min)
+              has_kick = draw_items.any? { |it| it.reg_id == 0x05 }
+              has_nokick = draw_items.any? { |it| it.reg_id == 0x0D }
+              if has_kick && has_nokick
+                results << "  [PASS] Vertex Submissions: Pairwise XYZ3 (no kick) -> XYZ2 (draw kick) verified"
+              elsif has_kick
+                results << "  [INFO] Vertex Submissions: Draw kicks (XYZ2) detected"
+              end
             end
           end
         end

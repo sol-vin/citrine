@@ -11,7 +11,7 @@ describe "Citrine PS2 Programmatic Debugger & Live Emulator Inspection Suite" do
     bytes.size.should be > 18
 
     # Build runner ELF
-    profile = Citrine::ISO::PhaseExtractor.extract(bytes)
+    profile = Citrine::ISO::ProgramProfile.from_cbc(bytes)
     rodata = Citrine::ISO::RodataSegmentBuilder.build(profile, [] of Citrine::VirtualInput)
     text_data, emitter = Citrine::ISO::TextSegmentBuilder.build(profile, rodata)
     elf_bytes = Citrine::ElfBuilder.build_default_runner_elf(bytes)
@@ -33,11 +33,11 @@ describe "Citrine PS2 Programmatic Debugger & Live Emulator Inspection Suite" do
         disasm_start.any? { |l| l.includes?("bnez") }.should be_true
 
         # 3. Audit disassembly and branch instructions in main via r2
-        disasm = Citrine::Debugger::Radare2Bridge.disassemble(temp_elf, "0x00100054", count: 40)
+        disasm = Citrine::Debugger::Radare2Bridge.disassemble(temp_elf, "main", count: 40)
         disasm.any? { |l| l.includes?("jal") || l.includes?("jr") || l.includes?("j ") || l.includes?("bne") || l.includes?("beq") }.should be_true
 
         # 4. Delay slot audit: confirm branch instructions are detected
-        audit = Citrine::Debugger::Radare2Bridge.audit_delay_slots(temp_elf, "0x00100054", count: 40)
+        audit = Citrine::Debugger::Radare2Bridge.audit_delay_slots(temp_elf, "main", count: 40)
         audit[:branches].should be > 0
       end
     ensure
@@ -60,12 +60,13 @@ describe "Citrine PS2 Programmatic Debugger & Live Emulator Inspection Suite" do
     result.should_boot_cleanly
     result.should_preserve_spram
 
-    if canary = result.memory_word(0x70000000_u64)
-      canary.should eq 0xDEADBEEF_u32
-    end
-    if frames = result.memory_word(0x70000004_u64)
-      frames.should be > 0_u32
-    end
+    canary = result.memory_word(0x70000000_u64)
+    canary.should_not be_nil
+    canary.should eq 0xDEADBEEF_u32
+
+    frames = result.memory_word(0x70000004_u64)
+    frames.should_not be_nil
+    frames.not_nil!.should be > 0_u32
   end
 
   it "injects programmatic controller actions and validates hardware state via live GDB memory inspection" do
@@ -97,9 +98,9 @@ describe "Citrine PS2 Programmatic Debugger & Live Emulator Inspection Suite" do
     result.should_have_output("cdrom0:S.IRX;1")
     result.should_have_output(">>> Play track")
 
-    # If GDB was active and retrieved memory, verify hardware register/SPRAM integrity
-    if canary = result.memory_word(0x70000000_u64)
-      canary.should eq 0xDEADBEEF_u32
-    end
+    # Verify live PINE IPC retrieved real hardware SPRAM canary
+    canary = result.memory_word(0x70000000_u64)
+    canary.should_not be_nil
+    canary.should eq 0xDEADBEEF_u32
   end
 end

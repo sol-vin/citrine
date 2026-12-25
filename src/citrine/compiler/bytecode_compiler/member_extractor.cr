@@ -24,6 +24,12 @@ module Citrine
           sc_info.fields.each do |fname, fidx|
             cls_info.fields[fname] = fidx
           end
+          sc_info.field_types.each do |fname, ftype|
+            cls_info.field_types[fname] = ftype
+          end
+          sc_info.field_defaults.each do |fname, fdef|
+            cls_info.field_defaults[fname] = fdef
+          end
         end
       end
 
@@ -74,39 +80,41 @@ module Citrine
           end
         when Crystal::Def
           if ret = child.return_type
-            ret_s = ret.to_s
-            ret_s = ret_s.split("::").last if ret_s.includes?("::")
+            ret_s = normalize_type_name(ret.to_s)
             cls_info.method_return_types[child.name] = ret_s
           end
+          extra_block_args = if (barg = child.block_arg) && !barg.name.empty?
+                               [Crystal::Arg.new(barg.name, restriction: barg.restriction)]
+                             else
+                               [] of Crystal::Arg
+                             end
           if child.abstract?
             cls_info.abstract_methods << child.name
           elsif child.receiver
             cls_info.class_methods[child.name] = child
             fn_name = "#{cls_info.name}.#{child.name}"
-            new_def = Crystal::Def.new(fn_name, child.args, child.body)
-            @program_defs[fn_name] = new_def
-            @program_defs["#{cls_info.name}::#{child.name}"] = new_def
+            new_def = Crystal::Def.new(fn_name, child.args + extra_block_args, child.body, block_arg: child.block_arg)
+            register_overloaded_def(fn_name, child.args + extra_block_args, new_def)
+            register_overloaded_def("#{cls_info.name}::#{child.name}", child.args + extra_block_args, new_def)
           else
-            cls_info.methods[child.name] = child
             init_assigns = [] of Crystal::ASTNode
             has_at_args = child.args.any? { |a| a.name.starts_with?("@") }
             child.args.each do |arg|
               clean_name = arg.name.gsub(/^@/, "")
               ivar_name = "@#{clean_name}"
               if (res = arg.restriction)
-                res_s = res.to_s
-                res_s = res_s.split("::").last if res_s.includes?("::")
+                res_s = normalize_type_name(res.to_s)
                 cls_info.field_types[clean_name] = res_s
               end
-              if arg.name.starts_with?("@") || (!has_at_args && child.name == "initialize" && cls_info.fields.has_key?(ivar_name))
+              if arg.name.starts_with?("@") || (!has_at_args && child.name == "initialize" && cls_info.fields.has_key?(clean_name))
                 cls_info.field_index(ivar_name)
                 init_assigns << Crystal::Assign.new(Crystal::InstanceVar.new(ivar_name), Crystal::Var.new(clean_name))
               end
             end
             fn_name = "#{cls_info.name}##{child.name}"
             converted_args = child.args.map do |arg|
-              Crystal::Arg.new(arg.name.gsub(/^@/, ""))
-            end
+              Crystal::Arg.new(arg.name.gsub(/^@/, ""), default_value: arg.default_value, restriction: arg.restriction)
+            end + extra_block_args
             args = [Crystal::Arg.new("self")] + converted_args
             full_body = if init_assigns.empty?
                           child.body
@@ -116,8 +124,9 @@ module Citrine
                           existing_nodes = child.body.is_a?(Crystal::Expressions) ? child.body.as(Crystal::Expressions).expressions : [child.body]
                           Crystal::Expressions.new(init_assigns + existing_nodes)
                         end
-            new_def = Crystal::Def.new(fn_name, args, full_body)
-            @program_defs[fn_name] = new_def
+            new_def = Crystal::Def.new(fn_name, args, full_body, block_arg: child.block_arg)
+            cls_info.methods[child.name] = new_def
+            register_overloaded_def(fn_name, converted_args, new_def)
           end
         when Crystal::Call
           if (child.name == "include" || child.name == "extend") && child.args.size > 0
@@ -144,48 +153,126 @@ module Citrine
                 end
               end
             end
-          elsif ["property", "getter", "setter"].includes?(child.name) && child.args.size > 0
-            prop_arg = child.args[0]
-            prop_name = if prop_arg.is_a?(Crystal::TypeDeclaration)
-                          prop_arg.var.to_s
-                        else
-                          prop_arg.to_s
-                        end
-            if prop_arg.is_a?(Crystal::TypeDeclaration)
-              type_s = prop_arg.declared_type.to_s
-              type_s = type_s.split("::").last if type_s.includes?("::")
-              cls_info.field_types[prop_name] = type_s
-              cls_info.method_return_types[prop_name] = type_s
-            end
-            cls_info.field_index(prop_name)
-            if child.name == "property" || child.name == "getter"
-              getter_name = "#{cls_info.name}##{prop_name}"
-              getter_def = Crystal::Def.new(getter_name, [Crystal::Arg.new("self")], Crystal::InstanceVar.new("@#{prop_name}"))
-              @program_defs[getter_name] = getter_def
-              cls_info.methods[prop_name] = getter_def
-            end
+          elsif ["property", "getter", "setter", "property?", "getter?", "property!", "getter!"].includes?(child.name) && child.args.size > 0
+            kind = child.name
+            child.args.each do |prop_arg|
+              prop_name : String
+              type_s : String? = nil
+              def_val : Crystal::ASTNode? = nil
 
-            if child.name == "property" || child.name == "setter"
-              setter_name = "#{cls_info.name}##{prop_name}="
-              assign = Crystal::Assign.new(Crystal::InstanceVar.new("@#{prop_name}"), Crystal::Var.new("val"))
-              setter_def = Crystal::Def.new(setter_name, [Crystal::Arg.new("self"), Crystal::Arg.new("val")], assign)
-              @program_defs[setter_name] = setter_def
-              cls_info.methods["#{prop_name}="] = setter_def
+              case prop_arg
+              when Crystal::TypeDeclaration
+                prop_name = prop_arg.var.to_s.gsub(/^@/, "")
+                type_s = normalize_type_name(prop_arg.declared_type.to_s)
+                def_val = prop_arg.value
+              when Crystal::Assign
+                prop_name = prop_arg.target.to_s.gsub(/^@/, "")
+                def_val = prop_arg.value
+                type_s = infer_expr_type(def_val)
+              when Crystal::SymbolLiteral
+                prop_name = prop_arg.value
+              else
+                prop_name = prop_arg.to_s.gsub(/^@/, "")
+              end
+
+              cls_info.field_index(prop_name)
+              if def_val
+                cls_info.field_defaults[prop_name] = def_val
+              end
+
+              if kind == "getter?" || kind == "property?"
+                t_eff = type_s || "Bool"
+                cls_info.field_types[prop_name] = t_eff
+                q_mname = "#{prop_name}?"
+                cls_info.method_return_types[q_mname] = "Bool"
+                getter_name = "#{cls_info.name}##{q_mname}"
+                getter_def = Crystal::Def.new(getter_name, [Crystal::Arg.new("self")], Crystal::InstanceVar.new("@#{prop_name}"))
+                @program_defs[getter_name] = getter_def
+                cls_info.methods[q_mname] = getter_def
+              elsif kind == "getter!" || kind == "property!"
+                non_nil_t = type_s ? type_s.rstrip('?') : nil
+                if non_nil_t
+                  cls_info.field_types[prop_name] = "#{non_nil_t}?"
+                  cls_info.method_return_types[prop_name] = non_nil_t
+                  cls_info.method_return_types["#{prop_name}?"] = "#{non_nil_t}?"
+                end
+                # Synthesize #name? (nilable) and #name (raises on nil!)
+                q_name = "#{cls_info.name}##{prop_name}?"
+                q_def = Crystal::Def.new(q_name, [Crystal::Arg.new("self")], Crystal::InstanceVar.new("@#{prop_name}"))
+                @program_defs[q_name] = q_def
+                cls_info.methods["#{prop_name}?"] = q_def
+
+                bang_check = Crystal::If.new(
+                  Crystal::Call.new(Crystal::InstanceVar.new("@#{prop_name}"), "nil?"),
+                  Crystal::Call.new(nil, "raise", [Crystal::StringLiteral.new("Nil assertion failed for #{cls_info.name}##{prop_name}")] of Crystal::ASTNode),
+                  Crystal::InstanceVar.new("@#{prop_name}")
+                )
+                g_name = "#{cls_info.name}##{prop_name}"
+                g_def = Crystal::Def.new(g_name, [Crystal::Arg.new("self")], bang_check)
+                @program_defs[g_name] = g_def
+                cls_info.methods[prop_name] = g_def
+              else
+                if type_s
+                  cls_info.field_types[prop_name] = type_s
+                  cls_info.method_return_types[prop_name] = type_s
+                end
+                if kind == "property" || kind == "getter"
+                  getter_name = "#{cls_info.name}##{prop_name}"
+                  getter_def = Crystal::Def.new(getter_name, [Crystal::Arg.new("self")], Crystal::InstanceVar.new("@#{prop_name}"))
+                  @program_defs[getter_name] = getter_def
+                  cls_info.methods[prop_name] = getter_def
+                end
+              end
+
+              if ["property", "setter", "property?", "property!"].includes?(kind)
+                setter_name = "#{cls_info.name}##{prop_name}="
+                assign = Crystal::Assign.new(Crystal::InstanceVar.new("@#{prop_name}"), Crystal::Var.new("val"))
+                setter_def = Crystal::Def.new(setter_name, [Crystal::Arg.new("self"), Crystal::Arg.new("val")], assign)
+                @program_defs[setter_name] = setter_def
+                cls_info.methods["#{prop_name}="] = setter_def
+              end
             end
           elsif ["class_property", "class_getter", "class_setter"].includes?(child.name) && child.args.size > 0
-            prop_arg = child.args[0]
-            prop_name = if prop_arg.is_a?(Crystal::TypeDeclaration)
-                          prop_arg.var.to_s
-                        else
-                          prop_arg.to_s
-                        end
-            cls_info.class_fields[prop_name] = cls_info.class_fields.size
-            prop_key = "#{cls_info.name}::#{prop_name}"
-            @class_prop_offsets[prop_key] ||= @class_prop_offsets.size
+            child.args.each do |prop_arg|
+              prop_name = case prop_arg
+                          when Crystal::TypeDeclaration then prop_arg.var.to_s
+                          when Crystal::Assign          then prop_arg.target.to_s
+                          when Crystal::SymbolLiteral   then prop_arg.value
+                          else                               prop_arg.to_s
+                          end
+              cls_info.class_fields[prop_name] = cls_info.class_fields.size
+              prop_key = "#{cls_info.name}::#{prop_name}"
+              @class_prop_offsets[prop_key] ||= @class_prop_offsets.size
+            end
+          end
+        when Crystal::TypeDeclaration
+          if child.var.is_a?(Crystal::InstanceVar)
+            clean_iv = child.var.to_s.gsub(/^@/, "")
+            cls_info.field_index(clean_iv)
+            cls_info.field_types[clean_iv] = normalize_type_name(child.declared_type.to_s)
+            if dv = child.value
+              cls_info.field_defaults[clean_iv] = dv
+            end
+          elsif child.var.is_a?(Crystal::ClassVar)
+            cv_s = child.var.to_s
+            cv_t = normalize_type_name(child.declared_type.to_s)
+            @class_var_types["#{cls_info.name.split("::").last}::#{cv_s}"] = cv_t
+            @class_var_types["#{cls_info.name}::#{cv_s}"] = cv_t
           end
         when Crystal::Assign
           if child.target.is_a?(Crystal::InstanceVar)
-            cls_info.field_index(child.target.to_s)
+            clean_iv = child.target.to_s.gsub(/^@/, "")
+            cls_info.field_index(clean_iv)
+            cls_info.field_defaults[clean_iv] = child.value
+            if inf_t = infer_expr_type(child.value)
+              cls_info.field_types[clean_iv] ||= inf_t
+            end
+          elsif child.target.is_a?(Crystal::ClassVar)
+            cv_s = child.target.to_s
+            if inf_cv = infer_expr_type(child.value)
+              @class_var_types["#{cls_info.name.split("::").last}::#{cv_s}"] ||= inf_cv
+              @class_var_types["#{cls_info.name}::#{cv_s}"] ||= inf_cv
+            end
           end
         end
       end
@@ -221,14 +308,33 @@ module Citrine
             end
           end
         elsif child.is_a?(Crystal::Def)
+          extra_bargs = if (barg = child.block_arg) && !barg.name.empty?
+                          [Crystal::Arg.new(barg.name, restriction: barg.restriction)]
+                        else
+                          [] of Crystal::Arg
+                        end
+          eff_def = extra_bargs.empty? ? child : Crystal::Def.new(child.name, child.args + extra_bargs, child.body, block_arg: child.block_arg)
           fn_name = "#{mod_name}.#{child.name}"
-          @program_defs[fn_name] = child
-          @program_defs["#{mod_name}::#{child.name}"] = child
-          mod_info.try { |m| m.methods[child.name] = child }
+          register_overloaded_def(fn_name, eff_def.args, eff_def)
+          register_overloaded_def("#{mod_name}::#{child.name}", eff_def.args, eff_def)
+          mod_info.try { |m| m.methods[child.name] = eff_def }
+        elsif child.is_a?(Crystal::TypeDeclaration) && child.var.is_a?(Crystal::ClassVar)
+          cv_s = child.var.to_s
+          cv_t = normalize_type_name(child.declared_type.to_s)
+          @class_var_types["#{mod_name.split("::").last}::#{cv_s}"] = cv_t
+          @class_var_types["#{mod_name}::#{cv_s}"] = cv_t
         elsif child.is_a?(Crystal::Assign)
-          c_name = child.target.to_s
-          @program_constants["#{mod_name}::#{c_name}"] = child.value
-          @program_constants[c_name] = child.value
+          if child.target.is_a?(Crystal::ClassVar)
+            cv_s = child.target.to_s
+            if inf_cv = infer_expr_type(child.value)
+              @class_var_types["#{mod_name.split("::").last}::#{cv_s}"] ||= inf_cv
+              @class_var_types["#{mod_name}::#{cv_s}"] ||= inf_cv
+            end
+          else
+            c_name = child.target.to_s
+            @program_constants["#{mod_name}::#{c_name}"] = child.value
+            @program_constants[c_name] = child.value
+          end
         elsif child.is_a?(Crystal::Call) && (child.name == "include" || child.name == "extend") && child.args.size > 0
           inc_name = child.args[0].to_s
           if inc_mod = @modules[inc_name]?
@@ -243,6 +349,41 @@ module Citrine
               end
             end
           end
+        end
+      end
+    end
+
+    # Registers a method definition under its canonical name, and only emits arity/type-specialized
+    # overload keys when a class/module actually defines multiple overloads of the same method name.
+    private def register_overloaded_def(base_name : String, user_args : Array(Crystal::Arg), def_node : Crystal::Def)
+      if prev_def = @program_defs[base_name]?
+        prev_user_args = prev_def.args.reject { |a| a.name == "self" }
+        register_overload_keys(base_name, prev_user_args, prev_def)
+        register_overload_keys(base_name, user_args, def_node)
+      end
+      @program_defs[base_name] = def_node
+    end
+
+    private def overload_param_tag(type_str : String?) : String
+      return "Any" unless type_str
+      t = normalize_type_name(type_str).split("(").first.split("::").last.strip
+      if t.empty? || t == "Number" || t == "Object" || t == "Value"
+        "Any"
+      else
+        t
+      end
+    end
+
+    private def register_overload_keys(base_name : String, user_args : Array(Crystal::Arg), def_node : Crystal::Def)
+      arity = user_args.size
+      @program_defs["#{base_name}$#{arity}"] = def_node
+      tags = user_args.map { |ua| overload_param_tag(ua.restriction.try(&.to_s)) }
+      if tags.any? { |tg| tg != "Any" }
+        @program_defs["#{base_name}$#{arity}$#{tags.join("_")}"] = def_node
+        if tags[0] != "Any" && (arity == 1 || tags[1..-1].all? { |tg| tg == "Any" })
+          @program_defs["#{base_name}$#{arity}$#{tags[0]}"] = def_node
+        elsif tags[0] != "Any"
+          @program_defs["#{base_name}$#{arity}$#{tags[0]}"] ||= def_node
         end
       end
     end

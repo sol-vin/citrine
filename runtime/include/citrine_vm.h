@@ -403,6 +403,21 @@ typedef struct {
     size_t   offset;
 } Arena;
 
+// Tracked dynamic host allocations (Arrays, IO::Memory, Objects, Boxes)
+typedef enum {
+    CITRINE_ALLOC_ARRAY  = 1,
+    CITRINE_ALLOC_MEMIO  = 2,
+    CITRINE_ALLOC_OBJECT = 3,
+    CITRINE_ALLOC_BOX    = 4
+} CitrineTrackedAllocKind;
+
+typedef struct CitrineTrackedAlloc {
+    uint8_t                     kind;
+    uint16_t                    context_id;
+    void*                       ptr;
+    struct CitrineTrackedAlloc* next;
+} CitrineTrackedAlloc;
+
 // VM State
 typedef struct {
     const uint32_t* bytecode;
@@ -429,6 +444,7 @@ typedef struct {
     Arena           frame_arena;    // Reset every frame at EndDrawing
     Arena           context_arena;  // Reset every context switch between main_loops
     Arena           level_arena;    // Reset on level reload
+    CitrineTrackedAlloc* tracked_allocs; // Linked list of heap structs freed on context clear / destroy
 
     // Context & Subsystem State
     uint32_t        active_subsystems;

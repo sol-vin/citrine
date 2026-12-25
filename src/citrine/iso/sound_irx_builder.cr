@@ -18,33 +18,40 @@ module Citrine
         end
       end
 
+      @@cached_silence_elf : Bytes? = nil
+
+      private def self.build_silence_elf : Bytes
+        if cached = @@cached_silence_elf
+          return cached
+        end
+        orig_elf = SoundIrxBase.bytes
+        text_off = 0x90_u32
+        out_bytes = orig_elf.dup
+        # PlaySound (0x170): jr $ra, nop
+        out_bytes[text_off + 0x170, 4].copy_from(Bytes[0x08, 0x00, 0xE0, 0x03])
+        out_bytes[text_off + 0x174, 4].copy_from(Bytes[0x00, 0x00, 0x00, 0x00])
+        # TestThread (0x4dc): jr $ra, nop
+        out_bytes[text_off + 0x4dc, 4].copy_from(Bytes[0x08, 0x00, 0xE0, 0x03])
+        out_bytes[text_off + 0x4e0, 4].copy_from(Bytes[0x00, 0x00, 0x00, 0x00])
+        # Skip thid1 (TestThread) start: at 0x0e90, branch to 0x0ea8 (b 0x0ea8, nop)
+        out_bytes[text_off + 0x0e90, 4].copy_from(Bytes[0x05, 0x00, 0x00, 0x10])
+        out_bytes[text_off + 0x0e94, 4].copy_from(Bytes[0x00, 0x00, 0x00, 0x00])
+        @@cached_silence_elf = out_bytes
+        out_bytes
+      end
+
       # Multi-track builder: embeds an array of VAG audio tracks into S.IRX.
       # Calculates SPU2 sound RAM layouts, sets per-track loop flags, and
       # generates a position-independent track switching dispatcher.
       def self.build(vag_tracks : Array(Bytes), max_duration_sec : Float64 = 65.0) : Bytes
+        valid_tracks = vag_tracks.select { |t| t.size > 48 }
+        return build_silence_elf if valid_tracks.empty?
+
         orig_elf = SoundIrxBase.bytes
         text_off = 0x90_u32
-
-        silence_elf = -> {
-          out_bytes = orig_elf.dup
-          # PlaySound (0x170): jr $ra, nop
-          out_bytes[text_off + 0x170, 4].copy_from(Bytes[0x08, 0x00, 0xE0, 0x03])
-          out_bytes[text_off + 0x174, 4].copy_from(Bytes[0x00, 0x00, 0x00, 0x00])
-          # TestThread (0x4dc): jr $ra, nop
-          out_bytes[text_off + 0x4dc, 4].copy_from(Bytes[0x08, 0x00, 0xE0, 0x03])
-          out_bytes[text_off + 0x4e0, 4].copy_from(Bytes[0x00, 0x00, 0x00, 0x00])
-          # Skip thid1 (TestThread) start: at 0x0e90, branch to 0x0ea8 (b 0x0ea8, nop)
-          out_bytes[text_off + 0x0e90, 4].copy_from(Bytes[0x05, 0x00, 0x00, 0x10])
-          out_bytes[text_off + 0x0e94, 4].copy_from(Bytes[0x00, 0x00, 0x00, 0x00])
-          out_bytes
-        }
-
-        valid_tracks = vag_tracks.select { |t| t.size > 48 }
-        return silence_elf.call if valid_tracks.empty?
-
         max_allowed_blocks = ((max_duration_sec * 22050.0 / 28.0) // 4).to_i * 4
         num_tracks = valid_tracks.size
-        return silence_elf.call if max_allowed_blocks == 0
+        return build_silence_elf if max_allowed_blocks == 0
 
         target_blocks = Array(Int32).new(num_tracks)
         if num_tracks == 1
@@ -74,7 +81,7 @@ module Citrine
         end
 
         total_chunk_size = track_chunk_sizes.sum
-        return silence_elf.call if total_chunk_size == 0
+        return build_silence_elf if total_chunk_size == 0
 
         track_pitches = valid_tracks.map do |tvag|
           trate = if tvag.size >= 20
@@ -828,27 +835,22 @@ module Citrine
         mips.addiu(T9, S0, 0x0f8c) # CpuEnableIntr
         mips.jalr(T9); mips.nop
 
-        mips.addiu(T9, S0, 0x0f84) # EnableIntr
-        mips.ori(A0, ZERO, 0x24)   # DMA channel 4 (SPU2 Core 0)
-        mips.jalr(T9); mips.nop
-        mips.ori(A0, ZERO, 0x28) # DMA channel 7 (SPU2 Core 1)
-        mips.jalr(T9); mips.nop
-        mips.ori(A0, ZERO, 9) # SPU2 Interrupt
-        mips.jalr(T9); mips.nop
+        mips.addiu(T9, S0, 0x0f84) # EnableIntr: DMA channel 4 (SPU2 Core 0)
+        mips.jalr(T9); mips.ori(A0, ZERO, 0x24)
+        mips.addiu(T9, S0, 0x0f84) # EnableIntr: DMA channel 7 (SPU2 Core 1)
+        mips.jalr(T9); mips.ori(A0, ZERO, 0x28)
+        mips.addiu(T9, S0, 0x0f84) # EnableIntr: SPU2 Interrupt
+        mips.jalr(T9); mips.ori(A0, ZERO, 9)
 
         # Initialize callee-saved function pointers
         mips.addiu(S2, S0, 0x0f0c) # sceSdSetParam
         mips.addiu(S3, S0, 0x0f14) # sceSdSetSwitch
         mips.addiu(S4, S0, 0x0f1c) # sceSdSetAddr
 
-        # Open Core 0/1 Master Volume and Core 1 Broadcast to maximum (0x3FFF) once at startup:
-        mips.ori(A1, ZERO, 0x3FFF)
-        mips.ori(A0, ZERO, 0x0980); mips.jalr(S2); mips.nop # Core 0 MVOLL
-        mips.ori(A0, ZERO, 0x0a80); mips.jalr(S2); mips.nop # Core 0 MVOLR
-        mips.ori(A0, ZERO, 0x0f81); mips.jalr(S2); mips.nop # Core 1 BVOLL
-        mips.ori(A0, ZERO, 0x1081); mips.jalr(S2); mips.nop # Core 1 BVOLR
-        mips.ori(A0, ZERO, 0x0981); mips.jalr(S2); mips.nop # Core 1 MVOLL
-        mips.ori(A0, ZERO, 0x0a81); mips.jalr(S2); mips.nop # Core 1 MVOLR
+        # Open Core 0/1 Master Volume, Core 1 Broadcast, and initial Voice 0 stereo volume:
+        mips.lw(S7, 0x1910, S0)
+        mips.bal("set_all_volumes")
+        mips.nop
 
         # ================= MAIN STREAMING LOOP =================
         mips.label("stream_loop")
@@ -932,14 +934,10 @@ module Citrine
         mips.bne(T0, T2, "chk_cmd_play")
         mips.nop
         mips.label("do_resume")
-        # Restore Voice 0 volume from S7 (cur_vol at 0x1910)
+        # Restore Voice 0 stereo + Master/Broadcast volumes from cur_vol (0x1910)
         mips.lw(S7, 0x1910, S0)
-        mips.ori(A0, ZERO, 0x0000) # Core 0 VOLL
-        mips.move(A1, S7)
-        mips.jalr(S2); mips.nop
-        mips.ori(A0, ZERO, 0x0100) # Core 0 VOLR
-        mips.move(A1, S7)
-        mips.jalr(S2); mips.nop
+        mips.bal("set_all_volumes")
+        mips.nop
         # Restore pitch
         mips.ori(A0, ZERO, 0x0200) # Core 0 pitch
         mips.lw(A1, 0x18EC, S0)    # restore cur_pitch
@@ -993,21 +991,45 @@ module Citrine
         mips.ori(T3, ZERO, 1)
         mips.bne(T2, T3, "chk_cmd_vol")
         mips.nop
-        mips.andi(A0, T0, 0xFF) # track index
         mips.bal("start_track")
-        mips.nop
+        mips.andi(A0, T0, 0xFF) # track index (delay slot)
         mips.beq(ZERO, ZERO, "process_cmd_loop"); mips.nop
 
         mips.label("chk_cmd_vol")
         # Check if (cmd >> 8) == 0x10 (Volume)
         mips.ori(T3, ZERO, 0x10)
-        mips.bne(T2, T3, "process_cmd_loop")
+        mips.bne(T2, T3, "chk_cmd_dyn_lba")
         mips.nop
         mips.andi(T4, T0, 0xFF)
         mips.sll(S7, T4, 6) # vol << 6
-        mips.sw(S7, 0x1910, S0)
         mips.bal("set_all_volumes")
-        mips.nop
+        mips.sw(S7, 0x1910, S0)
+        mips.beq(ZERO, ZERO, "process_cmd_loop"); mips.nop
+
+        # Dynamic Path/PAK Stream Slot 13 (0x1988..0x198F):
+        #   0x60000000 | (lba & 0x0FFFFFFF)                  -> sets slot 13 start_lba
+        #   0x70000000 | ((pitch & 0x3FFF) << 14) | banks14  -> sets slot 13 banks + pitch and starts!
+        mips.label("chk_cmd_dyn_lba")
+        mips.srl(T2, T0, 28)
+        mips.ori(T3, ZERO, 6)
+        mips.bne(T2, T3, "chk_cmd_dyn_play")
+        mips.sll(T4, T0, 4)
+        mips.srl(T4, T4, 4)
+        mips.beq(ZERO, ZERO, "process_cmd_loop")
+        mips.sw(T4, 0x1988, S0) # track_table[13].lba
+
+        mips.label("chk_cmd_dyn_play")
+        mips.ori(T3, ZERO, 7)
+        mips.bne(T2, T3, "process_cmd_loop")
+        mips.andi(T4, T0, 0x3FFF) # bank_count
+        mips.sh(T4, 0x198C, S0)
+        mips.srl(T5, T0, 14)
+        mips.andi(T5, T5, 0x3FFF) # pitch_reg
+        mips.sh(T5, 0x198E, S0)
+        mips.ori(T6, ZERO, 14)
+        mips.sw(T6, 0x1914, S0)   # ensure total_tracks >= 14
+        mips.bal("start_track")
+        mips.ori(A0, ZERO, 13)    # slot 13 (delay slot)
         mips.beq(ZERO, ZERO, "process_cmd_loop"); mips.nop
 
         # Check streaming condition
@@ -1261,49 +1283,39 @@ module Citrine
 
         # ================= HELPER: prime_and_play_spu2_banks =================
         mips.label("prime_and_play_spu2_banks")
-        # Key off Voice 0 on Core 0:
+        # Key off Voice 0 on Core 0 & Core 1:
         mips.ori(A0, ZERO, 0x1600)
-        mips.ori(A1, ZERO, 1)
-        mips.jalr(S3); mips.nop
+        mips.jalr(S3); mips.ori(A1, ZERO, 1)
         mips.ori(A0, ZERO, 0x1600)
-        mips.move(A1, ZERO)
-        mips.jalr(S3); mips.nop
-
-        # Permanently key off and silence Core 1 Voice 0:
+        mips.jalr(S3); mips.move(A1, ZERO)
         mips.ori(A0, ZERO, 0x1601)
-        mips.ori(A1, ZERO, 1)
-        mips.jalr(S3); mips.nop
+        mips.jalr(S3); mips.ori(A1, ZERO, 1)
 
         # Pre-fill Bank A (0x15000): loop_start=1, loop_end=0
         mips.lui(A0, 0x0001)
         mips.ori(A0, A0, 0x5000)
         mips.ori(A1, ZERO, 1)
-        mips.move(A2, ZERO)
-        mips.bal("read_and_dma_bank"); mips.nop
+        mips.bal("read_and_dma_bank"); mips.move(A2, ZERO)
 
         # Pre-fill Bank B (0x19000): loop_start=0, loop_end=1
         mips.lui(A0, 0x0001)
         mips.ori(A0, A0, 0x9000)
         mips.move(A1, ZERO)
-        mips.ori(A2, ZERO, 1)
-        mips.bal("read_and_dma_bank"); mips.nop
+        mips.bal("read_and_dma_bank"); mips.ori(A2, ZERO, 1)
 
-        # Set Voice 0 SSA and LSA to 0x15000 on Core 0 ONLY
+        # Set Voice 0 SSA and LSA to 0x15000 on Core 0 ONLY (reload A1 on both calls — sceSdSetAddr clobbers A1!)
         mips.lui(A1, 0x0001); mips.ori(A1, A1, 0x5000)
-        mips.ori(A0, ZERO, 0x2040) # Core 0 SD_VA_SSA
-        mips.jalr(S4); mips.nop
-        mips.ori(A0, ZERO, 0x2060) # Core 0 SD_VA_LSA
-        mips.jalr(S4); mips.nop
+        mips.jalr(S4); mips.ori(A0, ZERO, 0x2040) # Core 0 SD_VA_SSA
+        mips.lui(A1, 0x0001); mips.ori(A1, A1, 0x5000)
+        mips.jalr(S4); mips.ori(A0, ZERO, 0x2060) # Core 0 SD_VA_LSA
 
         # Set Voice 0 Pitch = cur_pitch on Core 0 ONLY
         mips.ori(A0, ZERO, 0x0200) # Core 0 SD_VP_PITCH
-        mips.lw(A1, 0x18EC, S0)
-        mips.jalr(S2); mips.nop
+        mips.jalr(S2); mips.lw(A1, 0x18EC, S0)
 
         # Set Core 1 Voice 0 Pitch = 0 (silent)
         mips.ori(A0, ZERO, 0x0201)
-        mips.move(A1, ZERO)
-        mips.jalr(S2); mips.nop
+        mips.jalr(S2); mips.move(A1, ZERO)
 
         # Initial state flags: Voice 0 starts in Bank A (playing cur_bank_idx).
         mips.sw(ZERO, 0x1908, S0) # next_refill_bank = 0 (Bank A is first)
@@ -1323,16 +1335,25 @@ module Citrine
 
         # ================= HELPER: set_all_volumes =================
         mips.label("set_all_volumes")
-        mips.addiu(SP, SP, -16)
-        mips.sw(RA, 0, SP)
+        mips.addiu(SP, SP, -24)
+        mips.sw(RA, 20, SP)
 
-        # Route Core 0 Voice 0 to both Left and Right stereo channels at volume S7:
-        mips.ori(A0, ZERO, 0x0000); mips.move(A1, S7); mips.jalr(S2); mips.nop # Core 0 Voice 0 VOLL
-        mips.ori(A0, ZERO, 0x0100); mips.jalr(S2); mips.nop                    # Core 0 Voice 0 VOLR
+        # Ensure Core 0/1 Master Volume and Core 1 Broadcast Volume stay at 0x3FFF (reloading A1 each call!)
+        [0x0980, 0x0a80, 0x0f81, 0x1081, 0x0981, 0x0a81].each do |mreg|
+          mips.ori(A1, ZERO, 0x3FFF)
+          mips.jalr(S2)
+          mips.ori(A0, ZERO, mreg)
+        end
 
-        mips.lw(RA, 0, SP)
-        mips.addiu(SP, SP, 16)
-        mips.jr(RA); mips.nop
+        # Route Core 0 Voice 0 to both Left and Right stereo channels at volume S7 (reloading A1 each call!):
+        mips.move(A1, S7)
+        mips.jalr(S2); mips.ori(A0, ZERO, 0x0000) # Core 0 Voice 0 VOLL
+        mips.move(A1, S7)
+        mips.jalr(S2); mips.ori(A0, ZERO, 0x0100) # Core 0 Voice 0 VOLR
+
+        mips.lw(RA, 20, SP)
+        mips.jr(RA)
+        mips.addiu(SP, SP, 24)
 
         mips.resolve!
         engine_bytes = mips.to_slice
