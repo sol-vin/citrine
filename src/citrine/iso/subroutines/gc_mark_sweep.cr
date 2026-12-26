@@ -251,6 +251,12 @@ module Citrine
           emitter.ori(A1, A1, (MM::EXC_SAVED_REGS_LIMIT & 0xFFFF).to_i32)
           emitter.call("gc_mark_range")
 
+          # Root the runtime-owned VFS DISC.TOC heap cache pointer stored at PERIPH_BSS_BASE + 0x0104 (0x002B0104)
+          emitter.lui(A0, (MM::PERIPH_BSS_BASE >> 16).to_i32)
+          emitter.ori(A0, A0, ((MM::PERIPH_BSS_BASE & 0xFFFF) + 0x0104).to_i32)
+          emitter.addiu(A1, A0, 4)
+          emitter.call("gc_mark_range")
+
           # --- 1g. Scan Persistent & Live In-Frame Tier-1 Scratch Structs (0x00400000 .. max(watermark, scratch_ptr)) ---
           # At V-Blank (EndDrawing), scratch_ptr (0xA0) is already rewound to watermark (0xF4), avoiding false retention.
           # During mid-frame auto-GC (Citrine_HeapAlloc), scratch_ptr >= watermark so live in-frame structs stay rooted!
