@@ -13,12 +13,12 @@ module Citrine
       RPC_SERVER_ID = 0x8000C170_u32
 
       # RPC Function Numbers
-      CMD_PROBE         = 1
-      CMD_ATA_READ      = 2
-      CMD_ATA_WRITE     = 3
-      CMD_USB_POLL_HID  = 4
-      CMD_USB_MSC_READ  = 5
-      CMD_USB_MSC_WRITE = 6
+      CMD_PROBE         =  1
+      CMD_ATA_READ      =  2
+      CMD_ATA_WRITE     =  3
+      CMD_USB_POLL_HID  =  4
+      CMD_USB_MSC_READ  =  5
+      CMD_USB_MSC_WRITE =  6
       CMD_NET_TX_RAW    =  7
       CMD_NET_RX_RAW    =  8
       CMD_CDVD_READ     =  9
@@ -26,14 +26,14 @@ module Citrine
       CMD_SPU2_VOICE    = 11
 
       # MIPS R3000A Registers
-      ZERO =  0; AT =  1; V0 =  2; V1 =  3
-      A0   =  4; A1 =  5; A2 =  6; A3 =  7
-      T0   =  8; T1 =  9; T2 = 10; T3 = 11
-      T4   = 12; T5 = 13; T6 = 14; T7 = 15
-      S0   = 16; S1 = 17; S2 = 18; S3 = 19
-      S4   = 20; S5 = 21; S6 = 22; S7 = 23
-      T8   = 24; T9 = 25; GP = 28; SP = 29
-      FP   = 30; RA = 31
+      ZERO = 0; AT = 1; V0 = 2; V1 = 3
+      A0 = 4; A1 = 5; A2 = 6; A3 = 7
+      T0 = 8; T1 = 9; T2 = 10; T3 = 11
+      T4 = 12; T5 = 13; T6 = 14; T7 = 15
+      S0 = 16; S1 = 17; S2 = 18; S3 = 19
+      S4 = 20; S5 = 21; S6 = 22; S7 = 23
+      T8 = 24; T9 = 25; GP = 28; SP = 29
+      FP = 30; RA = 31
 
       # ELF Relocation Types (r_sym = 0 base-relative for ET_SCE_IOPRELEXEC)
       R_MIPS_32   = 2_u32
@@ -379,7 +379,7 @@ module Citrine
         a.li(T1, 0x1FFFFFFF)
         a.and_(T2, T0, T1) # T2 = ed_phys
         a.lui(T3, 0xA000)
-        a.or_(T0, T2, T3)  # T0 = ed_uncached
+        a.or_(T0, T2, T3) # T0 = ed_uncached
         # Layout at ed_uncached:
         #   +0x00..+0x0F: ED (16B)
         #   +0x10..+0x1F: Active TD (16B)
@@ -450,13 +450,13 @@ module Citrine
         # Check if ED headP & ~0xF == tail_phys OR TD CC != 0xF OR HALTED(bit 0 of headP)
         a.lw(T8, 0x10, T0) # TD control
         a.nop
-        a.srl(V0, T8, 28)  # CC (0..15)
+        a.srl(V0, T8, 28) # CC (0..15)
         a.ori(T9, ZERO, 0x0F)
         a.bne(V0, T9, "ohci_td_done")
         a.nop
         a.lw(T8, 0x08, T0) # ED headP
         a.nop
-        a.andi(T9, T8, 1)  # Halted?
+        a.andi(T9, T8, 1) # Halted?
         a.bne(T9, ZERO, "ohci_td_halted")
         a.nop
         a.addiu(T7, T7, -1)
@@ -691,7 +691,7 @@ module Citrine
         a.li(T1, 0x1FFFFFFF)
         a.and_(T4, T0, T1) # setup_phys (+0), desc_phys (+16)
         a.lui(T2, 0xA000)
-        a.or_(T5, T4, T2)  # setup_uncached
+        a.or_(T5, T4, T2) # setup_uncached
 
         # SET_ADDRESS(addr = port_idx + 1): 00 05 <addr> 00 00 00 00 00
         a.addiu(T6, S1, 1)
@@ -769,8 +769,8 @@ module Citrine
         a.la(T0, "bss_usb_scratch")
         a.lui(T2, 0xA000)
         a.or_(T5, T0, T2)
-        a.lbu(T6, 30, T5) # bInterfaceClass
-        a.lbu(T7, 32, T5) # bInterfaceProtocol
+        a.lbu(T6, 30, T5)  # bInterfaceClass
+        a.lbu(T7, 32, T5)  # bInterfaceProtocol
         a.addiu(T8, S1, 1) # dev_addr
 
         a.ori(T9, ZERO, 0x08) # Mass Storage Class?
@@ -905,7 +905,7 @@ module Citrine
         a.li(T3, 0x1FFFFFFF)
         a.and_(S4, T2, T3) # cbw_phys
         a.lui(T3, 0xA000)
-        a.or_(T2, S4, T3)  # cbw_uncached
+        a.or_(T2, S4, T3) # cbw_uncached
 
         # Zero 32 bytes
         a.sw(ZERO, 0, T2)
@@ -1315,10 +1315,10 @@ module Citrine
 
         a.lui(T0, 0xB000)
         a.ori(T1, ZERO, 0x06)
-        a.sh(T1, 0x24, T0) # SPD_R_DMA_CTRL = 0x06 (ATA DMA, bit 0 = 0)
+        a.sh(T1, 0x24, T0)   # SPD_R_DMA_CTRL = 0x06 (ATA DMA, bit 0 = 0)
         a.sh(ZERO, 0x32, T0) # SPD_R_XFR_CTRL = 0
         a.ori(T1, ZERO, 0x03)
-        a.sh(T1, 0x38, T0) # SPD_R_DBUF_STAT = 0x03 (reset SPEED 8KB FIFO)
+        a.sh(T1, 0x38, T0)    # SPD_R_DBUF_STAT = 0x03 (reset SPEED 8KB FIFO)
         a.lhu(ZERO, 0x4E, T0) # clear any prior ATA interrupt
 
         # Program LBA28 taskfile (ATA_R_SELECT 0x4C with LBA bit 0x40 FIRST!)
@@ -1383,7 +1383,7 @@ module Citrine
         a.label("ata_dma8_done")
         a.sh(ZERO, 0x32, T0) # SPD_R_XFR_CTRL = 0
         a.ori(T1, ZERO, 0x40)
-        a.sh(T1, 0x64, T0)   # SPD_R_IF_CTRL = 0x40 (DMA off, keep ATA out of reset)
+        a.sh(T1, 0x64, T0) # SPD_R_IF_CTRL = 0x40 (DMA off, keep ATA out of reset)
         a.move(A0, T0)
         a.jal("ata_wait_ready")
         a.nop
@@ -2045,11 +2045,11 @@ module Citrine
         iopmod_io = IO::Memory.new
         iopmod_io.write_bytes(0xFFFFFFFF_u32, IO::ByteFormat::LittleEndian) # no moduleinfo ptr
         iopmod_io.write_bytes(entry_offset, IO::ByteFormat::LittleEndian)
-        iopmod_io.write_bytes(0_u32, IO::ByteFormat::LittleEndian)          # gp_value = 0
+        iopmod_io.write_bytes(0_u32, IO::ByteFormat::LittleEndian) # gp_value = 0
         iopmod_io.write_bytes(text_size, IO::ByteFormat::LittleEndian)
-        iopmod_io.write_bytes(0_u32, IO::ByteFormat::LittleEndian)          # data_size = 0
+        iopmod_io.write_bytes(0_u32, IO::ByteFormat::LittleEndian) # data_size = 0
         iopmod_io.write_bytes(bss_size, IO::ByteFormat::LittleEndian)
-        iopmod_io.write_bytes(0x0101_u16, IO::ByteFormat::LittleEndian)     # version 1.1
+        iopmod_io.write_bytes(0x0101_u16, IO::ByteFormat::LittleEndian) # version 1.1
         iopmod_io.write("citrine_io\0".to_slice)
         iopmod_bytes = iopmod_io.to_slice
 
@@ -2077,15 +2077,15 @@ module Citrine
         elf.write_bytes(8_u16, IO::ByteFormat::LittleEndian)      # EM_MIPS
         elf.write_bytes(1_u32, IO::ByteFormat::LittleEndian)      # EV_CURRENT
         elf.write_bytes(entry_offset, IO::ByteFormat::LittleEndian)
-        elf.write_bytes(0x34_u32, IO::ByteFormat::LittleEndian)   # e_phoff
-        elf.write_bytes(shdr_off, IO::ByteFormat::LittleEndian)   # e_shoff
-        elf.write_bytes(1_u32, IO::ByteFormat::LittleEndian)      # EF_MIPS_NOREORDER
-        elf.write_bytes(52_u16, IO::ByteFormat::LittleEndian)     # e_ehsize
-        elf.write_bytes(32_u16, IO::ByteFormat::LittleEndian)     # e_phentsize
-        elf.write_bytes(2_u16, IO::ByteFormat::LittleEndian)      # e_phnum
-        elf.write_bytes(40_u16, IO::ByteFormat::LittleEndian)     # e_shentsize
-        elf.write_bytes(6_u16, IO::ByteFormat::LittleEndian)      # e_shnum
-        elf.write_bytes(5_u16, IO::ByteFormat::LittleEndian)      # e_shstrndx
+        elf.write_bytes(0x34_u32, IO::ByteFormat::LittleEndian) # e_phoff
+        elf.write_bytes(shdr_off, IO::ByteFormat::LittleEndian) # e_shoff
+        elf.write_bytes(1_u32, IO::ByteFormat::LittleEndian)    # EF_MIPS_NOREORDER
+        elf.write_bytes(52_u16, IO::ByteFormat::LittleEndian)   # e_ehsize
+        elf.write_bytes(32_u16, IO::ByteFormat::LittleEndian)   # e_phentsize
+        elf.write_bytes(2_u16, IO::ByteFormat::LittleEndian)    # e_phnum
+        elf.write_bytes(40_u16, IO::ByteFormat::LittleEndian)   # e_shentsize
+        elf.write_bytes(6_u16, IO::ByteFormat::LittleEndian)    # e_shnum
+        elf.write_bytes(5_u16, IO::ByteFormat::LittleEndian)    # e_shstrndx
 
         # PHDR[0]: PT_SCE_IOPMOD (0x70000080)
         elf.write_bytes(0x70000080_u32, IO::ByteFormat::LittleEndian)

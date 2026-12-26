@@ -217,7 +217,7 @@ jobs:
         run: |
           ./bin/citrine iso examples/01_hello_world/game.cbc -o examples/01_hello_world/game.iso
           ./bin/citrine iso examples/02_shapes_and_text/game.cbc -o examples/02_shapes_and_text/game.iso
-          ./bin/citrine iso examples/05_hello_world/game.cbc -o examples/05_hello_world/game.iso
+          ./bin/citrine iso examples/05_rng_logo_stress/game.cbc -o examples/05_rng_logo_stress/game.iso
           ./bin/citrine iso examples/08_controller_tester/game.cbc -o examples/08_controller_tester/game.iso
           ./bin/citrine iso examples/13_physics_and_particles/game.cbc -o examples/13_physics_and_particles/game.iso
 
@@ -225,7 +225,7 @@ jobs:
         shell: bash
         run: |
           ./bin/citrine disasm examples/01_hello_world/game.cbc
-          ./bin/citrine disasm examples/05_hello_world/game.cbc
+          ./bin/citrine disasm examples/05_rng_logo_stress/game.cbc
 
       - name: Verify C99 Runtime Syntax
         if: runner.os != 'Windows'

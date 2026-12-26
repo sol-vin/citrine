@@ -17,6 +17,7 @@ require "./citrine/cli/pack_command"
 require "./citrine/cli/test_command"
 require "./citrine/cli/import_command"
 require "./citrine/cli/mem_check_command"
+require "./citrine/cli/profile_command"
 require "./citrine/cli/inspect_command"
 require "./citrine/docs"
 
@@ -106,6 +107,7 @@ module Citrine
       run [file.cr | file.cbc | iso]    Compile, build ISO, and boot in PCSX2
       debug <file.cbc> [--port <port>]  Launch radare2 debugging session on PCSX2 GDB stub
       mem-check [file] [--gdb <port>]   Audit memory leaks, canary integrity, and safety
+      profile [file|--all-examples]     Run radare2 ELF map + live PCSX2 PINE heap/GC profiler
       test [spec_path | --headless]     Run PS2 automated test suite & headless PCSX2 regression battery
       import <type> <file> [options]    Import & optimize media via Fluorite (video, audio, textures)
       disasm <file.cbc>                 Disassemble bytecode and inspect symbols
@@ -146,6 +148,8 @@ module Citrine
       CLI::DebugCommand.run(args[1..])
     when "mem-check", "memcheck"
       CLI::MemCheckCommand.run(args[1..])
+    when "profile"
+      CLI::ProfileCommand.run(args[1..])
     when "test"
       CLI::TestCommand.run(args[1..])
     when "import"

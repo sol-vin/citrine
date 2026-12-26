@@ -89,12 +89,12 @@ HERO_NAMES = ["VALEN", "LYRA", "KAEL", "SERAPH"]
 Citrine.init_window(640, 448, "19 Memory Card & Save Manager - Citrine PS2")
 Citrine.set_target_fps(60)
 
-BG_DARK       = Color.new(12_u8, 16_u8, 28_u8, 255_u8)
-HEADER_BG     = Color.new(20_u8, 34_u8, 68_u8, 255_u8)
-CARD_BG       = Color.new(18_u8, 24_u8, 40_u8, 255_u8)
-SLOT_IDLE_BG  = Color.new(22_u8, 28_u8, 46_u8, 255_u8)
-SLOT_SEL_BG   = Color.new(34_u8, 52_u8, 88_u8, 255_u8)
-BORDER_MUTED  = Color.new(64_u8, 82_u8, 118_u8, 255_u8)
+BG_DARK      = Color.new(12_u8, 16_u8, 28_u8, 255_u8)
+HEADER_BG    = Color.new(20_u8, 34_u8, 68_u8, 255_u8)
+CARD_BG      = Color.new(18_u8, 24_u8, 40_u8, 255_u8)
+SLOT_IDLE_BG = Color.new(22_u8, 28_u8, 46_u8, 255_u8)
+SLOT_SEL_BG  = Color.new(34_u8, 52_u8, 88_u8, 255_u8)
+BORDER_MUTED = Color.new(64_u8, 82_u8, 118_u8, 255_u8)
 
 # Probe mc0: once on startup (and refresh only on explicit card actions so 60 FPS UI stays butter-smooth)
 mc_present = MemoryCard.present?(0)
@@ -178,6 +178,7 @@ Citrine.main_loop do
       status_msg = "mc0: NOT PRESENT - RAM MIRROR ACTIVE"
       status_col = Color::Yellow
     end
+    debug_puts "[MC0] #{status_msg}"
   end
 
   # Cross: Save active profile into selected slot (mc0: + PS2D icon.sys, or RAM mirror)
@@ -208,6 +209,7 @@ Citrine.main_loop do
       status_msg = "SAVED SLOT #{selected_slot + 1} TO RAM MIRROR (CRC #{new_prof.checksum})"
       status_col = Color::Cyan
     end
+    debug_puts "[MC0] #{status_msg}"
   end
 
   # Square: Load & verify selected slot
@@ -234,6 +236,7 @@ Citrine.main_loop do
       status_msg = "SLOT #{selected_slot + 1} IS EMPTY"
       status_col = Color::Yellow
     end
+    debug_puts "[MC0] #{status_msg}"
   end
 
   # Circle: Delete selected save slot
@@ -246,6 +249,7 @@ Citrine.main_loop do
     slots[selected_slot] = SaveProfile.new(false, selected_slot + 1)
     status_msg = "DELETED SAVE SLOT #{selected_slot + 1}"
     status_col = Color::Orange
+    debug_puts "[MC0] #{status_msg}"
   end
 
   # Render PS2 Memory Card Browser & Save Manager UI

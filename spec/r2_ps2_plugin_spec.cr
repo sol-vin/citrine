@@ -93,9 +93,11 @@ describe "Citrine PS2 Radare2 Plugin & Dissector" do
     script.should contain("f gs.dispfb1  = 0x12000070")
     script.should contain("f gs.display1 = 0x12000080")
     script.should contain("f dmac.chcr2  = 0x1000A000")
+    script.should contain("f scratch.canary    = 0x0047FFF0")
     script.should contain("pf.gs_pmode")
     script.should contain("pf.giftag")
-    script.should contain("(ps2_info; iI; iS; iE)")
+    script.should contain("(ps2_info; iI; iSS; iS; iE)")
+    script.should contain("(ps2_canary_check; pxw 4 @ 0x70000000; pxw 4 @ 0x70003000; pxw 4 @ 0x70003FFC; pxw 4 @ 0x0047FFF0; pxw 4 @ 0x01F00000)")
     script.should contain("(ps2_disasm; pd 8 @ 0x00100000; pd 20 @ 0x00100020)")
   end
 

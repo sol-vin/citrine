@@ -8,7 +8,7 @@ require "citrine/inputmap"
 # - Citrine.asm heredoc for Vector Unit 0 (VU0) Macro Mode SIMD co-processing
 # - Memory synchronization (sync.l, sync.p) and 128-bit quadword operations
 # - Hardware CD-DA optical audio track streaming & SPU2 volume control
-# - High-precision sub-microsecond performance telemetry HUD
+# - Zero-heap-allocation real-time performance telemetry HUD
 
 input_map do
   action :trigger_vu0, Button::Cross, port: 0
@@ -16,6 +16,18 @@ input_map do
   action :force_sync, Button::Square, port: 0
   action :reset_bench, Button::Triangle, port: 0
 end
+
+BG_DARK     = Color.new(12_u8, 16_u8, 24_u8, 255_u8)
+HDR_BG      = Color.new(20_u8, 28_u8, 44_u8, 255_u8)
+ACCENT_BLUE = Color.new(0_u8, 168_u8, 255_u8, 255_u8)
+ACCENT_CYAN = Color.new(0_u8, 220_u8, 255_u8, 255_u8)
+BADGE_BG    = Color.new(14_u8, 20_u8, 32_u8, 255_u8)
+RING_BORDER = Color.new(35_u8, 50_u8, 75_u8, 255_u8)
+CARD_BG     = Color.new(18_u8, 24_u8, 38_u8, 255_u8)
+CARD_HDR    = Color.new(26_u8, 36_u8, 56_u8, 255_u8)
+BAR_TRACK   = Color.new(30_u8, 40_u8, 60_u8, 255_u8)
+BAR_AUDIO   = Color.new(46_u8, 204_u8, 113_u8, 255_u8)
+FOOTER_LINE = Color.new(60_u8, 80_u8, 110_u8, 255_u8)
 
 struct AssemblyTelemetry
   property total_benchmarks : Int32
@@ -79,7 +91,6 @@ end
 Citrine.init_window(640, 448, "17 Inline Assembly - Citrine PS2")
 Citrine.set_target_fps(60)
 
-# Start background CD-DA optical audio streaming on track 2
 Citrine::Audio.play_cdda_track(2)
 Citrine::Audio.set_volume(128)
 
@@ -88,9 +99,7 @@ telemetry = AssemblyTelemetry.new
 Citrine.main_loop do
   pad = Citrine.player(0)
 
-  # Check interactive controls
   if Action.is_pressed?(Actions::TriggerVu0) || pad.button_pressed?(Button::Cross)
-    # Execute VU0 Macro SIMD vector burst via heredoc inline assembly
     Citrine.asm <<-ASM
       vadd.xyzw vf1, vf2, vf3
       vmul.xyzw vf4, vf5, vf6
@@ -108,7 +117,6 @@ Citrine.main_loop do
   end
 
   if Action.is_pressed?(Actions::ForceSync) || pad.button_pressed?(Button::Square)
-    # Memory pipeline barrier
     Citrine.asm "sync.l"
     telemetry.record_sync
   end
@@ -117,8 +125,6 @@ Citrine.main_loop do
     telemetry.reset
   end
 
-  # Benchmark Emotion Engine Silicon via COP0 Count Register ($9)
-  # Reads cycle counter before and after vectorized memory block
   t_start = asm("mfc0 $v0, $9")
 
   Citrine.asm <<-ASM
@@ -131,35 +137,33 @@ Citrine.main_loop do
 
   t_end = asm("mfc0 $v0, $9")
   elapsed = t_end - t_start
-  elapsed = 120 if elapsed <= 0 # Guard against counter wrap
+  elapsed = 120 if elapsed <= 0
   telemetry.record_cycles(elapsed)
 
-  # Render Telemetry HUD
   Citrine.begin_drawing
-  Citrine.clear_background(Color.new(12, 16, 24, 255))
+  Citrine.clear_background(BG_DARK)
 
   # Header panel
-  Citrine.draw_rectangle(16, 12, 608, 48, Color.new(20, 28, 44, 255))
-  Citrine.draw_rectangle(16, 60, 608, 2, Color.new(0, 168, 255, 255))
+  Citrine.draw_rectangle(16, 12, 608, 48, HDR_BG)
+  Citrine.draw_rectangle(16, 60, 608, 2, ACCENT_BLUE)
   Citrine.draw_text("CITRINE PS2: INLINE ASSEMBLY & HARDWARE COP0/COP2", 28, 22, 16, Color::White)
-  Citrine.draw_text("Direct MIPS R5900 Machine Silicon Execution & CD-DA Streaming", 28, 40, 12, Color.new(0, 168, 255, 255))
+  Citrine.draw_text("Direct MIPS R5900 Machine Silicon Execution & CD-DA Streaming", 28, 40, 12, ACCENT_BLUE)
 
-  # Header live activity & frame processing spinner
-  Citrine.draw_rectangle(480, 18, 136, 36, Color.new(14, 20, 32, 255))
-  Citrine.draw_rectangle(480, 18, 136, 1, Color.new(35, 50, 75, 255))
+  Citrine.draw_rectangle(480, 18, 136, 36, BADGE_BG)
+  Citrine.draw_rectangle(480, 18, 136, 1, RING_BORDER)
   Citrine.draw_circle(492, 36, 4, Color::Green)
   Citrine.draw_text("60 FPS", 504, 24, 10, Color::Green)
-  Citrine.draw_text("ONLINE", 504, 38, 8, Color.new(0, 220, 255, 255))
-  Citrine.draw_circle(588, 36, 15, Color.new(35, 50, 75, 255))
-  Citrine.draw_circle(588, 36, 13, Color.new(12, 16, 24, 255))
-  Citrine.draw_line(578, 36, 598, 36, Color.new(0, 255, 255, 255))
-  Citrine.draw_line(588, 26, 588, 46, Color.new(0, 255, 0, 255))
+  Citrine.draw_text("ONLINE", 504, 38, 8, ACCENT_CYAN)
+  Citrine.draw_circle(588, 36, 15, RING_BORDER)
+  Citrine.draw_circle(588, 36, 13, BG_DARK)
+  Citrine.draw_line(578, 36, 598, 36, Color::Cyan)
+  Citrine.draw_line(588, 26, 588, 46, Color::Green)
   Citrine.draw_circle(588, 36, 2, Color::White)
 
   # Left Card: Profiling & Cycles Telemetry
-  Citrine.draw_rectangle(16, 72, 296, 260, Color.new(18, 24, 38, 255))
-  Citrine.draw_rectangle(16, 72, 296, 24, Color.new(26, 36, 56, 255))
-  Citrine.draw_text("COP0 CYCLE COUNTER (147.456 MHz)", 26, 78, 12, Color.new(0, 220, 255, 255))
+  Citrine.draw_rectangle(16, 72, 296, 260, CARD_BG)
+  Citrine.draw_rectangle(16, 72, 296, 24, CARD_HDR)
+  Citrine.draw_text("COP0 CYCLE COUNTER (147.456 MHz)", 26, 78, 12, ACCENT_CYAN)
 
   Citrine.draw_text("Last Execution Cycles:", 26, 110, 14, Color::LightGray)
   Citrine.draw_text("#{telemetry.last_cycles} cycles", 200, 110, 14, Color::Green)
@@ -176,16 +180,15 @@ Citrine.main_loop do
   Citrine.draw_text("Pipeline Barriers (sync.l):", 26, 230, 14, Color::LightGray)
   Citrine.draw_text("#{telemetry.sync_count}", 200, 230, 14, Color::Purple)
 
-  # Microsecond latency visualization bar
-  Citrine.draw_rectangle(26, 270, 276, 16, Color.new(30, 40, 60, 255))
+  Citrine.draw_rectangle(26, 270, 276, 16, BAR_TRACK)
   bar_width = (telemetry.last_cycles % 276).to_i
-  Citrine.draw_rectangle(26, 270, bar_width, 16, Color.new(0, 168, 255, 255))
+  Citrine.draw_rectangle(26, 270, bar_width, 16, ACCENT_BLUE)
   Citrine.draw_text("Latency: #{(telemetry.last_cycles / 147.456).to_i} us", 26, 294, 12, Color::LightGray)
 
   # Right Card: VU0 Vector Unit & SPU2 CD-DA Audio
-  Citrine.draw_rectangle(328, 72, 296, 260, Color.new(18, 24, 38, 255))
-  Citrine.draw_rectangle(328, 72, 296, 24, Color.new(26, 36, 56, 255))
-  Citrine.draw_text("VU0 MACRO SIMD & OPTICAL CD-DA AUDIO", 338, 78, 12, Color.new(0, 220, 255, 255))
+  Citrine.draw_rectangle(328, 72, 296, 260, CARD_BG)
+  Citrine.draw_rectangle(328, 72, 296, 24, CARD_HDR)
+  Citrine.draw_text("VU0 MACRO SIMD & OPTICAL CD-DA AUDIO", 338, 78, 12, ACCENT_CYAN)
 
   Citrine.draw_text("VU0 SIMD Operations:", 338, 110, 14, Color::LightGray)
   Citrine.draw_text("#{telemetry.vu0_ops_executed}", 520, 110, 14, Color::Green)
@@ -204,16 +207,15 @@ Citrine.main_loop do
   Citrine.draw_text("Master Audio Volume:", 338, 230, 14, Color::LightGray)
   Citrine.draw_text("#{telemetry.volume} / 255", 520, 230, 14, Color::White)
 
-  # Audio waveform indicator
-  Citrine.draw_rectangle(338, 270, 276, 16, Color.new(30, 40, 60, 255))
+  Citrine.draw_rectangle(338, 270, 276, 16, BAR_TRACK)
   audio_bar = telemetry.cdda_playing ? 180 : 0
-  Citrine.draw_rectangle(338, 270, audio_bar, 16, Color.new(46, 204, 113, 255))
+  Citrine.draw_rectangle(338, 270, audio_bar, 16, BAR_AUDIO)
   Citrine.draw_text("DMA Channel 4: CDVD -> SPU2 Direct Stream", 338, 294, 12, Color::LightGray)
 
   # Bottom Controls Panel
-  Citrine.draw_rectangle(16, 344, 608, 88, Color.new(20, 28, 44, 255))
-  Citrine.draw_rectangle(16, 344, 608, 2, Color.new(60, 80, 110, 255))
-  Citrine.draw_text("DUALSHOCK 2 CONTROLLER INTERFACE:", 28, 354, 12, Color.new(0, 168, 255, 255))
+  Citrine.draw_rectangle(16, 344, 608, 88, HDR_BG)
+  Citrine.draw_rectangle(16, 344, 608, 2, FOOTER_LINE)
+  Citrine.draw_text("DUALSHOCK 2 CONTROLLER INTERFACE:", 28, 354, 12, ACCENT_BLUE)
   Citrine.draw_text("[CROSS]    Execute VU0 SIMD Macro Burst (vf1..vf9 parallel math)", 28, 374, 12, Color::White)
   Citrine.draw_text("[CIRCLE]   Cycle / Toggle CD-DA Audio Track", 28, 392, 12, Color::White)
   Citrine.draw_text("[SQUARE]   Trigger sync.l memory barrier   [TRIANGLE] Reset Benchmarks", 28, 410, 12, Color::White)

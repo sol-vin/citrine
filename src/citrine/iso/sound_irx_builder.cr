@@ -953,7 +953,7 @@ module Citrine
         mips.lw(S7, 0x1910, S0)
         mips.bal("set_all_volumes")
         mips.nop
-        mips.lw(A1, 0x18EC, S0)    # restore cur_pitch
+        mips.lw(A1, 0x18EC, S0) # restore cur_pitch
         mips.jalr(S2); mips.ori(A0, ZERO, 0x0200)
         mips.ori(T2, ZERO, 1)
         mips.beq(ZERO, ZERO, "process_cmd_loop")
@@ -1028,9 +1028,9 @@ module Citrine
         mips.andi(T5, T5, 0x3FFF) # pitch_reg
         mips.sh(T5, 0x198E, S0)
         mips.ori(T6, ZERO, 14)
-        mips.sw(T6, 0x1914, S0)   # ensure total_tracks >= 14
+        mips.sw(T6, 0x1914, S0) # ensure total_tracks >= 14
         mips.bal("start_track")
-        mips.ori(A0, ZERO, 13)    # slot 13 (delay slot)
+        mips.ori(A0, ZERO, 13) # slot 13 (delay slot)
         mips.beq(ZERO, ZERO, "process_cmd_loop"); mips.nop
 
         # Check streaming condition
@@ -1065,7 +1065,7 @@ module Citrine
         mips.ori(A0, A0, 0x5000)
         mips.ori(A1, ZERO, 1) # loop_start = 1
         mips.bal("read_and_dma_bank")
-        mips.move(A2, ZERO)   # loop_end = 0
+        mips.move(A2, ZERO) # loop_end = 0
         mips.ori(T1, ZERO, 1)
         mips.beq(ZERO, ZERO, "stream_loop")
         mips.sw(T1, 0x1908, S0) # next_refill_bank = 1 (Bank B is next)
@@ -1073,7 +1073,7 @@ module Citrine
         # ================= REFILL BANK B (0x19000) =================
         mips.label("refill_bank_b")
         mips.ori(A0, A0, 0x9000)
-        mips.move(A1, ZERO)   # loop_start = 0
+        mips.move(A1, ZERO) # loop_start = 0
         mips.bal("read_and_dma_bank")
         mips.ori(A2, ZERO, 1) # loop_end = 1
         mips.beq(ZERO, ZERO, "stream_loop")
@@ -1099,10 +1099,10 @@ module Citrine
         # Calculate sector to read:
         mips.lw(T0, 0x1900, S0) # cur_track
         mips.addiu(T3, S0, 0x1920)
-        mips.sll(T2, T0, 3)     # cur_track * 8
-        mips.addu(T3, T3, T2)   # &track_table[cur_track]
-        mips.lw(S4, 0, T3)      # start_lba
-        mips.lhu(S5, 4, T3)     # bank_count (16-bit)
+        mips.sll(T2, T0, 3)   # cur_track * 8
+        mips.addu(T3, T3, T2) # &track_table[cur_track]
+        mips.lw(S4, 0, T3)    # start_lba
+        mips.lhu(S5, 4, T3)   # bank_count (16-bit)
 
         mips.lw(T4, 0x1904, S0) # cur_bank_idx
         mips.nop
@@ -1136,15 +1136,15 @@ module Citrine
         # Patch ADPCM loop flags:
         mips.addiu(T6, S0, 0x1A00) # staging_buf
         mips.beqz(S2, "no_flag_start")
-        mips.ori(T7, ZERO, 0x02)   # default: Repeat
-        mips.ori(T7, ZERO, 0x06)   # Loop Start + Repeat
+        mips.ori(T7, ZERO, 0x02) # default: Repeat
+        mips.ori(T7, ZERO, 0x06) # Loop Start + Repeat
         mips.label("no_flag_start")
         mips.sb(T7, 1, T6)
 
         mips.addiu(T8, T6, 16368) # last block in 16KB bank
         mips.beqz(S3, "no_flag_end")
-        mips.ori(T7, ZERO, 0x02)  # default: Repeat
-        mips.ori(T7, ZERO, 0x03)  # Loop End + Repeat
+        mips.ori(T7, ZERO, 0x02) # default: Repeat
+        mips.ori(T7, ZERO, 0x03) # Loop End + Repeat
         mips.label("no_flag_end")
         mips.sb(T7, 1, T8)
 
@@ -1244,7 +1244,7 @@ module Citrine
 
         mips.ori(T0, ZERO, 1)
         mips.beq(ZERO, ZERO, "prime_and_play_spu2_banks")
-        mips.sw(T0, 0x190C, S0)   # play_state = 1 (PLAYING)
+        mips.sw(T0, 0x190C, S0) # play_state = 1 (PLAYING)
 
         # ================= HELPER: seek_stream_bank =================
         mips.label("seek_stream_bank")

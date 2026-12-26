@@ -48,7 +48,7 @@ module Citrine
           puts "Examples:"
           puts "  citrine run"
           puts "  citrine run examples/01_hello_world/main.cr"
-          puts "  citrine run examples/05_hello_world/main.cr --batch"
+          puts "  citrine run examples/05_rng_logo_stress/main.cr --batch"
           puts "  citrine run examples/08_controller_tester/main.cr"
           puts "  citrine run examples/10_cd_player/main.cr"
           exit(1)
@@ -67,7 +67,7 @@ module Citrine
           puts "Examples:"
           puts "  citrine run"
           puts "  citrine run examples/01_hello_world/main.cr"
-          puts "  citrine run examples/05_hello_world/main.cr --batch"
+          puts "  citrine run examples/05_rng_logo_stress/main.cr --batch"
           puts "  citrine run examples/08_controller_tester/main.cr"
           puts "  citrine run examples/10_cd_player/main.cr"
           exit(1)

@@ -2,11 +2,11 @@ module Citrine
   module ISO
     class RuntimeSubroutines
       # Peripheral & Filesystem `.bss` workspace (`0x002B0000..0x002BBFFF`, zeroed at `_start`, outside GC root scan)
-      PERIPH_UPPER      = 0x002B
+      PERIPH_UPPER      =         0x002B
       SIF_BIND_RPC_ADDR = 0x00480F48_u32
       SIF_CALL_RPC_ADDR = 0x0048111C_u32
       SIF_LOAD_MOD_ADDR = 0x00481A5C_u32
-      PAD_PAYLOAD_GP    = 0x0049B950_u32
+      PAD_PAYLOAD_GP    = Citrine::Runtime::MemoryMap::PAD_RUNTIME_GP
 
       def self.emit_peripherals_stub(sname : String, emitter : MipsEmitter, profile : ProgramProfile?) : Bool
         case sname
@@ -58,7 +58,6 @@ module Citrine
           emitter.lw(RA, 28, SP)
           emitter.jr(RA)
           emitter.addiu(SP, SP, 32)
-
         when "Citrine_McGetInfo"
           # A0 = port (0..1), A1 = query_kind (0=present?, 1=formatted?, 2=free_bytes, 3=card_type) -> V0
           emitter.addiu(SP, SP, -48)
@@ -81,15 +80,15 @@ module Citrine
 
           emitter.addiu(T0, S2, 0x0600)
           emitter.sw(ZERO, 0, T0)
-          emitter.sw(S0, 4, T0)     # port
-          emitter.sw(ZERO, 8, T0)   # slot = 0
+          emitter.sw(S0, 4, T0)   # port
+          emitter.sw(ZERO, 8, T0) # slot = 0
           emitter.ori(T1, ZERO, 1)
-          emitter.sw(T1, 12, T0)    # want_type = 1
-          emitter.sw(T1, 16, T0)    # want_free = 1
-          emitter.sw(T1, 20, T0)    # want_format = 1
+          emitter.sw(T1, 12, T0) # want_type = 1
+          emitter.sw(T1, 16, T0) # want_free = 1
+          emitter.sw(T1, 20, T0) # want_format = 1
           emitter.sw(ZERO, 24, T0)
           emitter.addiu(T2, S2, 0x0340)
-          emitter.sw(T2, 28, T0)    # ee_dest_buf_ptr = 0x002B0340
+          emitter.sw(T2, 28, T0) # ee_dest_buf_ptr = 0x002B0340
 
           emitter.addiu(A0, S2, 0x0240) # cd_mcserv
           emitter.ori(A1, ZERO, 0x78)   # mcGetInfo
@@ -152,7 +151,6 @@ module Citrine
           emitter.lw(RA, 44, SP)
           emitter.jr(RA)
           emitter.addiu(SP, SP, 48)
-
         when "Citrine_McFormat"
           # A0 = port (0..1) -> V0 = 1 on success, 0 on failure
           emitter.addiu(SP, SP, -48)
@@ -193,7 +191,6 @@ module Citrine
           emitter.lw(RA, 44, SP)
           emitter.jr(RA)
           emitter.addiu(SP, SP, 48)
-
         when "Citrine_McWriteIconSys"
           # A0 = port (0..1), A1 = dir_str, A2 = title_str -> V0 = 1 on success, 0 on failure
           # Builds a genuine 964-byte Sony PS2 "PS2D" icon.sys with Shift-JIS full-width ASCII conversion!
@@ -231,9 +228,9 @@ module Citrine
           emitter.addiu(T2, T0, 16)
           emitter.ori(T3, ZERO, 4)
           emitter.label("iconsys_bg_loop")
-          emitter.ori(T4, ZERO, 16);  emitter.sw(T4, 0, T2)
-          emitter.ori(T4, ZERO, 32);  emitter.sw(T4, 4, T2)
-          emitter.ori(T4, ZERO, 96);  emitter.sw(T4, 8, T2)
+          emitter.ori(T4, ZERO, 16); emitter.sw(T4, 0, T2)
+          emitter.ori(T4, ZERO, 32); emitter.sw(T4, 4, T2)
+          emitter.ori(T4, ZERO, 96); emitter.sw(T4, 8, T2)
           emitter.ori(T4, ZERO, 128); emitter.sw(T4, 12, T2)
           emitter.addiu(T2, T2, 16)
           emitter.addiu(T3, T3, -1)
@@ -320,7 +317,7 @@ module Citrine
           emitter.sw(T6, 388, T0); emitter.sw(T7, 392, T0)
 
           # Ensure directory "mc<port>:/<dir>" exists, then write "mc<port>:/<dir>/icon.sys" (964 bytes)
-          emitter.addiu(T2, S3, 0x03C0) # path buffer
+          emitter.addiu(T2, S3, 0x03C0)                      # path buffer
           emitter.ori(T3, ZERO, 0x6D); emitter.sb(T3, 0, T2) # 'm'
           emitter.ori(T3, ZERO, 0x63); emitter.sb(T3, 1, T2) # 'c'
           emitter.addiu(T3, S0, 0x30); emitter.sb(T3, 2, T2) # '0' or '1'
@@ -379,7 +376,6 @@ module Citrine
           emitter.lw(RA, 44, SP)
           emitter.jr(RA)
           emitter.addiu(SP, SP, 48)
-
         when "Citrine_BlockReadSectors"
           # A0 = dev_id (0=ATA, 1=USB), A1 = lba, A2 = count, A3 = dst_ptr -> V0 = 1/0
           emitter.addiu(SP, SP, -32)
@@ -389,7 +385,6 @@ module Citrine
           emitter.lw(RA, 28, SP)
           emitter.jr(RA)
           emitter.addiu(SP, SP, 32)
-
         when "Citrine_BlockWriteSectors"
           # A0 = dev_id (0=ATA, 1=USB), A1 = lba, A2 = count, A3 = src_ptr -> V0 = 1/0
           emitter.addiu(SP, SP, -32)
@@ -400,64 +395,48 @@ module Citrine
           emitter.lw(RA, 28, SP)
           emitter.jr(RA)
           emitter.addiu(SP, SP, 32)
-
         when "Citrine_Fat32Format"
           # A0 = dev_id (0=ATA HDD, 1=USB MSC), A1 = label_str -> V0 = 1/0
           emit_fat32_format_body(emitter)
-
         when "Citrine_Fat32FreeSpaceKB"
           # A0 = dev_id (0=ATA, 1=USB) -> V0 = free space in KB
           emit_fat32_free_space_body(emitter)
-
         when "Citrine_FsReadFile"
           # A0 = path_str -> V0 = String ptr (or 0 nil if missing)
           emit_fs_read_file_body(emitter)
-
         when "Citrine_FsReadChunk"
           # A0 = path_str, A1 = offset, A2 = dst_ptr, A3 = count -> V0 = bytes_read or -1
           emit_fs_read_chunk_body(emitter)
-
         when "Citrine_CdvdReadSectors"
           # A0 = lba, A1 = count, A2 = dst_ptr -> V0 = 1/0
           emit_cdvd_read_sectors_body(emitter)
-
         when "Citrine_VfsControl"
           # A0 = op, A1 = arg0, A2 = arg1 -> V0
           emit_vfs_control_body(emitter)
-
         when "Citrine_FsWriteFile"
           # A0 = path_str, A1 = data_ptr, A2 = byte_len_or_minus1 -> V0 = bytes_written (<0 on error)
           emit_fs_write_file_body(emitter)
-
         when "Citrine_FsExists"
           # A0 = path_str -> V0 = 1/0
           emit_fs_exists_body(emitter)
-
         when "Citrine_FsSize"
           # A0 = path_str -> V0 = size or -1
           emit_fs_size_body(emitter)
-
         when "Citrine_FsDelete"
           # A0 = path_str -> V0 = 1/0
           emit_fs_delete_body(emitter)
-
         when "Citrine_FsMkdir"
           # A0 = path_str -> V0 = 1/0
           emit_fs_mkdir_body(emitter)
-
         when "Citrine_FsListDir"
           # A0 = path_str -> V0 = Array(String)
           emit_fs_listdir_body(emitter)
-
         when "Citrine_UsbPollHid"
           emit_usb_poll_hid_body(emitter)
-
         when "Citrine_UsbKeyQuery"
           emit_usb_key_query_body(emitter)
-
         when "Citrine_UsbMouseQuery"
           emit_usb_mouse_query_body(emitter)
-
         else
           return emit_network_stub(sname, emitter, profile)
         end

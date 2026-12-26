@@ -53,12 +53,20 @@ orbit_model_b = Model.new("orbit_torus", [torus_mesh], [mat_gold], [0])
 total_verts = cube_mesh.vertex_count + sphere_mesh.vertex_count + torus_mesh.vertex_count + ground_mesh.vertex_count
 total_tris = cube_mesh.triangle_count + sphere_mesh.triangle_count + torus_mesh.triangle_count + ground_mesh.triangle_count
 
+BG_SCENE  = Color.new(12_u8, 14_u8, 24_u8, 255_u8)
+BANNER_3D = Color.new(20_u8, 30_u8, 60_u8, 255_u8)
+FOOTER_3D = Color.new(20_u8, 25_u8, 40_u8, 230_u8)
+
 cam_angle_h = 0.0_f32
 cam_radius = 11.0_f32
 cam_height = 5.0_f32
 model_rot = 0.0_f32
 rotating = true
 show_wires = false
+
+verts_label = "Total Vertices: #{total_verts}"
+tris_label = "Total Triangles: #{total_tris}"
+radius_label = "Camera Radius: #{cam_radius.to_i}"
 
 Citrine.main_loop do
   pad = Citrine.player(0)
@@ -100,7 +108,7 @@ Citrine.main_loop do
   cam.position.z = Math.cos(cam_angle_h) * cam_radius
 
   Citrine.begin_drawing
-  Citrine.clear_background(Color.new(12_u8, 14_u8, 24_u8, 255_u8))
+  Citrine.clear_background(BG_SCENE)
 
   # =========================================================================
   # 3D PERSPECTIVE PASS
@@ -167,21 +175,21 @@ Citrine.main_loop do
   # 2D HUD OVERLAY PASS
   # =========================================================================
   # Header Bar
-  Citrine.draw_rectangle(0, 0, 640, 36, Color.new(20_u8, 30_u8, 60_u8, 255_u8))
+  Citrine.draw_rectangle(0, 0, 640, 36, BANNER_3D)
   Citrine.draw_text("CITRINE PS2: 3D MODELS, MATERIALS & PROCEDURAL MESHES", 45, 8, 18, Color::White)
 
   # Left Telemetry Card
   Citrine.draw_rectangle(20, 50, 240, 160, Color::DarkGray)
   Citrine.draw_rectangle(22, 52, 236, 156, Color::Black)
   Citrine.draw_text("3D Scene Telemetry", 34, 62, 14, Color::Yellow)
-  Citrine.draw_text("Total Vertices: #{total_verts}", 34, 86, 12, Color::White)
-  Citrine.draw_text("Total Triangles: #{total_tris}", 34, 106, 12, Color::White)
-  Citrine.draw_text("Camera Radius: #{cam_radius.to_i}", 34, 126, 12, Color::White)
+  Citrine.draw_text(verts_label, 34, 86, 12, Color::White)
+  Citrine.draw_text(tris_label, 34, 106, 12, Color::White)
+  Citrine.draw_text(radius_label, 34, 126, 12, Color::White)
   Citrine.draw_text("Wireframes: #{show_wires ? "ON" : "OFF"}", 34, 146, 12, Color::Cyan)
   Citrine.draw_text("Rotation: #{rotating ? "ACTIVE" : "PAUSED"}", 34, 166, 12, Color::Green)
 
   # Bottom Control Legend
-  Citrine.draw_rectangle(20, 395, 600, 38, Color.new(20_u8, 25_u8, 40_u8, 230_u8))
+  Citrine.draw_rectangle(20, 395, 600, 38, FOOTER_3D)
   Citrine.draw_text("D-Pad / Left Stick: Orbit Camera | Cross: Wireframes | Triangle: Toggle Rotation", 40, 406, 13, Color::LightGray)
 
   Citrine.end_drawing

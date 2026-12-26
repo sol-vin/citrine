@@ -281,10 +281,19 @@ module Citrine
             return
           end
           if block = node.block
+            before_top_len = program.top_level_nodes.size
             old_ctx = @current_context
             @current_context = ctx
             process_top_level(block.body, program, namespace)
             @current_context = old_ctx
+            if node.name == "make_vm_context" && namespace.empty? && program.top_level_nodes.size > before_top_len
+              runtime_stmts = program.top_level_nodes[before_top_len..-1]
+              program.top_level_nodes.truncate(0, before_top_len)
+              wrapped_blk = Crystal::Block.new(body: Crystal::Expressions.new(runtime_stmts))
+              wrapped_call = Crystal::Call.new(nil, "vm_context", node.args, wrapped_blk)
+              wrapped_call.location = node.location
+              program.top_level_nodes << wrapped_call
+            end
           end
           return
         elsif node.name == "set_vm_context" && (node.obj.nil? || node.obj.to_s == "Citrine")

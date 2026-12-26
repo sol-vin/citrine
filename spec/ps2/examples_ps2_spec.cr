@@ -7,7 +7,7 @@ describe "Citrine PS2 Examples Runner Suite" do
     {"02_shapes_and_text", "Example 02: Shapes and Text", false},
     {"03_entity_fibers", "Example 03: Entity Fibers", false},
     {"04_safety_and_panic", "Example 04: Safety and Panic", true},
-    {"05_hello_world", "Example 05: Hello World", false},
+    {"05_rng_logo_stress", "Example 05: Hardware Entropy RNG Multi-Logo Stress", false},
     {"06_dvd_bounce", "Example 06: DVD Bounce", false},
     {"07_primitives_2d_3d", "Example 07: Primitives 2D & 3D", false},
     {"08_controller_tester", "Example 08: Controller Tester", false},
@@ -31,19 +31,23 @@ describe "Citrine PS2 Examples Runner Suite" do
       tc = Citrine::Spec::Ps2TestCase.new(dir_name)
       tc.target("examples/#{dir_name}/main.cr")
       tc.boot_screen = false
+      tc.enable_r2_elf_audit
+      tc.enable_pine_telemetry unless expects_panic
       bytes, sm = tc.compile
       bytes.size.should be > 18
       tc.max_registers.should be <= 1024
 
-      result = tc.boot_pcsx2(timeout: expects_panic ? 5.seconds : 2.5.seconds)
+      result = tc.boot_pcsx2(timeout: expects_panic ? 5.seconds : 3.2.seconds)
       result.should_have_output("[CITRINE] PS2 EE Engine Initialized")
       result.should_have_output("[CITRINE] Entering __main__")
       result.should_preserve_spram
       result.should_not_have_memory_faults
+      result.should_verify_memory_map
       if expects_panic
         result.should_panic_with("CITRINE KERNEL FAULT TEST")
       else
         result.should_boot_cleanly
+        result.should_advance_frames(1_u32)
       end
     end
   end

@@ -57,6 +57,11 @@ module Citrine
       nil
     end
 
+    def self.load_bytes(dir : String, filename : String, port : Int32 = 0) : Bytes?
+      # Native NativeId::FsSize + PointerMallocAtomic + FsReadChunk
+      nil
+    end
+
     def self.exists?(dir : String, filename : String = "", port : Int32 = 0) : Bool
       # Native NativeId::FsExists
       false

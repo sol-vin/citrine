@@ -199,12 +199,34 @@ module Citrine
           modified = true
         end
 
+        # Ensure a persistent default 8 MB Memory Card (Mcd001.ps2) is configured in Slot 1
+        # so `citrine run` apps using `mc0:` detect a card out of the box.
+        if (bin = @pcsx2_path) && !content.includes?("Slot1_Filename =")
+          mc_dir = File.join(File.dirname(bin), "memcards")
+          Dir.mkdir_p(mc_dir)
+          default_mc = File.join(mc_dir, "Mcd001.ps2")
+          self.class.create_blank_memcard_8mb(default_mc) unless File.exists?(default_mc)
+          content = set_ini_key(content, "Folders", "MemoryCards", mc_dir)
+          content = set_ini_key(content, "MemoryCards", "Slot1_Enable", "true")
+          content = set_ini_key(content, "MemoryCards", "Slot1_Filename", "Mcd001.ps2")
+          modified = true
+        end
+
         if modified
           File.write(ini_file, content)
         end
         true
       rescue
         false
+      end
+
+      # Creates a blank unformatted 8 MB Sony PS2 Memory Card image (16,384 pages x 528 bytes = 8,650,752 bytes)
+      # in erased Toshiba NAND flash state (all 528-byte data + spare areas = 0xFF so rom0:MCMAN sees 0 bad blocks).
+      def self.create_blank_memcard_8mb(path : String) : Nil
+        chunk = Bytes.new(65_536, 0xFF_u8)
+        File.open(path, "wb") do |f|
+          (8_650_752 // 65_536).times { f.write(chunk) }
+        end
       end
 
       private def set_ini_key(content : String, section : String, key : String, value : String) : String
@@ -335,229 +357,228 @@ module Citrine
         end
 
         begin
-
-        args = [] of String
-        if File.exists?(File.join(File.dirname(bin), "portable.ini"))
-          args << "-portable"
-        end
-        args << "-fastboot"
-        args << "-earlyconsolelog"
-        if debugger_gui && !nogui
-          args << "-debugger"
-        end
-        if cfg_p = temp_gamecfg_path
-          args << "-gamecfg"
-          args << cfg_p
-        end
-
-        if batch
-          args << "-batch"
-        end
-        if nogui
-          args << "-nogui"
-        end
-
-        args << "--"
-        args << File.expand_path(iso_path)
-
-        home = Path.home
-        log_candidates = [
-          File.join(File.dirname(bin), "logs", "emulog.txt"),
-          @log_path,
-          "C:\\SolVinCache\\tools\\pcsx2\\logs\\emulog.txt",
-          home.join("Documents", "PCSX2", "logs", "emulog.txt").to_s,
-          "C:\\Program Files\\PCSX2\\logs\\emulog.txt",
-          home.join("AppData", "Roaming", "PCSX2", "logs", "emulog.txt").to_s,
-          home.join("AppData", "Local", "PCSX2", "logs", "emulog.txt").to_s,
-          File.expand_path("logs/emulog.txt"),
-        ].compact.uniq
-
-        log_candidates.each do |cand|
-          if File.exists?(cand)
-            25.times do
-              begin
-                File.delete(cand)
-                break
-              rescue
-                sleep 0.05.seconds
-              end
-            end
+          args = [] of String
+          if File.exists?(File.join(File.dirname(bin), "portable.ini"))
+            args << "-portable"
           end
-        end
-        start_pos = 0_i64
-
-        # Spawn PCSX2 process with stdout and stderr pipes captured
-        process = Process.new(
-          bin,
-          args,
-          output: Process::Redirect::Pipe,
-          error: Process::Redirect::Pipe
-        )
-        @is_running = true
-        early_exit_triggered = false
-
-        # Start background fibers to capture stdout and stderr directly
-        spawn do
-          if out = process.output?
-            out.each_line do |line|
-              line_clean = line.strip
-              unless line_clean.empty?
-                @log_history << line_clean
-                block.call(line_clean)
-                check_for_faults(line_clean)
-                if early_exit_predicate.try(&.call(line_clean))
-                  early_exit_triggered = true
-                end
-              end
-            end
+          args << "-fastboot"
+          args << "-earlyconsolelog"
+          if debugger_gui && !nogui
+            args << "-debugger"
           end
-        rescue
-        end
-
-        spawn do
-          if err = process.error?
-            err.each_line do |line|
-              line_clean = line.strip
-              unless line_clean.empty?
-                @log_history << line_clean
-                block.call(line_clean)
-                check_for_faults(line_clean)
-                if early_exit_predicate.try(&.call(line_clean))
-                  early_exit_triggered = true
-                end
-              end
-            end
+          if cfg_p = temp_gamecfg_path
+            args << "-gamecfg"
+            args << cfg_p
           end
-        rescue
-        end
 
-        # Start background fiber to tail emulog.txt across candidate paths
-        stop_tailing = false
-        tail_finished = false
-        current_offset = start_pos
-        tail_fiber = spawn do
-          begin
-            while !stop_tailing
-              active_log = log_candidates.find { |cand| File.exists?(cand) }
-              if active_log
+          if batch
+            args << "-batch"
+          end
+          if nogui
+            args << "-nogui"
+          end
+
+          args << "--"
+          args << File.expand_path(iso_path)
+
+          home = Path.home
+          log_candidates = [
+            File.join(File.dirname(bin), "logs", "emulog.txt"),
+            @log_path,
+            "C:\\SolVinCache\\tools\\pcsx2\\logs\\emulog.txt",
+            home.join("Documents", "PCSX2", "logs", "emulog.txt").to_s,
+            "C:\\Program Files\\PCSX2\\logs\\emulog.txt",
+            home.join("AppData", "Roaming", "PCSX2", "logs", "emulog.txt").to_s,
+            home.join("AppData", "Local", "PCSX2", "logs", "emulog.txt").to_s,
+            File.expand_path("logs/emulog.txt"),
+          ].compact.uniq
+
+          log_candidates.each do |cand|
+            if File.exists?(cand)
+              25.times do
                 begin
-                  file_size = File.size(active_log)
-                  if file_size < current_offset
-                    current_offset = 0_i64
-                  end
-                  if file_size > current_offset
-                    File.open(active_log, "r") do |f|
-                      f.seek(current_offset)
-                      while line = f.gets
-                        line_clean = line.strip
-                        unless line_clean.empty?
-                          @log_history << line_clean
-                          block.call(line_clean)
-                          check_for_faults(line_clean)
-                          if early_exit_predicate.try(&.call(line_clean))
-                            early_exit_triggered = true
-                          end
-                        end
-                      end
-                      current_offset = f.pos
-                    end
-                  end
+                  File.delete(cand)
+                  break
                 rescue
-                  # Ignore concurrent read access errors
+                  sleep 0.05.seconds
                 end
               end
-              sleep 0.05.seconds
-            end
-          ensure
-            tail_finished = true
-          end
-        end
-
-        status : Process::Status? = nil
-
-        if timeout
-          # Run with supervisor timeout:
-          # Allow up to boot_deadline for PS2 BIOS fastboot to load CITRINE.ELF and emit `[CITRINE]`,
-          # then measure `timeout` as the post-boot application execution budget.
-          boot_deadline = ::Math.max(timeout.total_seconds + 14.0, 20.0)
-          total_elapsed = 0.0
-          app_elapsed = 0.0
-          app_booted = false
-          interval = 0.05
-          while total_elapsed < boot_deadline && app_elapsed < timeout.total_seconds
-            sleep interval.seconds
-            total_elapsed += interval
-            if !app_booted && @log_history.any? { |l| l.includes?("[CITRINE]") }
-              app_booted = true
-            end
-            app_elapsed += interval if app_booted
-
-            # Check if process terminated on its own
-            if process.terminated?
-              status = process.wait
-              break
-            end
-
-            # Check if early exit condition was triggered
-            if early_exit_triggered
-              kill_process_tree(process)
-              status = process.wait rescue nil
-              break
-            end
-
-            # If panic was detected, terminate gracefully
-            if @last_panic_message
-              kill_process_tree(process)
-              status = process.wait rescue nil
-              break
             end
           end
+          start_pos = 0_i64
 
-          unless process.terminated?
-            kill_process_tree(process)
-            status = process.wait rescue nil
-          end
-        else
-          # Interactive wait until user closes PCSX2 (sleep yields to tail fibers)
-          while !process.terminated?
-            sleep 0.05.seconds
-          end
-          status = process.wait rescue nil
-        end
+          # Spawn PCSX2 process with stdout and stderr pipes captured
+          process = Process.new(
+            bin,
+            args,
+            output: Process::Redirect::Pipe,
+            error: Process::Redirect::Pipe
+          )
+          @is_running = true
+          early_exit_triggered = false
 
-        stop_tailing = true
-        20.times do
-          break if tail_finished
-          sleep 0.01.seconds
-        end
-
-        # Final drain to capture any remaining lines flushed on exit
-        if active_log = log_candidates.find { |cand| File.exists?(cand) }
-          begin
-            file_size = File.size(active_log)
-            if file_size < current_offset
-              current_offset = 0_i64
-            end
-            if file_size > current_offset
-              File.open(active_log, "r") do |f|
-                f.seek(current_offset)
-                while line = f.gets
-                  line_clean = line.strip
-                  unless line_clean.empty?
-                    @log_history << line_clean
-                    block.call(line_clean)
-                    check_for_faults(line_clean)
+          # Start background fibers to capture stdout and stderr directly
+          spawn do
+            if out = process.output?
+              out.each_line do |line|
+                line_clean = line.strip
+                unless line_clean.empty?
+                  @log_history << line_clean
+                  block.call(line_clean)
+                  check_for_faults(line_clean)
+                  if early_exit_predicate.try(&.call(line_clean))
+                    early_exit_triggered = true
                   end
                 end
-                current_offset = f.pos
               end
             end
           rescue
           end
-        end
 
-        @is_running = false
-        status
+          spawn do
+            if err = process.error?
+              err.each_line do |line|
+                line_clean = line.strip
+                unless line_clean.empty?
+                  @log_history << line_clean
+                  block.call(line_clean)
+                  check_for_faults(line_clean)
+                  if early_exit_predicate.try(&.call(line_clean))
+                    early_exit_triggered = true
+                  end
+                end
+              end
+            end
+          rescue
+          end
+
+          # Start background fiber to tail emulog.txt across candidate paths
+          stop_tailing = false
+          tail_finished = false
+          current_offset = start_pos
+          tail_fiber = spawn do
+            begin
+              while !stop_tailing
+                active_log = log_candidates.find { |cand| File.exists?(cand) }
+                if active_log
+                  begin
+                    file_size = File.size(active_log)
+                    if file_size < current_offset
+                      current_offset = 0_i64
+                    end
+                    if file_size > current_offset
+                      File.open(active_log, "r") do |f|
+                        f.seek(current_offset)
+                        while line = f.gets
+                          line_clean = line.strip
+                          unless line_clean.empty?
+                            @log_history << line_clean
+                            block.call(line_clean)
+                            check_for_faults(line_clean)
+                            if early_exit_predicate.try(&.call(line_clean))
+                              early_exit_triggered = true
+                            end
+                          end
+                        end
+                        current_offset = f.pos
+                      end
+                    end
+                  rescue
+                    # Ignore concurrent read access errors
+                  end
+                end
+                sleep 0.05.seconds
+              end
+            ensure
+              tail_finished = true
+            end
+          end
+
+          status : Process::Status? = nil
+
+          if timeout
+            # Run with supervisor timeout:
+            # Allow up to boot_deadline for PS2 BIOS fastboot to load CITRINE.ELF and emit `[CITRINE]`,
+            # then measure `timeout` as the post-boot application execution budget.
+            boot_deadline = ::Math.max(timeout.total_seconds + 14.0, 20.0)
+            total_elapsed = 0.0
+            app_elapsed = 0.0
+            app_booted = false
+            interval = 0.05
+            while total_elapsed < boot_deadline && app_elapsed < timeout.total_seconds
+              sleep interval.seconds
+              total_elapsed += interval
+              if !app_booted && @log_history.any? { |l| l.includes?("[CITRINE]") }
+                app_booted = true
+              end
+              app_elapsed += interval if app_booted
+
+              # Check if process terminated on its own
+              if process.terminated?
+                status = process.wait
+                break
+              end
+
+              # Check if early exit condition was triggered
+              if early_exit_triggered
+                kill_process_tree(process)
+                status = process.wait rescue nil
+                break
+              end
+
+              # If panic was detected, terminate gracefully
+              if @last_panic_message
+                kill_process_tree(process)
+                status = process.wait rescue nil
+                break
+              end
+            end
+
+            unless process.terminated?
+              kill_process_tree(process)
+              status = process.wait rescue nil
+            end
+          else
+            # Interactive wait until user closes PCSX2 (sleep yields to tail fibers)
+            while !process.terminated?
+              sleep 0.05.seconds
+            end
+            status = process.wait rescue nil
+          end
+
+          stop_tailing = true
+          20.times do
+            break if tail_finished
+            sleep 0.01.seconds
+          end
+
+          # Final drain to capture any remaining lines flushed on exit
+          if active_log = log_candidates.find { |cand| File.exists?(cand) }
+            begin
+              file_size = File.size(active_log)
+              if file_size < current_offset
+                current_offset = 0_i64
+              end
+              if file_size > current_offset
+                File.open(active_log, "r") do |f|
+                  f.seek(current_offset)
+                  while line = f.gets
+                    line_clean = line.strip
+                    unless line_clean.empty?
+                      @log_history << line_clean
+                      block.call(line_clean)
+                      check_for_faults(line_clean)
+                    end
+                  end
+                  current_offset = f.pos
+                end
+              end
+            rescue
+            end
+          end
+
+          @is_running = false
+          status
         ensure
           if (ini_p = restorable_ini_path) && (orig_c = original_ini_content)
             10.times do

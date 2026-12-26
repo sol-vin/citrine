@@ -287,10 +287,7 @@ describe "PS2 Hardware Execution: Deep Crystal Syntax Matrix, GC Context-Waterma
 
   it "boots 19_memory_card_save_manager with a blank 8 MB mc0: card and formats, saves PS2D icon.sys + profile, and reloads via DualShock 2" do
     mc_path = File.join(Dir.tempdir, "citrine_ex19_mc0_#{Process.pid}_#{Random.rand(1000..9999)}.ps2")
-    File.open(mc_path, "wb") do |f|
-      chunk = Bytes.new(65536, 0xFF_u8)
-      (8_650_752 // 65536).times { f.write(chunk) }
-    end
+    Citrine::Debugger::Pcsx2Bridge.create_blank_memcard_8mb(mc_path)
 
     begin
       tc = Citrine::Spec::Ps2TestCase.new("ex19_memcard_interactive")
@@ -312,6 +309,9 @@ describe "PS2 Hardware Execution: Deep Crystal Syntax Matrix, GC Context-Waterma
       res.should_boot_cleanly
       res.should_preserve_spram
       res.should_not_have_memory_faults
+      res.should_have_output("[MC0] SAVED mc0:/BASLUS-20900/slot1.sav + PS2D icon.sys!")
+      res.should_have_output("[MC0] LOADED slot1.sav FROM mc0: (CRC OK)")
+      res.lines.any?(&.includes?("CRC MISMATCH")).should be_false
 
       if res.pcsx2_available?
         mc_super = File.open(mc_path, "rb") do |f|

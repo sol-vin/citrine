@@ -6,18 +6,18 @@ module Citrine
     @@focus_id : Int32 = 0
     @@item_count : Int32 = 0
 
-    PANEL_BG      = Color.new(24_u8, 28_u8, 38_u8, 235_u8)
-    PANEL_BORDER  = Color.new(70_u8, 84_u8, 110_u8, 255_u8)
-    PANEL_HDR     = Color.new(38_u8, 46_u8, 64_u8, 255_u8)
-    FOCUS_BORDER  = Color.new(0_u8, 220_u8, 255_u8, 255_u8)
-    BTN_FOCUSED   = Color.new(64_u8, 112_u8, 196_u8, 255_u8)
-    BTN_IDLE      = Color.new(44_u8, 52_u8, 68_u8, 255_u8)
-    TROUGH_BG     = Color.new(32_u8, 38_u8, 50_u8, 255_u8)
-    BAR_FOCUSED   = Color.new(88_u8, 172_u8, 250_u8, 255_u8)
-    BAR_IDLE      = Color.new(58_u8, 102_u8, 164_u8, 255_u8)
-    CHECK_ON      = Color.new(46_u8, 214_u8, 118_u8, 255_u8)
-    LABEL_TEXT    = Color.new(225_u8, 232_u8, 244_u8, 255_u8)
-    VALUE_TEXT    = Color.new(255_u8, 220_u8, 64_u8, 255_u8)
+    PANEL_BG     = Color.new(24_u8, 28_u8, 38_u8, 235_u8)
+    PANEL_BORDER = Color.new(70_u8, 84_u8, 110_u8, 255_u8)
+    PANEL_HDR    = Color.new(38_u8, 46_u8, 64_u8, 255_u8)
+    FOCUS_BORDER = Color.new(0_u8, 220_u8, 255_u8, 255_u8)
+    BTN_FOCUSED  = Color.new(64_u8, 112_u8, 196_u8, 255_u8)
+    BTN_IDLE     = Color.new(44_u8, 52_u8, 68_u8, 255_u8)
+    TROUGH_BG    = Color.new(32_u8, 38_u8, 50_u8, 255_u8)
+    BAR_FOCUSED  = Color.new(88_u8, 172_u8, 250_u8, 255_u8)
+    BAR_IDLE     = Color.new(58_u8, 102_u8, 164_u8, 255_u8)
+    CHECK_ON     = Color.new(46_u8, 214_u8, 118_u8, 255_u8)
+    LABEL_TEXT   = Color.new(225_u8, 232_u8, 244_u8, 255_u8)
+    VALUE_TEXT   = Color.new(255_u8, 220_u8, 64_u8, 255_u8)
 
     def self.focus_id : Int32
       @@focus_id

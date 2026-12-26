@@ -20,6 +20,7 @@ require "./bytecode_compiler/control_flow"
 require "./bytecode_compiler/concurrency_call_compiler"
 require "./bytecode_compiler/controller_call_compiler"
 require "./bytecode_compiler/peripheral_call_compiler"
+require "./bytecode_compiler/range_and_numeric_iterators"
 require "./bytecode_compiler/collection_call_compiler"
 require "./bytecode_compiler/enumerable_call_compiler"
 require "./bytecode_compiler/memory_call_compiler"
@@ -61,7 +62,7 @@ module Citrine
     property current_namespace : String? = nil
     property program_defs : Hash(String, Crystal::Def) = Hash(String, Crystal::Def).new
     property program_constants : Hash(String, Crystal::ASTNode) = Hash(String, Crystal::ASTNode).new
-    property var_types : Hash(String, String) = Hash(String, String) .new
+    property var_types : Hash(String, String) = Hash(String, String).new
     getter enums : Hash(String, Hash(String, Int64)) = Hash(String, Hash(String, Int64)).new
     property inline_counter : Int32 = 0
     property break_scopes : Array(BreakScope) = [] of BreakScope

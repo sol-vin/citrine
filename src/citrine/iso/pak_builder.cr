@@ -109,14 +109,14 @@ module Citrine
       def self.detect_asset_kind(path : String) : UInt8
         clean = normalize_path(path)
         case File.extname(clean)
-        when ".cbt"                      then KIND_CBT
-        when ".cbm", ".mesh"             then KIND_CBM
-        when ".vag"                      then KIND_VAG
-        when ".cas"                      then KIND_CAS
-        when ".cbf", ".fnt"              then KIND_CBF
-        when ".cvf", ".pss", ".mpg"      then KIND_CVF
+        when ".cbt"                                   then KIND_CBT
+        when ".cbm", ".mesh"                          then KIND_CBM
+        when ".vag"                                   then KIND_VAG
+        when ".cas"                                   then KIND_CAS
+        when ".cbf", ".fnt"                           then KIND_CBF
+        when ".cvf", ".pss", ".mpg"                   then KIND_CVF
         when ".json", ".yml", ".yaml", ".txt", ".cfg" then KIND_TEXT
-        else                                  KIND_RAW
+        else                                               KIND_RAW
         end
       end
 

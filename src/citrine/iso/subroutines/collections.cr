@@ -45,20 +45,20 @@ module Citrine
           emitter.jr(RA)
           emitter.addiu(SP, SP, 32)
         when "Citrine_StaticArrayNew" # A0 = size, A1 = def_val -> V0 = arr_ptr
-          emitter.addiu(SP, SP, -32)
-          emitter.sw(RA, 28, SP)
-          emitter.sw(S0, 24, SP)
-          emitter.sw(S1, 20, SP)
-          emitter.sw(S2, 16, SP)
+          emitter.addiu(SP, SP, -40)
+          emitter.sw(RA, 36, SP)
+          emitter.sw(S0, 32, SP)
+          emitter.sw(S1, 28, SP)
+          emitter.sw(S2, 24, SP)
+          emitter.sw(S3, 20, SP)
+          emitter.sw(S4, 16, SP)
 
           emitter.bgtz(A0, "sarr_sz_ok")
           emitter.nop
           emitter.ori(A0, ZERO, 1)
           emitter.label("sarr_sz_ok")
           emitter.move(S0, A0) # size
-          emitter.move(A0, A1)
-          emitter.call("Citrine_PromoteScratchIfNeeded")
-          emitter.move(S2, V0) # promoted def_val
+          emitter.move(S2, A1) # raw def_val (promoted per slot if Scratch struct so slots never alias!)
 
           emitter.ori(A0, ZERO, 16)
           emitter.call("Citrine_PointerMalloc")
@@ -68,31 +68,36 @@ module Citrine
 
           emitter.sll(A0, S0, 2)
           emitter.call("Citrine_PointerMallocAtomic")
+          emitter.move(S4, V0)
 
           emitter.sw(S0, 0, S1) # size = S0
           emitter.sw(S0, 4, S1) # capacity = S0
-          emitter.sw(V0, 8, S1) # data_ptr = V0
+          emitter.sw(S4, 8, S1) # data_ptr = S4
 
-          emitter.move(T3, ZERO)
+          emitter.move(S3, ZERO)
           emitter.label("sarr_fill_loop")
-          emitter.sltu(T4, T3, S0)
+          emitter.sltu(T4, S3, S0)
           emitter.beqz(T4, "sarr_fill_done")
           emitter.nop
-          emitter.sll(T5, T3, 2)
-          emitter.addu(T5, V0, T5)
-          emitter.sw(S2, 0, T5)
-          emitter.addiu(T3, T3, 1)
+          emitter.move(A0, S2)
+          emitter.call("Citrine_PromoteScratchIfNeeded")
+          emitter.sll(T5, S3, 2)
+          emitter.addu(T5, S4, T5)
+          emitter.sw(V0, 0, T5)
+          emitter.addiu(S3, S3, 1)
           emitter.jump("sarr_fill_loop")
           emitter.nop
 
           emitter.label("sarr_fill_done")
           emitter.move(V0, S1)
-          emitter.lw(S2, 16, SP)
-          emitter.lw(S1, 20, SP)
-          emitter.lw(S0, 24, SP)
-          emitter.lw(RA, 28, SP)
+          emitter.lw(S4, 16, SP)
+          emitter.lw(S3, 20, SP)
+          emitter.lw(S2, 24, SP)
+          emitter.lw(S1, 28, SP)
+          emitter.lw(S0, 32, SP)
+          emitter.lw(RA, 36, SP)
           emitter.jr(RA)
-          emitter.addiu(SP, SP, 32)
+          emitter.addiu(SP, SP, 40)
         when "Citrine_ArrayPush" # A0 = arr_ptr, A1 = val -> V0 = arr_ptr
           emitter.bnez(A0, "arr_push_nonnull")
           emitter.nop
@@ -275,6 +280,34 @@ module Citrine
           emitter.sll(T0, A1, 2)
           emitter.addu(T0, T4, T0)
           emitter.lw(V0, 0, T0)
+          # Value-semantic struct retrieval: if element is a heap-promoted FLAG_IS_STRUCT chunk,
+          # return a Tier-1 Scratch copy (0 heap bytes!) so callers cannot mutate the array slot in-place
+          # and every heap struct slot remains uniquely owned for zero-alloc ArraySet updates!
+          emitter.andi(T1, V0, 0xF)
+          emitter.bnez(T1, "arr_get_ret")
+          emitter.nop
+          emitter.lui(T1, (HEAP_BASE >> 16).to_i32)
+          emitter.ori(T1, T1, 16)
+          emitter.sltu(T1, V0, T1)
+          emitter.bnez(T1, "arr_get_ret")
+          emitter.nop
+          emitter.lui(T1, (HEAP_LIMIT >> 16).to_i32)
+          emitter.sltu(T1, V0, T1)
+          emitter.beqz(T1, "arr_get_ret")
+          emitter.nop
+          emitter.lw(T1, -16, V0)
+          emitter.li(T2, MAGIC_ALIVE)
+          emitter.bne(T1, T2, "arr_get_ret")
+          emitter.nop
+          emitter.lw(T1, -8, V0)
+          emitter.lui(T2, 0x2000) # FLAG_IS_STRUCT
+          emitter.and_(T1, T1, T2)
+          emitter.beqz(T1, "arr_get_ret")
+          emitter.nop
+          emitter.move(A0, V0)
+          emitter.jump("Citrine_StructCopy")
+          emitter.nop
+          emitter.label("arr_get_ret")
           emitter.jr(RA)
           emitter.nop
         when "Citrine_ArraySet" # A0 = arr_ptr, A1 = index, A2 = val
@@ -284,14 +317,109 @@ module Citrine
           emitter.jr(RA)
           emitter.nop
           emitter.label("arr_set_ok")
-          emitter.lui(T1, 0x0048)
-          emitter.sltu(T1, A2, T1)
-          emitter.beqz(T1, "arr_set_noprom")
+          emitter.lw(T1, 0, A0) # size
+          emitter.bgez(A1, "arr_set_check_cap")
           emitter.nop
-          emitter.lui(T1, 0x0040)
-          emitter.sltu(T1, A2, T1)
-          emitter.bnez(T1, "arr_set_noprom")
+          emitter.addu(A1, A1, T1)
+          emitter.label("arr_set_check_cap")
+          emitter.bltz(A1, "arr_set_ret_val")
           emitter.nop
+          emitter.lw(T2, 4, A0) # capacity
+          emitter.sltu(T3, A1, T2)
+          emitter.beqz(T3, "arr_set_ret_val")
+          emitter.nop
+
+          # Check if A2 is a Tier-1 Scratch struct (0x00400000 <= A2 < 0x00480000)
+          emitter.lui(T3, 0x0048)
+          emitter.sltu(T3, A2, T3)
+          emitter.beqz(T3, "arr_set_write_slot")
+          emitter.nop
+          emitter.lui(T3, 0x0040)
+          emitter.sltu(T3, A2, T3)
+          emitter.bnez(T3, "arr_set_write_slot")
+          emitter.nop
+
+          # Zero-allocation in-place reuse fast-path: if overwriting an existing (A1 < size) live heap
+          # FLAG_IS_STRUCT slot of equal payload_bytes, copy promoted fields in-place without allocating!
+          emitter.sltu(T3, A1, T1)
+          emitter.beqz(T3, "arr_set_prom_new")
+          emitter.nop
+          emitter.andi(T3, A2, 0xF)
+          emitter.bnez(T3, "arr_set_prom_new")
+          emitter.nop
+          emitter.lw(T3, -16, A2)
+          emitter.li(T4, MAGIC_ALIVE)
+          emitter.bne(T3, T4, "arr_set_prom_new")
+          emitter.nop
+          emitter.lw(T4, 8, A0) # data_ptr
+          emitter.sll(T0, A1, 2)
+          emitter.addu(T0, T4, T0)
+          emitter.lw(T5, 0, T0) # old_elem
+          emitter.andi(T3, T5, 0xF)
+          emitter.bnez(T3, "arr_set_prom_new")
+          emitter.nop
+          emitter.lui(T3, (HEAP_BASE >> 16).to_i32)
+          emitter.ori(T3, T3, 16)
+          emitter.sltu(T3, T5, T3)
+          emitter.bnez(T3, "arr_set_prom_new")
+          emitter.nop
+          emitter.lui(T3, (HEAP_LIMIT >> 16).to_i32)
+          emitter.sltu(T3, T5, T3)
+          emitter.beqz(T3, "arr_set_prom_new")
+          emitter.nop
+          emitter.lw(T3, -16, T5)
+          emitter.li(T4, MAGIC_ALIVE)
+          emitter.bne(T3, T4, "arr_set_prom_new")
+          emitter.nop
+          emitter.lw(T3, -8, T5)
+          emitter.lui(T4, 0x2000) # FLAG_IS_STRUCT
+          emitter.and_(T3, T3, T4)
+          emitter.beqz(T3, "arr_set_prom_new")
+          emitter.nop
+          emitter.lw(T6, -12, A2) # new payload_bytes
+          emitter.lw(T7, -12, T5) # old payload_bytes
+          emitter.bne(T6, T7, "arr_set_prom_new")
+          emitter.nop
+
+          # Copy header tag/field_count & fields in-place (0 heap bytes!)
+          emitter.addiu(SP, SP, -32)
+          emitter.sw(RA, 28, SP)
+          emitter.sw(S0, 24, SP) # src (Scratch)
+          emitter.sw(S1, 20, SP) # dst (existing Heap struct slot)
+          emitter.sw(S2, 16, SP) # byte offset
+          emitter.move(S0, A2)
+          emitter.move(S1, T5)
+          emitter.lw(T3, -8, S0)
+          emitter.andi(T3, T3, 0xFFFF)
+          emitter.lui(T4, 0x2000)
+          emitter.or_(T3, T3, T4)
+          emitter.sw(T3, -8, S1)
+          emitter.lw(T3, -4, S0)
+          emitter.sw(T3, -4, S1)
+          emitter.move(S2, ZERO)
+          emitter.label("arr_set_inp_loop")
+          emitter.lw(T6, -12, S0)
+          emitter.sltu(T3, S2, T6)
+          emitter.beqz(T3, "arr_set_inp_done")
+          emitter.nop
+          emitter.addu(T4, S0, S2)
+          emitter.lw(A0, 0, T4)
+          emitter.call("Citrine_PromoteScratchIfNeeded")
+          emitter.addu(T4, S1, S2)
+          emitter.sw(V0, 0, T4)
+          emitter.addiu(S2, S2, 4)
+          emitter.jump("arr_set_inp_loop")
+          emitter.nop
+          emitter.label("arr_set_inp_done")
+          emitter.move(V0, S1)
+          emitter.lw(S2, 16, SP)
+          emitter.lw(S1, 20, SP)
+          emitter.lw(S0, 24, SP)
+          emitter.lw(RA, 28, SP)
+          emitter.jr(RA)
+          emitter.addiu(SP, SP, 32)
+
+          emitter.label("arr_set_prom_new")
           emitter.addiu(SP, SP, -32)
           emitter.sw(RA, 28, SP)
           emitter.sw(S0, 24, SP)
@@ -307,18 +435,9 @@ module Citrine
           emitter.lw(S0, 24, SP)
           emitter.lw(RA, 28, SP)
           emitter.addiu(SP, SP, 32)
-          emitter.label("arr_set_noprom")
           emitter.lw(T1, 0, A0)
-          emitter.bgez(A1, "arr_set_check_cap")
-          emitter.nop
-          emitter.addu(A1, A1, T1)
-          emitter.label("arr_set_check_cap")
-          emitter.bltz(A1, "arr_set_done")
-          emitter.nop
-          emitter.lw(T2, 4, A0)
-          emitter.sltu(T3, A1, T2)
-          emitter.beqz(T3, "arr_set_done")
-          emitter.nop
+
+          emitter.label("arr_set_write_slot")
           emitter.sltu(T3, A1, T1)
           emitter.bnez(T3, "arr_set_store")
           emitter.nop
@@ -329,7 +448,7 @@ module Citrine
           emitter.sll(T0, A1, 2)
           emitter.addu(T0, T4, T0)
           emitter.sw(A2, 0, T0)
-          emitter.label("arr_set_done")
+          emitter.label("arr_set_ret_val")
           emitter.move(V0, A2)
           emitter.jr(RA)
           emitter.nop
@@ -563,13 +682,24 @@ module Citrine
           # Internal Leaf Helper: citrine_hash_compute(A0 = key) -> V0 = u32_hash
           emitter.label("citrine_hash_compute")
           emitter.lui(T0, 0x0050)
+          emitter.ori(T0, T0, 0x0008)
           emitter.sltu(T1, A0, T0)
           emitter.bnez(T1, "hcmp_scalar")
           emitter.nop
           emitter.lui(T0, 0x0080)
           emitter.sltu(T1, A0, T0)
-          emitter.bnez(T1, "hcmp_str")
+          emitter.beqz(T1, "hcmp_chk_heap")
           emitter.nop
+          emitter.andi(T1, A0, 0x3)
+          emitter.bnez(T1, "hcmp_scalar")
+          emitter.nop
+          emitter.lw(T2, -8, A0)
+          emitter.li(T3, 0x8000F005_u32)
+          emitter.beq(T2, T3, "hcmp_str")
+          emitter.nop
+          emitter.jump("hcmp_scalar")
+          emitter.nop
+          emitter.label("hcmp_chk_heap")
           emitter.lui(T0, 0x00A0)
           emitter.sltu(T1, A0, T0)
           emitter.bnez(T1, "hcmp_scalar")
@@ -706,17 +836,17 @@ module Citrine
           # Rehash into 2x table (purges all tombstones!).
           # Keep 4(S0) == old_cap and 8(S0) == old_entries across Citrine_PointerMallocAtomic
           # so any auto-GC triggered during allocation never scans past old_entries!
-          emitter.move(S4, T0)     # old_cap
-          emitter.lw(S5, 8, S0)    # old_entries
-          emitter.sll(A0, S4, 5)   # new_cap * 16 = old_cap * 32 bytes
+          emitter.move(S4, T0)   # old_cap
+          emitter.lw(S5, 8, S0)  # old_entries
+          emitter.sll(A0, S4, 5) # new_cap * 16 = old_cap * 32 bytes
           emitter.call("Citrine_PointerMallocAtomic")
-          emitter.sll(T4, S4, 1)   # new_cap = old_cap * 2
+          emitter.sll(T4, S4, 1) # new_cap = old_cap * 2
           emitter.sw(T4, 4, S0)
           emitter.sw(V0, 8, S0)
-          emitter.lw(T0, 0, S0)    # live size
-          emitter.sw(T0, 12, S0)   # used_slots = live size (0 tombstones!)
+          emitter.lw(T0, 0, S0)  # live size
+          emitter.sw(T0, 12, S0) # used_slots = live size (0 tombstones!)
 
-          emitter.move(S6, ZERO)   # i = 0
+          emitter.move(S6, ZERO) # i = 0
           emitter.label("hset_rehash_loop")
           emitter.sltu(T0, S6, S4)
           emitter.beqz(T0, "hset_rehash_done")

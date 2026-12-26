@@ -7,6 +7,7 @@ module Citrine
       @param_map : Hash(String, String),
       @self_var_name : String?,
       @target_class : ClassInfo? = nil,
+      @self_module_path : Crystal::Path? = nil,
     )
     end
 
@@ -45,7 +46,9 @@ module Citrine
     end
 
     def transform(node : Crystal::Self)
-      if sname = @self_var_name
+      if mpath = @self_module_path
+        mpath.clone
+      elsif sname = @self_var_name
         Crystal::Var.new(sname)
       else
         node
@@ -56,6 +59,21 @@ module Citrine
       new_exps = node.exps.map { |e| e.transform(self).as(Crystal::ASTNode) }
       new_scope = node.scope.try { |s| s.transform(self).as(Crystal::ASTNode) }
       Crystal::Yield.new(new_exps, new_scope)
+    end
+  end
+
+  # Replaces a block parameter representing a module namespace (`|d|` -> `Citrine::Draw2D`, `|ui|` -> `Citrine::UI`)
+  class ModuleAliasSubstituter < Crystal::Transformer
+    def initialize(@var_name : String, @module_path : Crystal::Path)
+    end
+
+    def transform(node : Crystal::Var)
+      node.name == @var_name ? @module_path.clone : node
+    end
+
+    def transform(node : Crystal::Block)
+      return node if node.args.any? { |a| a.name == @var_name }
+      super
     end
   end
 
@@ -240,20 +258,28 @@ module Citrine
       end
 
       target_cls : ClassInfo? = nil
+      self_mod_path : Crystal::Path? = nil
       if call_node.obj
-        self_var_name = "#{prefix}_self"
-        allocator.allocate_local(self_var_name)
-        sreg = allocator.get_local(self_var_name).not_nil!
         recv_type = infer_expr_type(call_node.obj)
-        obj_reg = compile_node(call_node.obj.not_nil!, allocator, instructions, fn)
-        instructions << Instruction.encode_abc(Opcode::Move, sreg, obj_reg, 0_u8)
-        allocator.free_temp(obj_reg)
-        @current_self_reg = sreg
+        cand_mod = recv_type || call_node.obj.to_s.gsub(/^::/, "")
+        if @modules.has_key?(cand_mod)
+          self_mod_path = Crystal::Path.new(cand_mod.split("::"))
+        elsif @modules.has_key?("Citrine::#{cand_mod}")
+          self_mod_path = Crystal::Path.new(["Citrine", cand_mod])
+        else
+          self_var_name = "#{prefix}_self"
+          allocator.allocate_local(self_var_name)
+          sreg = allocator.get_local(self_var_name).not_nil!
+          obj_reg = compile_node(call_node.obj.not_nil!, allocator, instructions, fn)
+          instructions << Instruction.encode_abc(Opcode::Move, sreg, obj_reg, 0_u8)
+          allocator.free_temp(obj_reg)
+          @current_self_reg = sreg
 
-        cls_name = recv_type.try(&.split("(").first.strip) || call_node.obj.to_s
-        if target_cls = (@classes[cls_name]? || @classes[cls_name.split("::").last]?)
-          @current_class = target_cls
-          @var_types[self_var_name] = target_cls.name
+          cls_name = recv_type.try(&.split("(").first.strip) || call_node.obj.to_s
+          if target_cls = (@classes[cls_name]? || @classes[cls_name.split("::").last]?)
+            @current_class = target_cls
+            @var_types[self_var_name] = target_cls.name
+          end
         end
       elsif (cur_cls = @current_class) && (cur_sreg = @current_self_reg) && def_node.args.any? { |a| a.name == "self" }
         self_var_name = "#{prefix}_self"
@@ -273,7 +299,7 @@ module Citrine
         param_map[lname] = "#{prefix}_#{lname}"
       end
 
-      inliner = Inliner.new(param_map, self_var_name, target_cls)
+      inliner = Inliner.new(param_map, self_var_name, target_cls, self_mod_path)
       transformed_body = def_node.body.clone.transform(inliner)
 
       inline_res_reg = allocator.alloc_temp

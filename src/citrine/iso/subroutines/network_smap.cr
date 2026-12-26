@@ -58,7 +58,6 @@ module Citrine
           emitter.lw(RA, 28, SP)
           emitter.jr(RA)
           emitter.addiu(SP, SP, 32)
-
         when "Citrine_NetConfigure"
           # A0 = ip_str_or_0_for_dhcp, A1 = mask_str_or_0, A2 = gw_str_or_0 -> V0 = 1/0
           emitter.addiu(SP, SP, -48)
@@ -73,7 +72,7 @@ module Citrine
 
           emitter.call("cio_run_probe")
           emitter.lui(S3, PERIPH_UPPER)
-          emitter.lw(T0, 0x10, S3) # flags
+          emitter.lw(T0, 0x10, S3)   # flags
           emitter.andi(T0, T0, 0x02) # net_present?
           emitter.beqz(T0, "ncfg_fail")
           emitter.nop
@@ -142,7 +141,7 @@ module Citrine
           emitter.li(T0, 0xC000020F_u32); emitter.sw(T0, 0xA4, S3)
           emitter.li(T0, 0xFFFFFF00_u32); emitter.sw(T0, 0xA8, S3)
           emitter.li(T0, 0xC0000201_u32); emitter.sw(T0, 0xAC, S3)
-          emitter.ori(T0, ZERO, 1);       emitter.sw(T0, 0xA0, S3)
+          emitter.ori(T0, ZERO, 1); emitter.sw(T0, 0xA0, S3)
           emitter.ori(V0, ZERO, 1)
           emitter.j("ncfg_ret")
           emitter.nop
@@ -157,7 +156,6 @@ module Citrine
           emitter.lw(RA, 44, SP)
           emitter.jr(RA)
           emitter.addiu(SP, SP, 48)
-
         when "Citrine_NetGetIpString"
           # A0 = which (0=local_ip, 1=gateway_ip, 2=subnet_mask) -> V0 = String
           emitter.addiu(SP, SP, -32)
@@ -234,7 +232,6 @@ module Citrine
           emitter.lw(RA, 28, SP)
           emitter.jr(RA)
           emitter.addiu(SP, SP, 32)
-
         when "Citrine_UdpOpen"
           # A0 = local_port (0 = ephemeral) -> V0 = sock_id (1..4) or -1
           emitter.addiu(SP, SP, -32)
@@ -309,9 +306,9 @@ module Citrine
 
           emitter.label("udpo_init_udp")
           emitter.ori(T5, ZERO, 1)
-          emitter.sw(T5, 0, T4)  # state = UDP_OPEN
-          emitter.sw(T5, 4, T4)  # proto = 1 (UDP)
-          emitter.sw(S0, 8, T4)  # local_port
+          emitter.sw(T5, 0, T4) # state = UDP_OPEN
+          emitter.sw(T5, 4, T4) # proto = 1 (UDP)
+          emitter.sw(S0, 8, T4) # local_port
           emitter.sw(ZERO, 12, T4)
           emitter.sw(ZERO, 16, T4)
           emitter.sw(ZERO, 28, T4) # rx_len = 0
@@ -324,7 +321,6 @@ module Citrine
           emitter.lw(RA, 28, SP)
           emitter.jr(RA)
           emitter.addiu(SP, SP, 32)
-
         when "Citrine_UdpSendTo"
           # A0 = sock_id, A1 = host_ip_str, A2 = dst_port, A3 = payload_str -> V0 = bytes_sent or -1
           emitter.addiu(SP, SP, -64)
@@ -402,11 +398,11 @@ module Citrine
           emitter.lw(T2, 0xA4, T0) # src_ip
           emitter.srl(T4, T2, 24); emitter.sb(T4, 26, T1)
           emitter.srl(T4, T2, 16); emitter.sb(T4, 27, T1)
-          emitter.srl(T4, T2, 8);  emitter.sb(T4, 28, T1)
+          emitter.srl(T4, T2, 8); emitter.sb(T4, 28, T1)
           emitter.sb(T2, 29, T1)
           emitter.srl(T4, S1, 24); emitter.sb(T4, 30, T1)
           emitter.srl(T4, S1, 16); emitter.sb(T4, 31, T1)
-          emitter.srl(T4, S1, 8);  emitter.sb(T4, 32, T1)
+          emitter.srl(T4, S1, 8); emitter.sb(T4, 32, T1)
           emitter.sb(S1, 33, T1)
 
           # Compute IPv4 checksum
@@ -467,7 +463,6 @@ module Citrine
           emitter.lw(RA, 60, SP)
           emitter.jr(RA)
           emitter.addiu(SP, SP, 64)
-
         when "Citrine_UdpRecv"
           # A0 = sock_id, A1 = timeout_ms -> V0 = String
           emitter.addiu(SP, SP, -48)
@@ -522,7 +517,6 @@ module Citrine
           emitter.lw(RA, 44, SP)
           emitter.jr(RA)
           emitter.addiu(SP, SP, 48)
-
         when "Citrine_TcpConnect"
           # A0 = host_ip_str, A1 = port, A2 = timeout_ms -> V0 = sock_id (1..4) or -1
           emitter.addiu(SP, SP, -64)
@@ -670,7 +664,6 @@ module Citrine
           emitter.lw(RA, 60, SP)
           emitter.jr(RA)
           emitter.addiu(SP, SP, 64)
-
         when "Citrine_TcpSend"
           # A0 = sock_id, A1 = payload_str -> V0 = bytes_sent or -1
           emitter.addiu(SP, SP, -48)
@@ -745,7 +738,6 @@ module Citrine
           emitter.lw(RA, 44, SP)
           emitter.jr(RA)
           emitter.addiu(SP, SP, 48)
-
         when "Citrine_TcpRecvOrClose"
           # A0 = sock_id, A1 = timeout_ms (>=0 recv, <0 close!) -> V0 = String
           emitter.addiu(SP, SP, -48)
@@ -814,7 +806,6 @@ module Citrine
           emitter.lw(RA, 44, SP)
           emitter.jr(RA)
           emitter.addiu(SP, SP, 48)
-
         else
           return false
         end
@@ -1011,8 +1002,8 @@ module Citrine
         # Record sender IP (+28..31) & sender MAC (+22..27) into ARP Cache slot 0..3
         emitter.lbu(T0, 28, S1); emitter.sll(T0, T0, 24)
         emitter.lbu(T1, 29, S1); emitter.sll(T1, T1, 16); emitter.or_(T0, T0, T1)
-        emitter.lbu(T1, 30, S1); emitter.sll(T1, T1, 8);  emitter.or_(T0, T0, T1)
-        emitter.lbu(T1, 31, S1); emitter.or_(S3, T0, T1)  # spa
+        emitter.lbu(T1, 30, S1); emitter.sll(T1, T1, 8); emitter.or_(T0, T0, T1)
+        emitter.lbu(T1, 31, S1); emitter.or_(S3, T0, T1) # spa
         emitter.beqz(S3, "nrx_arp_chk_req")
         emitter.nop
         emitter.andi(T2, S3, 3)
@@ -1030,9 +1021,9 @@ module Citrine
         emitter.nop
         emitter.lbu(T0, 38, S1); emitter.sll(T0, T0, 24)
         emitter.lbu(T1, 39, S1); emitter.sll(T1, T1, 16); emitter.or_(T0, T0, T1)
-        emitter.lbu(T1, 40, S1); emitter.sll(T1, T1, 8);  emitter.or_(T0, T0, T1)
-        emitter.lbu(T1, 41, S1); emitter.or_(T0, T0, T1)  # tpa
-        emitter.lw(T2, 0xA4, S0) # local_ip
+        emitter.lbu(T1, 40, S1); emitter.sll(T1, T1, 8); emitter.or_(T0, T0, T1)
+        emitter.lbu(T1, 41, S1); emitter.or_(T0, T0, T1) # tpa
+        emitter.lw(T2, 0xA4, S0)                         # local_ip
         emitter.bne(T0, T2, "nrx_done")
         emitter.nop
 
@@ -1069,8 +1060,8 @@ module Citrine
         # Opportunistically cache sender MAC if on local subnet!
         emitter.lbu(T1, 26, S1); emitter.sll(T1, T1, 24)
         emitter.lbu(T2, 27, S1); emitter.sll(T2, T2, 16); emitter.or_(T1, T1, T2)
-        emitter.lbu(T2, 28, S1); emitter.sll(T2, T2, 8);  emitter.or_(T1, T1, T2)
-        emitter.lbu(T2, 29, S1); emitter.or_(S3, T1, T2)  # src_ip
+        emitter.lbu(T2, 28, S1); emitter.sll(T2, T2, 8); emitter.or_(T1, T1, T2)
+        emitter.lbu(T2, 29, S1); emitter.or_(S3, T1, T2) # src_ip
         emitter.beqz(S3, "nrx_ip_proto")
         emitter.nop
         emitter.andi(T2, S3, 3); emitter.sll(T2, T2, 4); emitter.addiu(T3, S0, 0x0100); emitter.addu(T3, T3, T2)
@@ -1078,14 +1069,14 @@ module Citrine
         6.times { |k| emitter.lbu(T4, 6 + k, S1); emitter.sb(T4, 8 + k, T3) }
 
         emitter.label("nrx_ip_proto")
-        emitter.lbu(T1, 23, S1) # IPv4 protocol
-        emitter.ori(T2, ZERO, 1)  # ICMP?
+        emitter.lbu(T1, 23, S1)  # IPv4 protocol
+        emitter.ori(T2, ZERO, 1) # ICMP?
         emitter.beq(T1, T2, "nrx_icmp")
         emitter.nop
         emitter.ori(T2, ZERO, 17) # UDP?
         emitter.beq(T1, T2, "nrx_udp")
         emitter.nop
-        emitter.ori(T2, ZERO, 6)  # TCP?
+        emitter.ori(T2, ZERO, 6) # TCP?
         emitter.beq(T1, T2, "nrx_tcp")
         emitter.nop
         emitter.j("nrx_done"); emitter.nop
@@ -1128,7 +1119,7 @@ module Citrine
         emitter.label("nrx_udp")
         emitter.lbu(T0, 2, S4); emitter.lbu(T1, 3, S4); emitter.sll(T0, T0, 8); emitter.or_(T0, T0, T1) # dst_port
         emitter.lbu(T2, 4, S4); emitter.lbu(T3, 5, S4); emitter.sll(T2, T2, 8); emitter.or_(T2, T2, T3) # udp_len
-        emitter.addiu(T2, T2, -8) # payload_len
+        emitter.addiu(T2, T2, -8)                                                                       # payload_len
         emitter.bltz(T2, "nrx_done")
         emitter.nop
 
@@ -1142,7 +1133,7 @@ module Citrine
         # Parse DHCP OFFER/ACK at S4 + 8: yiaddr (+16..19 = +24..27 from S4)
         emitter.lbu(T4, 24, S4); emitter.sll(T4, T4, 24)
         emitter.lbu(T5, 25, S4); emitter.sll(T5, T5, 16); emitter.or_(T4, T4, T5)
-        emitter.lbu(T5, 26, S4); emitter.sll(T5, T5, 8);  emitter.or_(T4, T4, T5)
+        emitter.lbu(T5, 26, S4); emitter.sll(T5, T5, 8); emitter.or_(T4, T4, T5)
         emitter.lbu(T5, 27, S4); emitter.or_(T4, T4, T5)
         emitter.beqz(T4, "nrx_done")
         emitter.nop
@@ -1152,7 +1143,7 @@ module Citrine
         emitter.and_(T6, T4, T5); emitter.ori(T6, T6, 1); emitter.sw(T6, 0xAC, S0)
         emitter.lbu(T5, 28, S4); emitter.sll(T5, T5, 24)
         emitter.lbu(T6, 29, S4); emitter.sll(T6, T6, 16); emitter.or_(T5, T5, T6)
-        emitter.lbu(T6, 30, S4); emitter.sll(T6, T6, 8);  emitter.or_(T5, T5, T6)
+        emitter.lbu(T6, 30, S4); emitter.sll(T6, T6, 8); emitter.or_(T5, T5, T6)
         emitter.lbu(T6, 31, S4); emitter.or_(T5, T5, T6)
         emitter.beqz(T5, "nrx_dhcp_opts")
         emitter.nop
@@ -1170,13 +1161,13 @@ module Citrine
         emitter.nop
         emitter.beqz(T7, "nrx_dhcp_pad")
         emitter.nop
-        emitter.lbu(T8, 1, T5) # opt_len
+        emitter.lbu(T8, 1, T5)   # opt_len
         emitter.ori(T9, ZERO, 1) # Subnet Mask?
         emitter.bne(T7, T9, "nrx_dhcp_o3")
         emitter.nop
         emitter.lbu(T9, 2, T5); emitter.sll(T9, T9, 24)
         emitter.lbu(AT, 3, T5); emitter.sll(AT, AT, 16); emitter.or_(T9, T9, AT)
-        emitter.lbu(AT, 4, T5); emitter.sll(AT, AT, 8);  emitter.or_(T9, T9, AT)
+        emitter.lbu(AT, 4, T5); emitter.sll(AT, AT, 8); emitter.or_(T9, T9, AT)
         emitter.lbu(AT, 5, T5); emitter.or_(T9, T9, AT); emitter.sw(T9, 0xA8, S0)
         emitter.label("nrx_dhcp_o3")
         emitter.ori(T9, ZERO, 3) # Router?
@@ -1184,7 +1175,7 @@ module Citrine
         emitter.nop
         emitter.lbu(T9, 2, T5); emitter.sll(T9, T9, 24)
         emitter.lbu(AT, 3, T5); emitter.sll(AT, AT, 16); emitter.or_(T9, T9, AT)
-        emitter.lbu(AT, 4, T5); emitter.sll(AT, AT, 8);  emitter.or_(T9, T9, AT)
+        emitter.lbu(AT, 4, T5); emitter.sll(AT, AT, 8); emitter.or_(T9, T9, AT)
         emitter.lbu(AT, 5, T5); emitter.or_(T9, T9, AT); emitter.sw(T9, 0xAC, S0)
         emitter.label("nrx_dhcp_oadv")
         emitter.addiu(T8, T8, 2)
@@ -1254,12 +1245,12 @@ module Citrine
         # Matched TCP socket T6 (slot T3)!
         emitter.lbu(T4, 4, S4); emitter.sll(T4, T4, 24)
         emitter.lbu(T5, 5, S4); emitter.sll(T5, T5, 16); emitter.or_(T4, T4, T5)
-        emitter.lbu(T5, 6, S4); emitter.sll(T5, T5, 8);  emitter.or_(T4, T4, T5)
-        emitter.lbu(T5, 7, S4); emitter.or_(T4, T4, T5)  # peer_seq
+        emitter.lbu(T5, 6, S4); emitter.sll(T5, T5, 8); emitter.or_(T4, T4, T5)
+        emitter.lbu(T5, 7, S4); emitter.or_(T4, T4, T5)                         # peer_seq
         emitter.lbu(T7, 12, S4); emitter.srl(T7, T7, 4); emitter.sll(T7, T7, 2) # tcp_hdr_len
-        emitter.lbu(T8, 13, S4) # tcp_flags
+        emitter.lbu(T8, 13, S4)                                                 # tcp_flags
 
-        emitter.lw(T9, 0, T6) # sock state
+        emitter.lw(T9, 0, T6)    # sock state
         emitter.ori(AT, ZERO, 2) # SYN_SENT?
         emitter.bne(T9, AT, "nrx_tcp_est")
         emitter.nop
@@ -1267,9 +1258,9 @@ module Citrine
         emitter.ori(T9, ZERO, 0x12) # SYN | ACK
         emitter.bne(AT, T9, "nrx_done")
         emitter.nop
-        emitter.addiu(T4, T4, 1); emitter.sw(T4, 24, T6) # rcv_nxt = peer_seq + 1
+        emitter.addiu(T4, T4, 1); emitter.sw(T4, 24, T6)                         # rcv_nxt = peer_seq + 1
         emitter.lw(T5, 20, T6); emitter.addiu(T5, T5, 1); emitter.sw(T5, 20, T6) # snd_nxt += 1
-        emitter.ori(T5, ZERO, 3); emitter.sw(T5, 0, T6)  # state = ESTABLISHED!
+        emitter.ori(T5, ZERO, 3); emitter.sw(T5, 0, T6)                          # state = ESTABLISHED!
         emitter.move(A0, T6); emitter.ori(A1, ZERO, 0x10); emitter.move(A2, ZERO); emitter.move(A3, ZERO)
         emitter.call("net_tcp_send_seg")
         emitter.j("nrx_done"); emitter.nop
@@ -1286,7 +1277,7 @@ module Citrine
         emitter.subu(AT, S4, S1)
         emitter.addiu(AT, AT, -14) # ihl
         emitter.subu(T5, T5, AT)
-        emitter.subu(T5, T5, T7)   # T5 = tcp_payload_len!
+        emitter.subu(T5, T5, T7) # T5 = tcp_payload_len!
         emitter.blez(T5, "nrx_tcp_chk_fin")
         emitter.nop
 
@@ -1419,11 +1410,11 @@ module Citrine
         emitter.lw(T2, 0xA4, S0)
         emitter.srl(T3, T2, 24); emitter.sb(T3, 28, T1)
         emitter.srl(T3, T2, 16); emitter.sb(T3, 29, T1)
-        emitter.srl(T3, T2, 8);  emitter.sb(T3, 30, T1)
+        emitter.srl(T3, T2, 8); emitter.sb(T3, 30, T1)
         emitter.sb(T2, 31, T1)
         emitter.srl(T3, S1, 24); emitter.sb(T3, 38, T1)
         emitter.srl(T3, S1, 16); emitter.sb(T3, 39, T1)
-        emitter.srl(T3, S1, 8);  emitter.sb(T3, 40, T1)
+        emitter.srl(T3, S1, 8); emitter.sb(T3, 40, T1)
         emitter.sb(S1, 41, T1)
         emitter.move(A0, T1); emitter.ori(A1, ZERO, 42)
         emitter.call("net_tx_raw_frame")
@@ -1484,17 +1475,17 @@ module Citrine
         emitter.srl(T4, T2, 8); emitter.sb(T4, 18, T1); emitter.sb(T2, 19, T1)
         emitter.ori(T2, ZERO, 0x40); emitter.sb(T2, 20, T1); emitter.sb(ZERO, 21, T1) # DF
         emitter.ori(T2, ZERO, 64); emitter.sb(T2, 22, T1)
-        emitter.ori(T2, ZERO, 6);  emitter.sb(T2, 23, T1) # TCP = 6
+        emitter.ori(T2, ZERO, 6); emitter.sb(T2, 23, T1) # TCP = 6
         emitter.sb(ZERO, 24, T1); emitter.sb(ZERO, 25, T1)
         emitter.lw(T2, 0xA4, T0)
         emitter.srl(T4, T2, 24); emitter.sb(T4, 26, T1)
         emitter.srl(T4, T2, 16); emitter.sb(T4, 27, T1)
-        emitter.srl(T4, T2, 8);  emitter.sb(T4, 28, T1)
+        emitter.srl(T4, T2, 8); emitter.sb(T4, 28, T1)
         emitter.sb(T2, 29, T1)
         emitter.lw(T2, 12, S0)
         emitter.srl(T4, T2, 24); emitter.sb(T4, 30, T1)
         emitter.srl(T4, T2, 16); emitter.sb(T4, 31, T1)
-        emitter.srl(T4, T2, 8);  emitter.sb(T4, 32, T1)
+        emitter.srl(T4, T2, 8); emitter.sb(T4, 32, T1)
         emitter.sb(T2, 33, T1)
 
         emitter.addiu(A0, T1, 14); emitter.ori(A1, ZERO, 20); emitter.move(A2, ZERO)
@@ -1503,23 +1494,23 @@ module Citrine
         emitter.srl(T2, V0, 8); emitter.sb(T2, 24, T1); emitter.sb(V0, 25, T1)
 
         # TCP Header (+34..53, 20 bytes)
-        emitter.lw(T2, 8, S0);  emitter.srl(T3, T2, 8); emitter.sb(T3, 34, T1); emitter.sb(T2, 35, T1)
+        emitter.lw(T2, 8, S0); emitter.srl(T3, T2, 8); emitter.sb(T3, 34, T1); emitter.sb(T2, 35, T1)
         emitter.lw(T2, 16, S0); emitter.srl(T3, T2, 8); emitter.sb(T3, 36, T1); emitter.sb(T2, 37, T1)
         emitter.lw(T2, 20, S0) # snd_nxt
         emitter.srl(T3, T2, 24); emitter.sb(T3, 38, T1)
         emitter.srl(T3, T2, 16); emitter.sb(T3, 39, T1)
-        emitter.srl(T3, T2, 8);  emitter.sb(T3, 40, T1)
+        emitter.srl(T3, T2, 8); emitter.sb(T3, 40, T1)
         emitter.sb(T2, 41, T1)
         emitter.lw(T2, 24, S0) # rcv_nxt
         emitter.srl(T3, T2, 24); emitter.sb(T3, 42, T1)
         emitter.srl(T3, T2, 16); emitter.sb(T3, 43, T1)
-        emitter.srl(T3, T2, 8);  emitter.sb(T3, 44, T1)
+        emitter.srl(T3, T2, 8); emitter.sb(T3, 44, T1)
         emitter.sb(T2, 45, T1)
-        emitter.ori(T2, ZERO, 0x50); emitter.sb(T2, 46, T1) # data offset = 5 words (20B)
-        emitter.sb(S1, 47, T1)                              # flags
+        emitter.ori(T2, ZERO, 0x50); emitter.sb(T2, 46, T1)                           # data offset = 5 words (20B)
+        emitter.sb(S1, 47, T1)                                                        # flags
         emitter.ori(T2, ZERO, 0x20); emitter.sb(T2, 48, T1); emitter.sb(ZERO, 49, T1) # win = 8192
-        emitter.sb(ZERO, 50, T1); emitter.sb(ZERO, 51, T1)  # checksum
-        emitter.sb(ZERO, 52, T1); emitter.sb(ZERO, 53, T1)  # urgent
+        emitter.sb(ZERO, 50, T1); emitter.sb(ZERO, 51, T1)                            # checksum
+        emitter.sb(ZERO, 52, T1); emitter.sb(ZERO, 53, T1)                            # urgent
 
         # Copy payload to +54
         emitter.addiu(T2, T1, 54)
@@ -1587,8 +1578,8 @@ module Citrine
         # IPv4 (len = 328 = 0x0148, src = 0.0.0.0, dst = 255.255.255.255)
         emitter.ori(T1, ZERO, 0x45); emitter.sb(T1, 14, T0)
         emitter.ori(T1, ZERO, 0x01); emitter.sb(T1, 16, T0); emitter.ori(T1, ZERO, 0x48); emitter.sb(T1, 17, T0)
-        emitter.ori(T1, ZERO, 64);   emitter.sb(T1, 22, T0)
-        emitter.ori(T1, ZERO, 17);   emitter.sb(T1, 23, T0)
+        emitter.ori(T1, ZERO, 64); emitter.sb(T1, 22, T0)
+        emitter.ori(T1, ZERO, 17); emitter.sb(T1, 23, T0)
         emitter.ori(T1, ZERO, 0xFF)
         4.times { |k| emitter.sb(T1, 30 + k, T0) }
         emitter.addiu(A0, T0, 14); emitter.ori(A1, ZERO, 20); emitter.move(A2, ZERO)
@@ -1613,12 +1604,12 @@ module Citrine
         emitter.ori(T1, ZERO, 0x53); emitter.sb(T1, 280, T0)
         # Option 53 = 1 (DISCOVER), Option 55 = [1, 3, 6], End 0xFF
         emitter.ori(T1, ZERO, 53); emitter.sb(T1, 282, T0)
-        emitter.ori(T1, ZERO, 1);  emitter.sb(T1, 283, T0); emitter.sb(T1, 284, T0)
+        emitter.ori(T1, ZERO, 1); emitter.sb(T1, 283, T0); emitter.sb(T1, 284, T0)
         emitter.ori(T1, ZERO, 55); emitter.sb(T1, 285, T0)
-        emitter.ori(T1, ZERO, 3);  emitter.sb(T1, 286, T0)
-        emitter.ori(T1, ZERO, 1);  emitter.sb(T1, 287, T0)
-        emitter.ori(T1, ZERO, 3);  emitter.sb(T1, 288, T0)
-        emitter.ori(T1, ZERO, 6);  emitter.sb(T1, 289, T0)
+        emitter.ori(T1, ZERO, 3); emitter.sb(T1, 286, T0)
+        emitter.ori(T1, ZERO, 1); emitter.sb(T1, 287, T0)
+        emitter.ori(T1, ZERO, 3); emitter.sb(T1, 288, T0)
+        emitter.ori(T1, ZERO, 6); emitter.sb(T1, 289, T0)
         emitter.ori(T1, ZERO, 0xFF); emitter.sb(T1, 290, T0)
 
         emitter.move(A0, T0); emitter.ori(A1, ZERO, 342)
@@ -1656,8 +1647,8 @@ module Citrine
         # IPv4 len = 328 (0x0148), UDP len = 308 (0x0134), total frame = 342
         emitter.ori(T1, ZERO, 0x45); emitter.sb(T1, 14, T0)
         emitter.ori(T1, ZERO, 0x01); emitter.sb(T1, 16, T0); emitter.ori(T1, ZERO, 0x48); emitter.sb(T1, 17, T0)
-        emitter.ori(T1, ZERO, 64);   emitter.sb(T1, 22, T0)
-        emitter.ori(T1, ZERO, 17);   emitter.sb(T1, 23, T0)
+        emitter.ori(T1, ZERO, 64); emitter.sb(T1, 22, T0)
+        emitter.ori(T1, ZERO, 17); emitter.sb(T1, 23, T0)
         emitter.ori(T1, ZERO, 0xFF)
         4.times { |k| emitter.sb(T1, 30 + k, T0) }
         emitter.addiu(A0, T0, 14); emitter.ori(A1, ZERO, 20); emitter.move(A2, ZERO)
@@ -1678,21 +1669,21 @@ module Citrine
         emitter.ori(T1, ZERO, 0x82); emitter.sb(T1, 279, T0)
         emitter.ori(T1, ZERO, 0x53); emitter.sb(T1, 280, T0)
         emitter.ori(T1, ZERO, 53); emitter.sb(T1, 282, T0)
-        emitter.ori(T1, ZERO, 1);  emitter.sb(T1, 283, T0)
-        emitter.ori(T1, ZERO, 3);  emitter.sb(T1, 284, T0) # DHCPREQUEST = 3
+        emitter.ori(T1, ZERO, 1); emitter.sb(T1, 283, T0)
+        emitter.ori(T1, ZERO, 3); emitter.sb(T1, 284, T0)  # DHCPREQUEST = 3
         emitter.ori(T1, ZERO, 50); emitter.sb(T1, 285, T0) # Requested IP
-        emitter.ori(T1, ZERO, 4);  emitter.sb(T1, 286, T0)
+        emitter.ori(T1, ZERO, 4); emitter.sb(T1, 286, T0)
         emitter.lw(T2, 0xA4, S0)
         emitter.srl(T3, T2, 24); emitter.sb(T3, 287, T0)
         emitter.srl(T3, T2, 16); emitter.sb(T3, 288, T0)
-        emitter.srl(T3, T2, 8);  emitter.sb(T3, 289, T0)
+        emitter.srl(T3, T2, 8); emitter.sb(T3, 289, T0)
         emitter.sb(T2, 290, T0)
         emitter.ori(T1, ZERO, 54); emitter.sb(T1, 291, T0) # Server ID
-        emitter.ori(T1, ZERO, 4);  emitter.sb(T1, 292, T0)
+        emitter.ori(T1, ZERO, 4); emitter.sb(T1, 292, T0)
         emitter.lw(T2, 0xAC, S0)
         emitter.srl(T3, T2, 24); emitter.sb(T3, 293, T0)
         emitter.srl(T3, T2, 16); emitter.sb(T3, 294, T0)
-        emitter.srl(T3, T2, 8);  emitter.sb(T3, 295, T0)
+        emitter.srl(T3, T2, 8); emitter.sb(T3, 295, T0)
         emitter.sb(T2, 296, T0)
         emitter.ori(T1, ZERO, 0xFF); emitter.sb(T1, 297, T0)
 

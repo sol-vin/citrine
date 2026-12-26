@@ -33,6 +33,30 @@ module Citrine
       @local_map[name]?
     end
 
+    def restore_locals(saved : Hash(String, UInt8))
+      @local_map.clear
+      saved.each { |k, v| @local_map[k] = v }
+      while @next_reg > 0 && !@local_map.values.includes?((@next_reg - 1).to_u8) && @free_temps.includes?((@next_reg - 1).to_u8)
+        @free_temps.delete((@next_reg - 1).to_u8)
+        @next_reg -= 1
+      end
+    end
+
+    # Returns all previously allocated frame register indices (< @max_registers) that are
+    # guaranteed dead at the current program point (not bound to any local and already freed).
+    def dead_temp_registers : Array(UInt8)
+      locals = @local_map.values
+      dead = [] of UInt8
+      @max_registers.to_i.times do |i|
+        r = i.to_u8
+        next if locals.includes?(r)
+        if i >= @next_reg || @free_temps.includes?(r)
+          dead << r
+        end
+      end
+      dead
+    end
+
     def alloc_temp : UInt8
       if @free_temps.size > 0
         @free_temps.pop

@@ -5,7 +5,13 @@ require "../register_alloc"
 
 module Citrine
   class BytecodeCompiler
-    private def compile_string_interpolation(node : Crystal::StringInterpolation, allocator : RegisterAllocator, instructions : Array(Instruction), fn : CompiledFunction) : UInt8
+    private def compile_string_interpolation(
+      node : Crystal::StringInterpolation,
+      allocator : RegisterAllocator,
+      instructions : Array(Instruction),
+      fn : CompiledFunction,
+      scratch_ok : Bool = false,
+    ) : UInt8
       if node.expressions.empty?
         dest = allocator.alloc_temp
         str_idx = add_string("")
@@ -14,83 +20,147 @@ module Citrine
         return dest
       end
 
-      cur_reg = compile_interpolated_piece(node.expressions[0], allocator, instructions, fn)
-
-      node.expressions[1..-1].each do |piece|
-        next_reg = compile_interpolated_piece(piece, allocator, instructions, fn)
-        res_reg = allocator.alloc_temp
-        seq_base = allocator.alloc_contiguous(2)
-        instructions << Instruction.encode_abc(Opcode::Move, seq_base, cur_reg, 0_u8)
-        instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, next_reg, 0_u8)
-        instr_val = Instruction.call_native_raw(res_reg, seq_base, NativeId::StringConcat)
-        instructions << Instruction.new(instr_val)
-        allocator.free_temp(cur_reg)
-        allocator.free_temp(next_reg)
-        allocator.free_temp(seq_base)
-        allocator.free_temp((seq_base + 1).to_u8)
-        cur_reg = res_reg
+      # Stage 1: Evaluate all piece inputs BEFORE StrBufBegin so any nested calls or
+      # nested interpolations complete without re-entrancy on SPRAM_STRBUF_BASE!
+      prepared = Array(Tuple(UInt8, Int32)).new(node.expressions.size)
+      node.expressions.each do |piece|
+        prepared << prepare_strbuf_piece(piece, allocator, instructions, fn, scratch_ok)
       end
 
-      cur_reg
+      # Stage 2: Single-pass contiguous Tier-1 Scratch build (0 intermediate heap allocs!)
+      dest = allocator.alloc_temp
+      instructions << Instruction.new(Instruction.call_native_raw(dest, 0_u8, NativeId::StrBufBegin))
+
+      prepared.each do |(p_reg, hint)|
+        if hint < 0
+          instructions << Instruction.new(Instruction.call_native_raw(dest, p_reg, NativeId::StrBufAppendStr))
+        else
+          seq_base = allocator.alloc_contiguous(2)
+          instructions << Instruction.encode_abc(Opcode::Move, seq_base, p_reg, 0_u8)
+          instructions << Instruction.encode_load_int((seq_base + 1).to_u8, hint.to_u16)
+          instructions << Instruction.new(Instruction.call_native_raw(dest, seq_base, NativeId::StrBufAppendVal))
+          allocator.free_temp(seq_base)
+          allocator.free_temp((seq_base + 1).to_u8)
+        end
+        allocator.free_temp(p_reg)
+      end
+
+      finish_op = scratch_ok ? NativeId::StrBufFinishScratch : NativeId::StrBufFinishHeap
+      instructions << Instruction.new(Instruction.call_native_raw(dest, 0_u8, finish_op))
+      dest
     end
 
-    private def compile_interpolated_piece(piece : Crystal::ASTNode, allocator : RegisterAllocator, instructions : Array(Instruction), fn : CompiledFunction) : UInt8
+    # Compiles a non-escaping text argument (e.g. for DrawText, Log, DebugLog, Draw2D.text, UI widgets)
+    # so per-frame StringInterpolation and scalar `#to_s` stay in Tier-1 Scratch (0 Heap bytes!).
+    private def compile_non_escaping_text_arg(
+      arg : Crystal::ASTNode,
+      allocator : RegisterAllocator,
+      instructions : Array(Instruction),
+      fn : CompiledFunction,
+    ) : UInt8
+      if arg.is_a?(Crystal::StringInterpolation)
+        return compile_string_interpolation(arg, allocator, instructions, fn, scratch_ok: true)
+      elsif arg.is_a?(Crystal::Call) && arg.name == "to_s" && arg.args.empty? && (recv = arg.obj) && !user_type_defines_method?(recv, "to_s")
+        p_reg, hint = prepare_strbuf_piece(recv, allocator, instructions, fn, scratch_ok: true)
+        return p_reg if hint < 0
+        dest = allocator.alloc_temp
+        instructions << Instruction.new(Instruction.call_native_raw(dest, 0_u8, NativeId::StrBufBegin))
+        seq_base = allocator.alloc_contiguous(2)
+        instructions << Instruction.encode_abc(Opcode::Move, seq_base, p_reg, 0_u8)
+        instructions << Instruction.encode_load_int((seq_base + 1).to_u8, hint.to_u16)
+        instructions << Instruction.new(Instruction.call_native_raw(dest, seq_base, NativeId::StrBufAppendVal))
+        allocator.free_temp(seq_base)
+        allocator.free_temp((seq_base + 1).to_u8)
+        allocator.free_temp(p_reg)
+        instructions << Instruction.new(Instruction.call_native_raw(dest, 0_u8, NativeId::StrBufFinishScratch))
+        return dest
+      end
+      compile_node(arg, allocator, instructions, fn)
+    end
+
+    private def compile_interpolated_piece(
+      piece : Crystal::ASTNode,
+      allocator : RegisterAllocator,
+      instructions : Array(Instruction),
+      fn : CompiledFunction,
+    ) : UInt8
+      p_reg, hint = prepare_strbuf_piece(piece, allocator, instructions, fn, scratch_ok: false)
+      return p_reg if hint < 0
+      dest = allocator.alloc_temp
+      instructions << Instruction.new(Instruction.call_native_raw(dest, 0_u8, NativeId::StrBufBegin))
+      seq_base = allocator.alloc_contiguous(2)
+      instructions << Instruction.encode_abc(Opcode::Move, seq_base, p_reg, 0_u8)
+      instructions << Instruction.encode_load_int((seq_base + 1).to_u8, hint.to_u16)
+      instructions << Instruction.new(Instruction.call_native_raw(dest, seq_base, NativeId::StrBufAppendVal))
+      allocator.free_temp(seq_base)
+      allocator.free_temp((seq_base + 1).to_u8)
+      allocator.free_temp(p_reg)
+      instructions << Instruction.new(Instruction.call_native_raw(dest, 0_u8, NativeId::StrBufFinishHeap))
+      dest
+    end
+
+    # Returns {reg, hint} where hint == -1 means `reg` is already a String pointer,
+    # and hint in 0..6 formats `reg` directly into StrBuf without allocating on the Heap!
+    private def prepare_strbuf_piece(
+      piece : Crystal::ASTNode,
+      allocator : RegisterAllocator,
+      instructions : Array(Instruction),
+      fn : CompiledFunction,
+      scratch_ok : Bool = false,
+    ) : Tuple(UInt8, Int32)
       case piece
       when Crystal::StringLiteral
         dest = allocator.alloc_temp
         str_idx = add_string(piece.value)
         const_idx = add_constant(ConstValue.new(ConstType::String, int_val: str_idx, str_val: piece.value))
         instructions << Instruction.encode_ab_imm(Opcode::LoadConst, dest, const_idx.to_u16)
-        dest
+        {dest, -1}
       when Crystal::NumberLiteral
         dest = allocator.alloc_temp
         str_idx = add_string(piece.value)
         const_idx = add_constant(ConstValue.new(ConstType::String, int_val: str_idx, str_val: piece.value))
         instructions << Instruction.encode_ab_imm(Opcode::LoadConst, dest, const_idx.to_u16)
-        dest
+        {dest, -1}
       when Crystal::BoolLiteral
         val_s = piece.value ? "true" : "false"
         dest = allocator.alloc_temp
         str_idx = add_string(val_s)
         const_idx = add_constant(ConstValue.new(ConstType::String, int_val: str_idx, str_val: val_s))
         instructions << Instruction.encode_ab_imm(Opcode::LoadConst, dest, const_idx.to_u16)
-        dest
+        {dest, -1}
       when Crystal::CharLiteral
         s = piece.value.to_s
         dest = allocator.alloc_temp
         str_idx = add_string(s)
         const_idx = add_constant(ConstValue.new(ConstType::String, int_val: str_idx, str_val: s))
         instructions << Instruction.encode_ab_imm(Opcode::LoadConst, dest, const_idx.to_u16)
-        dest
+        {dest, -1}
       when Crystal::StringInterpolation
-        compile_node(piece, allocator, instructions, fn)
+        {compile_string_interpolation(piece, allocator, instructions, fn, scratch_ok: scratch_ok), -1}
       else
         if user_type_defines_method?(piece, "to_s")
-          return compile_node(Crystal::Call.new(piece, "to_s"), allocator, instructions, fn)
+          return {compile_node(Crystal::Call.new(piece, "to_s"), allocator, instructions, fn), -1}
         end
         piece_type = infer_expr_type(piece)
         if is_string_type?(piece_type)
-          compile_node(piece, allocator, instructions, fn)
+          {compile_node(piece, allocator, instructions, fn), -1}
         elsif piece_type == "Char"
-          val_reg = compile_node(piece, allocator, instructions, fn)
-          emit_char_to_string(val_reg, allocator, instructions)
+          {compile_node(piece, allocator, instructions, fn), 6}
         elsif is_nilable_int_type?(piece_type)
-          val_reg = compile_node(piece, allocator, instructions, fn)
-          emit_nilable_int_to_string(val_reg, allocator, instructions)
+          {compile_node(piece, allocator, instructions, fn), 5}
         else
           hint = if is_bool_type?(piece_type)
-                   2_u16
+                   2
                  elsif is_float_type?(piece_type)
-                   1_u16
+                   1
                  elsif piece_type == "Nil"
-                   3_u16
+                   3
                  elsif piece_type.nil? || piece_type == "Object"
-                   4_u16
+                   4
                  else
-                   0_u16
+                   0
                  end
-          val_reg = compile_node(piece, allocator, instructions, fn)
-          emit_to_string(val_reg, hint, allocator, instructions)
+          {compile_node(piece, allocator, instructions, fn), hint}
         end
       end
     end
@@ -299,21 +369,21 @@ module Citrine
         end
       end
       case clean
-      when "Nil"                                                                            then TypeKind::Nil.value
-      when "Bool"                                                                           then TypeKind::Bool.value
+      when "Nil"                                                                                             then TypeKind::Nil.value
+      when "Bool"                                                                                            then TypeKind::Bool.value
       when "Int", "Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64", "Char", "Number" then TypeKind::Int32.value
-      when "Float", "Float32", "Float64"                                                    then TypeKind::Float32.value
-      when "String", "Symbol"                                                               then TypeKind::String.value
-      when "Array", "Tuple", "Range"                                                        then TypeKind::Array.value
-      when "StaticArray"                                                                    then TypeKind::StaticArray.value
-      when "Pointer"                                                                        then TypeKind::Pointer.value
-      when "Box"                                                                            then TypeKind::Box.value
-      when "Vector2"                                                                        then TypeKind::Vector2.value
-      when "Regex"                                                                          then TypeKind::Regex.value
-      when "Channel"                                                                        then TypeKind::Channel.value
-      when "Hash", "NamedTuple"                                                             then TypeKind::Hash.value
-      when "Proc"                                                                           then TypeKind::Proc.value
-      when "Slice", "Bytes"                                                                 then TypeKind::Slice.value
+      when "Float", "Float32", "Float64"                                                                     then TypeKind::Float32.value
+      when "String", "Symbol"                                                                                then TypeKind::String.value
+      when "Array", "Tuple", "Range"                                                                         then TypeKind::Array.value
+      when "StaticArray"                                                                                     then TypeKind::StaticArray.value
+      when "Pointer"                                                                                         then TypeKind::Pointer.value
+      when "Box"                                                                                             then TypeKind::Box.value
+      when "Vector2"                                                                                         then TypeKind::Vector2.value
+      when "Regex"                                                                                           then TypeKind::Regex.value
+      when "Channel"                                                                                         then TypeKind::Channel.value
+      when "Hash", "NamedTuple"                                                                              then TypeKind::Hash.value
+      when "Proc"                                                                                            then TypeKind::Proc.value
+      when "Slice", "Bytes"                                                                                  then TypeKind::Slice.value
       else
         if cls = @classes[clean]?
           cls.class_id
@@ -430,40 +500,48 @@ module Citrine
            "MemoryCard::Port::Slot1", "Citrine::MemoryCard::Port::Slot1", "MemoryCard::SLOT1", "Citrine::MemoryCard::SLOT1" then ConstValue.new(ConstType::Int32, int_val: 0)
       when "Port::Port2", "Port::Player2", "Citrine::Port::Port2", "Citrine::Port::Player2",
            "MemoryCard::Port::Slot2", "Citrine::MemoryCard::Port::Slot2", "MemoryCard::SLOT2", "Citrine::MemoryCard::SLOT2" then ConstValue.new(ConstType::Int32, int_val: 1)
-      when "Mouse::MOUSE_BUTTON_LEFT", "Input::Mouse::MOUSE_BUTTON_LEFT", "Citrine::Input::Mouse::MOUSE_BUTTON_LEFT"         then ConstValue.new(ConstType::Int32, int_val: 0)
-      when "Mouse::MOUSE_BUTTON_RIGHT", "Input::Mouse::MOUSE_BUTTON_RIGHT", "Citrine::Input::Mouse::MOUSE_BUTTON_RIGHT"       then ConstValue.new(ConstType::Int32, int_val: 1)
-      when "Mouse::MOUSE_BUTTON_MIDDLE", "Input::Mouse::MOUSE_BUTTON_MIDDLE", "Citrine::Input::Mouse::MOUSE_BUTTON_MIDDLE"     then ConstValue.new(ConstType::Int32, int_val: 2)
-      when "Keyboard::MOD_LCTRL", "Input::Keyboard::MOD_LCTRL", "Citrine::Input::Keyboard::MOD_LCTRL"                         then ConstValue.new(ConstType::Int32, int_val: 0xE0)
-      when "Keyboard::MOD_LSHIFT", "Input::Keyboard::MOD_LSHIFT", "Citrine::Input::Keyboard::MOD_LSHIFT"                       then ConstValue.new(ConstType::Int32, int_val: 0xE1)
-      when "Keyboard::MOD_LALT", "Input::Keyboard::MOD_LALT", "Citrine::Input::Keyboard::MOD_LALT"                             then ConstValue.new(ConstType::Int32, int_val: 0xE2)
-      when "Keyboard::MOD_RCTRL", "Input::Keyboard::MOD_RCTRL", "Citrine::Input::Keyboard::MOD_RCTRL"                         then ConstValue.new(ConstType::Int32, int_val: 0xE4)
-      when "Keyboard::MOD_RSHIFT", "Input::Keyboard::MOD_RSHIFT", "Citrine::Input::Keyboard::MOD_RSHIFT"                       then ConstValue.new(ConstType::Int32, int_val: 0xE5)
-      when "Keyboard::MOD_RALT", "Input::Keyboard::MOD_RALT", "Citrine::Input::Keyboard::MOD_RALT"                             then ConstValue.new(ConstType::Int32, int_val: 0xE6)
-      when "PI", "Math::PI", "Citrine::Math::PI"                                                                            then ConstValue.new(ConstType::Float32, float_val: 3.14159265_f32)
-      when "TAU", "Math::TAU", "Citrine::Math::TAU"                                                                         then ConstValue.new(ConstType::Float32, float_val: 6.28318531_f32)
-      when "E", "Math::E", "Citrine::Math::E"                                                                               then ConstValue.new(ConstType::Float32, float_val: 2.71828183_f32)
-      when "Float32::MAX", "Float64::MAX"                                                                                   then ConstValue.new(ConstType::Float32, float_val: Float32::MAX)
-      when "Float32::MIN", "Float64::MIN"                                                                                   then ConstValue.new(ConstType::Float32, float_val: Float32::MIN)
-      when "Float32::INFINITY", "Float64::INFINITY"                                                                         then ConstValue.new(ConstType::Float32, float_val: Float32::INFINITY)
-      when "Int32::MAX"                                                                                                     then ConstValue.new(ConstType::Int32, int_val: Int32::MAX, uint_val: Int32::MAX.to_u32!)
-      when "Int32::MIN"                                                                                                     then ConstValue.new(ConstType::Int32, int_val: Int32::MIN, uint_val: Int32::MIN.to_u32!)
-      when "UInt32::MAX"                                                                                                    then ConstValue.new(ConstType::Int32, int_val: -1_i32, uint_val: UInt32::MAX)
-      when "UInt32::MIN", "UInt16::MIN", "UInt8::MIN"                                                                       then ConstValue.new(ConstType::Int32, int_val: 0)
-      when "UInt16::MAX"                                                                                                    then ConstValue.new(ConstType::Int32, int_val: 65535)
-      when "UInt8::MAX"                                                                                                     then ConstValue.new(ConstType::Int32, int_val: 255)
-      when "Color::White", "Citrine::Color::White"                                                                          then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(255_u8, 255_u8, 255_u8, 255_u8).to_u32)
-      when "Color::Black", "Citrine::Color::Black"                                                                          then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(0_u8, 0_u8, 0_u8, 255_u8).to_u32)
-      when "Color::Red", "Citrine::Color::Red"                                                                              then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(255_u8, 0_u8, 0_u8, 255_u8).to_u32)
-      when "Color::Green", "Citrine::Color::Green"                                                                          then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(0_u8, 255_u8, 0_u8, 255_u8).to_u32)
-      when "Color::Blue", "Citrine::Color::Blue"                                                                            then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(0_u8, 0_u8, 255_u8, 255_u8).to_u32)
-      when "Color::Yellow", "Citrine::Color::Yellow"                                                                        then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(255_u8, 255_u8, 0_u8, 255_u8).to_u32)
-      when "Color::Cyan", "Citrine::Color::Cyan"                                                                            then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(0_u8, 255_u8, 255_u8, 255_u8).to_u32)
-      when "Color::Magenta", "Citrine::Color::Magenta"                                                                      then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(255_u8, 0_u8, 255_u8, 255_u8).to_u32)
-      when "Color::Gray", "Citrine::Color::Gray"                                                                            then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(128_u8, 128_u8, 128_u8, 255_u8).to_u32)
-      when "Color::DarkGray", "Citrine::Color::DarkGray"                                                                    then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(80_u8, 80_u8, 80_u8, 255_u8).to_u32)
-      when "Color::LightGray", "Citrine::Color::LightGray"                                                                  then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(200_u8, 200_u8, 200_u8, 255_u8).to_u32)
-      when "Color::Orange", "Citrine::Color::Orange"                                                                        then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(255_u8, 165_u8, 0_u8, 255_u8).to_u32)
-      when "Color::Purple", "Citrine::Color::Purple"                                                                        then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(128_u8, 0_u8, 128_u8, 255_u8).to_u32)
+      when "Mouse::MOUSE_BUTTON_LEFT", "Input::Mouse::MOUSE_BUTTON_LEFT", "Citrine::Input::Mouse::MOUSE_BUTTON_LEFT"       then ConstValue.new(ConstType::Int32, int_val: 0)
+      when "Mouse::MOUSE_BUTTON_RIGHT", "Input::Mouse::MOUSE_BUTTON_RIGHT", "Citrine::Input::Mouse::MOUSE_BUTTON_RIGHT"    then ConstValue.new(ConstType::Int32, int_val: 1)
+      when "Mouse::MOUSE_BUTTON_MIDDLE", "Input::Mouse::MOUSE_BUTTON_MIDDLE", "Citrine::Input::Mouse::MOUSE_BUTTON_MIDDLE" then ConstValue.new(ConstType::Int32, int_val: 2)
+      when "Keyboard::MOD_LCTRL", "Input::Keyboard::MOD_LCTRL", "Citrine::Input::Keyboard::MOD_LCTRL"                      then ConstValue.new(ConstType::Int32, int_val: 0xE0)
+      when "Keyboard::MOD_LSHIFT", "Input::Keyboard::MOD_LSHIFT", "Citrine::Input::Keyboard::MOD_LSHIFT"                   then ConstValue.new(ConstType::Int32, int_val: 0xE1)
+      when "Keyboard::MOD_LALT", "Input::Keyboard::MOD_LALT", "Citrine::Input::Keyboard::MOD_LALT"                         then ConstValue.new(ConstType::Int32, int_val: 0xE2)
+      when "Keyboard::MOD_RCTRL", "Input::Keyboard::MOD_RCTRL", "Citrine::Input::Keyboard::MOD_RCTRL"                      then ConstValue.new(ConstType::Int32, int_val: 0xE4)
+      when "Keyboard::MOD_RSHIFT", "Input::Keyboard::MOD_RSHIFT", "Citrine::Input::Keyboard::MOD_RSHIFT"                   then ConstValue.new(ConstType::Int32, int_val: 0xE5)
+      when "Keyboard::MOD_RALT", "Input::Keyboard::MOD_RALT", "Citrine::Input::Keyboard::MOD_RALT"                         then ConstValue.new(ConstType::Int32, int_val: 0xE6)
+      when "PI", "Math::PI", "Citrine::Math::PI"                                                                           then ConstValue.new(ConstType::Float32, float_val: 3.14159265_f32)
+      when "TAU", "Math::TAU", "Citrine::Math::TAU"                                                                        then ConstValue.new(ConstType::Float32, float_val: 6.28318531_f32)
+      when "E", "Math::E", "Citrine::Math::E"                                                                              then ConstValue.new(ConstType::Float32, float_val: 2.71828183_f32)
+      when "Float32::MAX", "Float64::MAX"                                                                                  then ConstValue.new(ConstType::Float32, float_val: Float32::MAX)
+      when "Float32::MIN", "Float64::MIN"                                                                                  then ConstValue.new(ConstType::Float32, float_val: Float32::MIN)
+      when "Float32::INFINITY", "Float64::INFINITY"                                                                        then ConstValue.new(ConstType::Float32, float_val: Float32::INFINITY)
+      when "Int32::MAX"                                                                                                    then ConstValue.new(ConstType::Int32, int_val: Int32::MAX, uint_val: Int32::MAX.to_u32!)
+      when "Int32::MIN"                                                                                                    then ConstValue.new(ConstType::Int32, int_val: Int32::MIN, uint_val: Int32::MIN.to_u32!)
+      when "UInt32::MAX"                                                                                                   then ConstValue.new(ConstType::Int32, int_val: -1_i32, uint_val: UInt32::MAX)
+      when "UInt32::MIN", "UInt16::MIN", "UInt8::MIN"                                                                      then ConstValue.new(ConstType::Int32, int_val: 0)
+      when "UInt16::MAX"                                                                                                   then ConstValue.new(ConstType::Int32, int_val: 65535)
+      when "UInt8::MAX"                                                                                                    then ConstValue.new(ConstType::Int32, int_val: 255)
+      when "Color::White", "Citrine::Color::White"                                                                         then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(255_u8, 255_u8, 255_u8, 255_u8).to_u32)
+      when "Color::Black", "Citrine::Color::Black"                                                                         then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(0_u8, 0_u8, 0_u8, 255_u8).to_u32)
+      when "Color::Red", "Citrine::Color::Red"                                                                             then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(255_u8, 0_u8, 0_u8, 255_u8).to_u32)
+      when "Color::Green", "Citrine::Color::Green"                                                                         then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(0_u8, 255_u8, 0_u8, 255_u8).to_u32)
+      when "Color::Blue", "Citrine::Color::Blue"                                                                           then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(0_u8, 0_u8, 255_u8, 255_u8).to_u32)
+      when "Color::Yellow", "Citrine::Color::Yellow"                                                                       then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(255_u8, 255_u8, 0_u8, 255_u8).to_u32)
+      when "Color::Cyan", "Citrine::Color::Cyan"                                                                           then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(0_u8, 255_u8, 255_u8, 255_u8).to_u32)
+      when "Color::Magenta", "Citrine::Color::Magenta"                                                                     then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(255_u8, 0_u8, 255_u8, 255_u8).to_u32)
+      when "Color::Gray", "Citrine::Color::Gray"                                                                           then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(128_u8, 128_u8, 128_u8, 255_u8).to_u32)
+      when "Color::DarkGray", "Citrine::Color::DarkGray"                                                                   then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(80_u8, 80_u8, 80_u8, 255_u8).to_u32)
+      when "Color::LightGray", "Citrine::Color::LightGray"                                                                 then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(200_u8, 200_u8, 200_u8, 255_u8).to_u32)
+      when "Color::Orange", "Citrine::Color::Orange"                                                                       then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(255_u8, 165_u8, 0_u8, 255_u8).to_u32)
+      when "Color::Purple", "Citrine::Color::Purple"                                                                       then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(128_u8, 0_u8, 128_u8, 255_u8).to_u32)
+      when "Color::Gold", "Citrine::Color::Gold"                                                                           then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(255_u8, 203_u8, 0_u8, 255_u8).to_u32)
+      when "Color::SkyBlue", "Citrine::Color::SkyBlue"                                                                     then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(102_u8, 191_u8, 255_u8, 255_u8).to_u32)
+      when "Color::RayWhite", "Citrine::Color::RayWhite"                                                                   then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(245_u8, 245_u8, 245_u8, 255_u8).to_u32)
+      when "Color::Pink", "Citrine::Color::Pink"                                                                           then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(255_u8, 109_u8, 194_u8, 255_u8).to_u32)
+      when "Color::Lime", "Citrine::Color::Lime"                                                                           then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(0_u8, 158_u8, 47_u8, 255_u8).to_u32)
+      when "Color::DarkBlue", "Citrine::Color::DarkBlue"                                                                   then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(0_u8, 82_u8, 172_u8, 255_u8).to_u32)
+      when "Color::DarkGreen", "Citrine::Color::DarkGreen"                                                                 then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(0_u8, 117_u8, 44_u8, 255_u8).to_u32)
+      when "Color::Transparent", "Citrine::Color::Transparent"                                                             then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(0_u8, 0_u8, 0_u8, 0_u8).to_u32)
       else
         if t_id = resolve_type_id(str)
           return ConstValue.new(ConstType::Int32, int_val: t_id.to_i32)

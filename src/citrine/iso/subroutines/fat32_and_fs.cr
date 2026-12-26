@@ -26,7 +26,7 @@ module Citrine
 
         emitter.addiu(S2, T0, 0x2800) # fat_sec_buf0
         emitter.move(A0, S0)
-        emitter.move(A1, ZERO)        # LBA 0
+        emitter.move(A1, ZERO) # LBA 0
         emitter.move(A2, S2)
         emitter.move(A3, ZERO)
         emitter.call("cio_single_sector_io")
@@ -72,7 +72,7 @@ module Citrine
 
         emitter.label("f32m_mbr_found")
         emitter.lbu(T3, 8, T0)
-        emitter.lbu(T4, 9, T0);  emitter.sll(T4, T4, 8);  emitter.or_(T3, T3, T4)
+        emitter.lbu(T4, 9, T0); emitter.sll(T4, T4, 8); emitter.or_(T3, T3, T4)
         emitter.lbu(T4, 10, T0); emitter.sll(T4, T4, 16); emitter.or_(T3, T3, T4)
         emitter.lbu(T4, 11, T0); emitter.sll(T4, T4, 24); emitter.or_(S3, T3, T4)
         emitter.blez(S3, "f32m_fail")
@@ -100,18 +100,18 @@ module Citrine
         emitter.beqz(T2, "f32m_fail")
         emitter.nop
         emitter.lbu(T3, 14, S2); emitter.lbu(T4, 15, S2); emitter.sll(T4, T4, 8); emitter.or_(T3, T3, T4) # rsvd_sec
-        emitter.lbu(T4, 16, S2) # num_fats
+        emitter.lbu(T4, 16, S2)                                                                           # num_fats
         emitter.lbu(T5, 36, S2)
-        emitter.lbu(T6, 37, S2); emitter.sll(T6, T6, 8);  emitter.or_(T5, T5, T6)
+        emitter.lbu(T6, 37, S2); emitter.sll(T6, T6, 8); emitter.or_(T5, T5, T6)
         emitter.lbu(T6, 38, S2); emitter.sll(T6, T6, 16); emitter.or_(T5, T5, T6)
         emitter.lbu(T6, 39, S2); emitter.sll(T6, T6, 24); emitter.or_(T5, T5, T6) # sec_per_fat (FATSz32)
         emitter.lbu(T6, 44, S2)
-        emitter.lbu(T7, 45, S2); emitter.sll(T7, T7, 8);  emitter.or_(T6, T6, T7)
+        emitter.lbu(T7, 45, S2); emitter.sll(T7, T7, 8); emitter.or_(T6, T6, T7)
         emitter.lbu(T7, 46, S2); emitter.sll(T7, T7, 16); emitter.or_(T6, T6, T7)
         emitter.lbu(T7, 47, S2); emitter.sll(T7, T7, 24); emitter.or_(T6, T6, T7) # root_clus
         # Store TotSec32 at +0xC0 + dev*4 for free-space calculation
         emitter.lbu(T7, 32, S2)
-        emitter.lbu(T8, 33, S2); emitter.sll(T8, T8, 8);  emitter.or_(T7, T7, T8)
+        emitter.lbu(T8, 33, S2); emitter.sll(T8, T8, 8); emitter.or_(T7, T7, T8)
         emitter.lbu(T8, 34, S2); emitter.sll(T8, T8, 16); emitter.or_(T7, T7, T8)
         emitter.lbu(T8, 35, S2); emitter.sll(T8, T8, 24); emitter.or_(T7, T7, T8)
         emitter.lui(T8, PERIPH_UPPER)
@@ -171,9 +171,9 @@ module Citrine
         emitter.sw(S0, 24, SP)
         emitter.sw(S1, 20, SP)
         emitter.andi(S0, A2, 127)
-        emitter.sll(S0, S0, 2)     # byte offset inside sector
-        emitter.srl(T0, A2, 7)     # sector index in FAT
-        emitter.lw(T1, 12, A1)     # fat_lba
+        emitter.sll(S0, S0, 2) # byte offset inside sector
+        emitter.srl(T0, A2, 7) # sector index in FAT
+        emitter.lw(T1, 12, A1) # fat_lba
         emitter.addu(A1, T1, T0)
         emitter.lui(S1, PERIPH_UPPER)
         emitter.addiu(A2, S1, 0x2800)
@@ -338,8 +338,8 @@ module Citrine
         emitter.move(A0, S1)
         emitter.move(A1, S4)
         emitter.call("fat32_clus_to_lba")
-        emitter.move(S2, V0)       # cur_lba
-        emitter.lw(S3, 8, S1)      # count = sec_per_clus
+        emitter.move(S2, V0)  # cur_lba
+        emitter.lw(S3, 8, S1) # count = sec_per_clus
         emitter.label("f32ac_zsec")
         emitter.blez(S3, "f32ac_ok")
         emitter.nop
@@ -685,12 +685,12 @@ module Citrine
         emitter.sw(S6, 0xE0, T0) # entry_lba
         emitter.sw(S7, 0xE4, T0) # entry_off
         emitter.lbu(T2, 26, T1)
-        emitter.lbu(T3, 27, T1); emitter.sll(T3, T3, 8);  emitter.or_(T2, T2, T3)
+        emitter.lbu(T3, 27, T1); emitter.sll(T3, T3, 8); emitter.or_(T2, T2, T3)
         emitter.lbu(T3, 20, T1); emitter.sll(T3, T3, 16); emitter.or_(T2, T2, T3)
         emitter.lbu(T3, 21, T1); emitter.sll(T3, T3, 24); emitter.or_(T2, T2, T3)
         emitter.sw(T2, 0xE8, T0) # first_clus
         emitter.lbu(T2, 28, T1)
-        emitter.lbu(T3, 29, T1); emitter.sll(T3, T3, 8);  emitter.or_(T2, T2, T3)
+        emitter.lbu(T3, 29, T1); emitter.sll(T3, T3, 8); emitter.or_(T2, T2, T3)
         emitter.lbu(T3, 30, T1); emitter.sll(T3, T3, 16); emitter.or_(T2, T2, T3)
         emitter.lbu(T3, 31, T1); emitter.sll(T3, T3, 24); emitter.or_(T2, T2, T3)
         emitter.sw(T2, 0xEC, T0) # file_size
@@ -1006,7 +1006,7 @@ module Citrine
         emitter.addiu(T4, S5, 12)
         emitter.ori(T5, ZERO, 13)
         emitter.divu(T4, T5)
-        emitter.mflo(T4) # T4 = num_lfn (1..16)
+        emitter.mflo(T4)         # T4 = num_lfn (1..16)
         emitter.addiu(S4, T4, 1) # total_slots = num_lfn + 1
 
         emitter.lui(T0, PERIPH_UPPER)
@@ -1078,12 +1078,12 @@ module Citrine
         emitter.sw(T4, 22, T2)
         emitter.lw(T3, 80, SP) # caller 16(SP) = first_clus
         emitter.sb(T3, 26, T2)
-        emitter.srl(T4, T3, 8);  emitter.sb(T4, 27, T2)
+        emitter.srl(T4, T3, 8); emitter.sb(T4, 27, T2)
         emitter.srl(T4, T3, 16); emitter.sb(T4, 20, T2)
         emitter.srl(T4, T3, 24); emitter.sb(T4, 21, T2)
         emitter.lw(T3, 84, SP) # caller 20(SP) = file_size
         emitter.sb(T3, 28, T2)
-        emitter.srl(T4, T3, 8);  emitter.sb(T4, 29, T2)
+        emitter.srl(T4, T3, 8); emitter.sb(T4, 29, T2)
         emitter.srl(T4, T3, 16); emitter.sb(T4, 30, T2)
         emitter.srl(T4, T3, 24); emitter.sb(T4, 31, T2)
 
@@ -1094,7 +1094,7 @@ module Citrine
         emitter.move(A0, S1)
         emitter.move(A1, S2)
         emitter.call("fat32_clus_to_lba")
-        emitter.move(S5, V0) # cur_lba
+        emitter.move(S5, V0)   # cur_lba
         emitter.move(S6, ZERO) # sec_in_clus
 
         emitter.label("f32ide_scan_sec")

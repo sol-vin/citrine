@@ -87,7 +87,7 @@ module Citrine
         emitter.ori(T4, ZERO, 64)
         emitter.sb(T4, 8, T3) # start_lba = 64 (LE32)
         emitter.sb(S3, 12, T3)
-        emitter.srl(T4, S3, 8);  emitter.sb(T4, 13, T3)
+        emitter.srl(T4, S3, 8); emitter.sb(T4, 13, T3)
         emitter.srl(T4, S3, 16); emitter.sb(T4, 14, T3)
         emitter.srl(T4, S3, 24); emitter.sb(T4, 15, T3)
         emitter.ori(T4, ZERO, 0x55); emitter.sb(T4, 510, T1)
@@ -119,18 +119,18 @@ module Citrine
           emitter.sb(T2, 3 + idx, T1)
         end
         emitter.ori(T2, ZERO, 0x02); emitter.sb(T2, 12, T1) # BytsPerSec = 512 (0x0200)
-        emitter.sb(S5, 13, T1)                               # SecPerClus
-        emitter.ori(T2, ZERO, 32);   emitter.sb(T2, 14, T1)  # RsvdSecCnt = 32
-        emitter.ori(T2, ZERO, 2);    emitter.sb(T2, 16, T1)  # NumFATs = 2
-        emitter.ori(T2, ZERO, 0xF8); emitter.sb(T2, 21, T1)  # Media = 0xF8
-        emitter.ori(T2, ZERO, 63);   emitter.sb(T2, 24, T1)  # SecPerTrk = 63
-        emitter.ori(T2, ZERO, 255);  emitter.sb(T2, 26, T1)  # NumHeads = 255
-        emitter.ori(T2, ZERO, 64);   emitter.sb(T2, 28, T1)  # HiddSec = 64
-        emitter.sw(S3, 32, T1)                               # TotSec32 (aligned +32!)
-        emitter.sw(S4, 36, T1)                               # FATSz32 (aligned +36!)
-        emitter.ori(T2, ZERO, 2);    emitter.sw(T2, 44, T1)  # RootClus = 2 (aligned +44!)
-        emitter.ori(T2, ZERO, 1);    emitter.sh(T2, 48, T1)  # FSInfo = 1
-        emitter.ori(T2, ZERO, 6);    emitter.sh(T2, 50, T1)  # BkBootSec = 6
+        emitter.sb(S5, 13, T1)                              # SecPerClus
+        emitter.ori(T2, ZERO, 32); emitter.sb(T2, 14, T1)   # RsvdSecCnt = 32
+        emitter.ori(T2, ZERO, 2); emitter.sb(T2, 16, T1)    # NumFATs = 2
+        emitter.ori(T2, ZERO, 0xF8); emitter.sb(T2, 21, T1) # Media = 0xF8
+        emitter.ori(T2, ZERO, 63); emitter.sb(T2, 24, T1)   # SecPerTrk = 63
+        emitter.ori(T2, ZERO, 255); emitter.sb(T2, 26, T1)  # NumHeads = 255
+        emitter.ori(T2, ZERO, 64); emitter.sb(T2, 28, T1)   # HiddSec = 64
+        emitter.sw(S3, 32, T1)                              # TotSec32 (aligned +32!)
+        emitter.sw(S4, 36, T1)                              # FATSz32 (aligned +36!)
+        emitter.ori(T2, ZERO, 2); emitter.sw(T2, 44, T1)    # RootClus = 2 (aligned +44!)
+        emitter.ori(T2, ZERO, 1); emitter.sh(T2, 48, T1)    # FSInfo = 1
+        emitter.ori(T2, ZERO, 6); emitter.sh(T2, 50, T1)    # BkBootSec = 6
         emitter.ori(T2, ZERO, 0x80); emitter.sb(T2, 64, T1)
         emitter.ori(T2, ZERO, 0x29); emitter.sb(T2, 66, T1)
         emitter.ori(T2, ZERO, 0x32); emitter.sb(T2, 67, T1)
@@ -196,10 +196,10 @@ module Citrine
         emitter.bgtz(T2, "f32fmt_zfsi"); emitter.nop
         emitter.li(T2, 0x41615252_u32); emitter.sw(T2, 0, T1)
         emitter.li(T2, 0x61417272_u32); emitter.sw(T2, 484, T1)
-        emitter.addiu(T2, ZERO, -1);    emitter.sw(T2, 488, T1) # free_count unknown/auto
-        emitter.ori(T2, ZERO, 3);       emitter.sw(T2, 492, T1) # nxt_free = 3
-        emitter.ori(T2, ZERO, 0x55);    emitter.sb(T2, 510, T1)
-        emitter.ori(T2, ZERO, 0xAA);    emitter.sb(T2, 511, T1)
+        emitter.addiu(T2, ZERO, -1); emitter.sw(T2, 488, T1) # free_count unknown/auto
+        emitter.ori(T2, ZERO, 3); emitter.sw(T2, 492, T1)    # nxt_free = 3
+        emitter.ori(T2, ZERO, 0x55); emitter.sb(T2, 510, T1)
+        emitter.ori(T2, ZERO, 0xAA); emitter.sb(T2, 511, T1)
         emitter.move(A0, S0); emitter.ori(A1, ZERO, 65); emitter.move(A2, T1); emitter.ori(A3, ZERO, 1)
         emitter.call("cio_single_sector_io")
         emitter.lui(T0, PERIPH_UPPER); emitter.addiu(T1, T0, 0x2800)
@@ -521,8 +521,8 @@ module Citrine
         emitter.addiu(T1, T0, 0x0600)
         emitter.sw(S2, 0, T1) # fd
         emitter.addu(T3, S6, S3)
-        emitter.sw(T3, 4, T1) # ee_dst_buf (S6 is 16B aligned and S3 advances by 4096!)
-        emitter.sw(T4, 8, T1) # read chunk
+        emitter.sw(T3, 4, T1)  # ee_dst_buf (S6 is 16B aligned and S3 advances by 4096!)
+        emitter.sw(T4, 8, T1)  # read chunk
         emitter.sw(T2, 12, T1) # fio_align_buf
 
         emitter.addiu(A0, T0, 0x0200)
@@ -654,7 +654,7 @@ module Citrine
         emitter.move(A0, S1)
         emitter.move(A1, S2)
         emitter.call("fat32_clus_to_lba")
-        emitter.move(S5, V0) # cur_lba
+        emitter.move(S5, V0)   # cur_lba
         emitter.move(S3, ZERO) # sec_in_clus
 
         emitter.label("fsrd_fat_sec")
@@ -757,10 +757,57 @@ module Citrine
         emitter.bnez(T0, "fswr_fail")
         emitter.nop
 
-        # If byte_len < 0, measure NUL-terminated / -4(S2) String length!
+        # If byte_len < 0, detect Heap/Scratch Slice (0xF00B) or String (0xF005) header, else scan NUL!
         emitter.bgez(S3, "fswr_len_ready")
         emitter.nop
-        # Check if S2 is a Heap/Rodata String with valid length or scan NUL
+        emitter.andi(T0, S2, 0xF)
+        emitter.bnez(T0, "fswr_strlen_start")
+        emitter.nop
+        emitter.lui(T0, 0x0040)
+        emitter.sltu(T1, S2, T0)
+        emitter.bnez(T1, "fswr_strlen_start")
+        emitter.nop
+        emitter.lui(T0, 0x0048)
+        emitter.sltu(T1, S2, T0)
+        emitter.bnez(T1, "fswr_chk_chunk_hdr")
+        emitter.nop
+        emitter.lui(T0, 0x00A0)
+        emitter.sltu(T1, S2, T0)
+        emitter.bnez(T1, "fswr_strlen_start")
+        emitter.nop
+        emitter.lui(T0, 0x01C0)
+        emitter.sltu(T1, S2, T0)
+        emitter.beqz(T1, "fswr_strlen_start")
+        emitter.nop
+        emitter.label("fswr_chk_chunk_hdr")
+        emitter.lw(T0, -16, S2)
+        emitter.li(T1, 0xC172A11E_u32) # MAGIC_ALIVE
+        emitter.bne(T0, T1, "fswr_strlen_start")
+        emitter.nop
+        emitter.lw(T0, -8, S2)
+        emitter.andi(T0, T0, 0xFFFF)
+        emitter.ori(T1, ZERO, 0xF00B) # TypeKind::Slice
+        emitter.bne(T0, T1, "fswr_chk_str_hdr")
+        emitter.nop
+        emitter.lw(T2, 4, S2) # count
+        emitter.lw(T3, 8, S2) # stride
+        emitter.mult(T2, T3)
+        emitter.mflo(S3)
+        emitter.lw(S2, 0, S2) # data_ptr
+        emitter.lui(T0, 0x0010)
+        emitter.sltu(T0, S2, T0)
+        emitter.bnez(T0, "fswr_fail")
+        emitter.nop
+        emitter.j("fswr_len_ready")
+        emitter.nop
+        emitter.label("fswr_chk_str_hdr")
+        emitter.ori(T1, ZERO, 0xF005) # TypeKind::String
+        emitter.bne(T0, T1, "fswr_strlen_start")
+        emitter.nop
+        emitter.lw(S3, -4, S2) # exact byte_len (preserves embedded NUL bytes!)
+        emitter.bgez(S3, "fswr_len_ready")
+        emitter.nop
+        emitter.label("fswr_strlen_start")
         emitter.move(S3, ZERO)
         emitter.label("fswr_strlen")
         emitter.addu(T0, S2, S3)
@@ -903,8 +950,8 @@ module Citrine
         emitter.addiu(T1, T0, 0x0600)
         emitter.sw(S4, 0, T1) # fd
         emitter.addiu(T2, T0, 0x4000)
-        emitter.sw(T2, 4, T1) # ee_src_buf (16B aligned)
-        emitter.sw(S6, 8, T1) # chunk size
+        emitter.sw(T2, 4, T1)    # ee_src_buf (16B aligned)
+        emitter.sw(S6, 8, T1)    # chunk size
         emitter.sw(ZERO, 12, T1) # mis = 0
 
         emitter.addiu(A0, T0, 0x0200)
@@ -997,15 +1044,15 @@ module Citrine
         emitter.call("fat32_alloc_cluster")
         emitter.beqz(V0, "fswr_fail")
         emitter.nop
-        emitter.move(S5, V0) # first_clus
-        emitter.move(S6, V0) # cur_clus
+        emitter.move(S5, V0)   # first_clus
+        emitter.move(S6, V0)   # cur_clus
         emitter.sw(S3, 24, SP) # save original total byte_len at 24(SP)!
         emitter.move(S7, S3)   # rem_bytes
 
         emitter.label("fswr_fat_clus_l")
         emitter.move(A0, S1); emitter.move(A1, S6)
         emitter.call("fat32_clus_to_lba")
-        emitter.sw(V0, 20, SP) # cur_lba at 20(SP)
+        emitter.sw(V0, 20, SP)   # cur_lba at 20(SP)
         emitter.sw(ZERO, 16, SP) # sec_in_clus at 16(SP)
 
         emitter.label("fswr_fat_sec_l")
@@ -1327,7 +1374,7 @@ module Citrine
         emitter.sltu(T0, S1, V1)
         emitter.beqz(T0, "fsrc_eof") # offset >= byte_size -> 0 bytes read
         emitter.nop
-        emitter.subu(T1, V1, S1)     # avail = byte_size - offset
+        emitter.subu(T1, V1, S1) # avail = byte_size - offset
         emitter.sltu(T2, S3, T1)
         emitter.bnez(T2, "fsrc_vfs_go")
         emitter.nop
@@ -1772,8 +1819,8 @@ module Citrine
         emitter.sw(S2, 0x0120, T0)
         emitter.beqz(V0, "vfsc_op9_fail")
         emitter.nop
-        emitter.move(S2, V0)     # heap String payload ptr
-        emitter.lw(S3, -4, S2)   # exact byte_len!
+        emitter.move(S2, V0)   # heap String payload ptr
+        emitter.lw(S3, -4, S2) # exact byte_len!
 
         # Ensure "hdd0:/CACHE" directory exists
         emitter.addiu(T1, T0, 0x0500)
@@ -2031,7 +2078,7 @@ module Citrine
         emitter.ori(T2, ZERO, 0x2E) # '.'
         emitter.sb(T2, 0, T1)
         emitter.sb(T2, 32, T1); emitter.sb(T2, 33, T1) # '..'
-        emitter.ori(T2, ZERO, 0x10) # ATTR_DIRECTORY
+        emitter.ori(T2, ZERO, 0x10)                    # ATTR_DIRECTORY
         emitter.sb(T2, 11, T1); emitter.sb(T2, 43, T1)
         emitter.sb(S3, 26, T1); emitter.srl(T3, S3, 8); emitter.sb(T3, 27, T1)
         emitter.srl(T3, S3, 16); emitter.sb(T3, 20, T1); emitter.srl(T3, S3, 24); emitter.sb(T3, 21, T1)
@@ -2292,7 +2339,7 @@ module Citrine
         emitter.lw(T0, 0x58, S0)
         emitter.bnez(T0, "upoll_rpc")
         emitter.nop
-        emitter.ori(T0, ZERO, 1);   emitter.sw(T0, 0x58, S0)
+        emitter.ori(T0, ZERO, 1); emitter.sw(T0, 0x58, S0)
         emitter.ori(T0, ZERO, 320); emitter.sw(T0, 0x40, S0)
         emitter.ori(T0, ZERO, 224); emitter.sw(T0, 0x44, S0)
 
@@ -2326,9 +2373,9 @@ module Citrine
         emitter.nop
         # Mouse 4B boot report at 0x060C: +0=buttons, +1=dx(s8), +2=dy(s8), +3=wheel(s8)
         emitter.lbu(T1, 0x060C, S0); emitter.sw(T1, 0x50, S0)
-        emitter.lb(T2, 0x060D, S0);  emitter.sw(T2, 0x48, S0)
-        emitter.lb(T3, 0x060E, S0);  emitter.sw(T3, 0x4C, S0)
-        emitter.lb(T4, 0x060F, S0);  emitter.sw(T4, 0x54, S0)
+        emitter.lb(T2, 0x060D, S0); emitter.sw(T2, 0x48, S0)
+        emitter.lb(T3, 0x060E, S0); emitter.sw(T3, 0x4C, S0)
+        emitter.lb(T4, 0x060F, S0); emitter.sw(T4, 0x54, S0)
         # Accumulate & clamp cursor X (0..639) and Y (0..447)
         emitter.lw(T5, 0x40, S0); emitter.addu(T5, T5, T2)
         emitter.bgez(T5, "upoll_mx_hi"); emitter.nop; emitter.move(T5, ZERO)
@@ -2415,7 +2462,7 @@ module Citrine
         emitter.lw(T1, 0x58, T0)
         emitter.bnez(T1, "ums_inited")
         emitter.nop
-        emitter.ori(T1, ZERO, 1);   emitter.sw(T1, 0x58, T0)
+        emitter.ori(T1, ZERO, 1); emitter.sw(T1, 0x58, T0)
         emitter.ori(T1, ZERO, 320); emitter.sw(T1, 0x40, T0)
         emitter.ori(T1, ZERO, 224); emitter.sw(T1, 0x44, T0)
         emitter.label("ums_inited")

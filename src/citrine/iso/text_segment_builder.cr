@@ -87,6 +87,7 @@ module Citrine
         emitter.lui(T0, MemoryMap::SPRAM_UPPER16)
 
         # Write SPRAM Primary Canary (0xDEADBEEF), Mid-Canary (0xCAFEBABE), End-Canary (0xDEADC0DE),
+        # Tier-1 Scratch/Pad Boundary Canary (0xC1725C2A at 0x0047FFF0),
         # and Main EE Stack Bottom Canary (0xBEEFCAFE at 0x01F00000)
         emitter.li(T1, MemoryMap::PRIMARY_CANARY_MAGIC)
         emitter.sw(T1, MemoryMap::SPRAM_PRIMARY_CANARY, T0)
@@ -94,6 +95,9 @@ module Citrine
         emitter.sw(T1, MemoryMap::SPRAM_MID_CANARY, T0)
         emitter.li(T1, MemoryMap::END_CANARY_MAGIC)
         emitter.sw(T1, MemoryMap::SPRAM_END_CANARY, T0)
+        emitter.lui(T2, (MemoryMap::SCRATCH_LIMIT >> 16).to_i32)
+        emitter.li(T1, MemoryMap::SCRATCH_CANARY_MAGIC)
+        emitter.sw(T1, -16, T2)
         emitter.lui(T2, (MemoryMap::MAIN_STACK_BOTTOM >> 16).to_i32)
         emitter.li(T1, MemoryMap::STACK_CANARY_MAGIC)
         emitter.sw(T1, 0, T2)

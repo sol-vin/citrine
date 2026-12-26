@@ -73,8 +73,8 @@ private def create_host_fat32_usb_image(path : String, seed_filename_83 : String
   # 5. Data Region starts at LBA 64 + 32 + 256 = 352 (Cluster 2 = LBA 352, Cluster 3 = LBA 353)
   data_start_lba = part_lba + rsvd_sectors + (num_fats * sec_per_fat)
   root_dir = img[data_start_lba * 512, 512]
-  root_dir[0, 11].copy_from(seed_filename_83.to_slice) # e.g. "HOSTSEEDTXT"
-  root_dir[11] = 0x20_u8                               # ATTR_ARCHIVE
+  root_dir[0, 11].copy_from(seed_filename_83.to_slice)        # e.g. "HOSTSEEDTXT"
+  root_dir[11] = 0x20_u8                                      # ATTR_ARCHIVE
   IO::ByteFormat::LittleEndian.encode(0_u16, root_dir[20, 2]) # cluster hi
   IO::ByteFormat::LittleEndian.encode(3_u16, root_dir[26, 2]) # cluster lo = 3
   IO::ByteFormat::LittleEndian.encode(seed_content.bytesize.to_u32, root_dir[28, 4])

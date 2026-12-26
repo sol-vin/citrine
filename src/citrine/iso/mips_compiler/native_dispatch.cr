@@ -68,80 +68,87 @@ module Citrine
         NativeId::CdvdSeekEntropy => NativeAbiSpec.new("Citrine_CdvdSeekEntropy", 1),
 
         # Collections, Objects, GC, Strings & Math
-        NativeId::ArrayNew            => NativeAbiSpec.new("Citrine_ArrayNew", 1),
-        NativeId::ArrayGet            => NativeAbiSpec.new("Citrine_ArrayGet", 2),
-        NativeId::ArraySet            => NativeAbiSpec.new("Citrine_ArraySet", 3),
-        NativeId::ArrayPush           => NativeAbiSpec.new("Citrine_ArrayPush", 2),
-        NativeId::ArrayPop            => NativeAbiSpec.new("Citrine_ArrayPop", 1),
-        NativeId::ArraySize           => NativeAbiSpec.new("Citrine_ArraySize", 1),
-        NativeId::ArrayClear          => NativeAbiSpec.new("Citrine_ArrayClear", 1),
-        NativeId::ArrayDeleteAt       => NativeAbiSpec.new("Citrine_ArrayDeleteAt", 2),
-        NativeId::ArraySort           => NativeAbiSpec.new("Citrine_ArraySort", 1),
-        NativeId::StaticArrayNew      => NativeAbiSpec.new("Citrine_StaticArrayNew", 2),
-        NativeId::StaticArrayGet      => NativeAbiSpec.new("Citrine_ArrayGet", 2),
-        NativeId::StaticArraySet      => NativeAbiSpec.new("Citrine_ArraySet", 3),
-        NativeId::StaticArraySize     => NativeAbiSpec.new("Citrine_ArraySize", 1),
-        NativeId::HashKeys            => NativeAbiSpec.new("Citrine_HashKeys", 1),
-        NativeId::HashValues          => NativeAbiSpec.new("Citrine_HashValues", 1),
-        NativeId::HashSize            => NativeAbiSpec.new("Citrine_HashSize", 1),
-        NativeId::HashNew             => NativeAbiSpec.new("Citrine_HashNew", 1),
-        NativeId::HashGet             => NativeAbiSpec.new("Citrine_HashGet", 2),
-        NativeId::HashGetNil          => NativeAbiSpec.new("Citrine_HashGet", 2),
-        NativeId::HashSet             => NativeAbiSpec.new("Citrine_HashSet", 3),
-        NativeId::HashDelete          => NativeAbiSpec.new("Citrine_HashDelete", 2),
-        NativeId::HashHasKey          => NativeAbiSpec.new("Citrine_HashHasKey", 2),
-        NativeId::MemoryIONew         => NativeAbiSpec.new("Citrine_MemoryIONew", 1),
-        NativeId::MemoryIOWriteByte   => NativeAbiSpec.new("Citrine_MemoryIOWriteByte", 2),
-        NativeId::MemoryIOWrite       => NativeAbiSpec.new("Citrine_MemoryIOWrite", 2),
-        NativeId::MemoryIOPuts        => NativeAbiSpec.new("Citrine_MemoryIOPuts", 2),
-        NativeId::MemoryIOToS         => NativeAbiSpec.new("Citrine_MemoryIOToS", 1),
-        NativeId::MemoryIORewind      => NativeAbiSpec.new("Citrine_MemoryIORewind", 1),
-        NativeId::MemoryIOPos         => NativeAbiSpec.new("Citrine_MemoryIOPos", 1),
-        NativeId::MemoryIOSize        => NativeAbiSpec.new("Citrine_MemoryIOSize", 1),
-        NativeId::MemoryIOClear       => NativeAbiSpec.new("Citrine_MemoryIOClear", 1),
-        NativeId::ObjectNew           => NativeAbiSpec.new("Citrine_ObjectNew", 3),
-        NativeId::ObjectGetField      => NativeAbiSpec.new("Citrine_ObjectGetField", 2),
-        NativeId::ObjectSetField      => NativeAbiSpec.new("Citrine_ObjectSetField", 3),
-        NativeId::StructCopy          => NativeAbiSpec.new("Citrine_StructCopy", 1),
-        NativeId::StructEq            => NativeAbiSpec.new("Citrine_StructEq", 2),
-        NativeId::SpaceshipCmp        => NativeAbiSpec.new("Citrine_SpaceshipCmp", 2),
-        NativeId::TypeIsA             => NativeAbiSpec.new("Citrine_TypeIsA", 2),
-        NativeId::ProcNew             => NativeAbiSpec.new("Citrine_ProcNew", 3),
-        NativeId::GCStats             => NativeAbiSpec.new("Citrine_GCStats", 0),
-        NativeId::PointerMallocAtomic => NativeAbiSpec.new("Citrine_PointerMallocAtomic", 1),
-        NativeId::PointerMallocBytes  => NativeAbiSpec.new("Citrine_PointerMalloc", 1),
-        NativeId::PointerFree         => NativeAbiSpec.new("Citrine_PointerFree", 1),
-        NativeId::ContextSet          => NativeAbiSpec.new("Citrine_ContextSet", 0),
-        NativeId::ContextClear        => NativeAbiSpec.new("Citrine_ContextClear", 0),
-        NativeId::MemoryStats         => NativeAbiSpec.new("Citrine_MemoryStats", 0),
-        NativeId::GCEnable            => NativeAbiSpec.new("Citrine_GCEnable", 0),
-        NativeId::GCDisable           => NativeAbiSpec.new("Citrine_GCDisable", 0),
-        NativeId::GCCycle             => NativeAbiSpec.new("Citrine_GCCycle", 0),
-        NativeId::StringStrip         => NativeAbiSpec.new("Citrine_StringStrip", 1),
-        NativeId::StringDowncase      => NativeAbiSpec.new("Citrine_StringDowncase", 1),
-        NativeId::StringUpcase        => NativeAbiSpec.new("Citrine_StringUpcase", 1),
-        NativeId::StringIncludes      => NativeAbiSpec.new("Citrine_StringIncludes", 2),
-        NativeId::RegexNew            => NativeAbiSpec.new("Citrine_RegexNew", 1),
-        NativeId::RegexMatch          => NativeAbiSpec.new("Citrine_RegexMatch", 2),
-        NativeId::StringStartsWith    => NativeAbiSpec.new("Citrine_StringStartsWith", 2),
-        NativeId::StringEndsWith      => NativeAbiSpec.new("Citrine_StringEndsWith", 2),
-        NativeId::StringSplit         => NativeAbiSpec.new("Citrine_StringSplit", 2),
-        NativeId::StringConcat        => NativeAbiSpec.new("Citrine_StringConcat", 2),
-        NativeId::ToString            => NativeAbiSpec.new("Citrine_ToString", 2),
-        NativeId::StringSize          => NativeAbiSpec.new("Citrine_ArraySize", 1),
-        NativeId::StringSlice         => NativeAbiSpec.new("Citrine_StringSlice", 3),
-        NativeId::StringReplace       => NativeAbiSpec.new("Citrine_StringReplace", 3),
-        NativeId::StringByteAt        => NativeAbiSpec.new("Citrine_StringByteAt", 2),
-        NativeId::StringToI           => NativeAbiSpec.new("Citrine_StringToI", 1),
-        NativeId::StringToF           => NativeAbiSpec.new("Citrine_StringToF", 1),
-        NativeId::StringChomp         => NativeAbiSpec.new("Citrine_StringChomp", 1),
-        NativeId::MathSin             => NativeAbiSpec.new("Citrine_MathSin", 1),
-        NativeId::MathCos             => NativeAbiSpec.new("Citrine_MathCos", 1),
-        NativeId::MathTan             => NativeAbiSpec.new("Citrine_MathTan", 1),
-        NativeId::MathAtan2           => NativeAbiSpec.new("Citrine_MathAtan2", 2),
-        NativeId::MathPow             => NativeAbiSpec.new("Citrine_MathPow", 2),
-        NativeId::VU0BatchTransform   => NativeAbiSpec.new("Citrine_VU0BatchTransform", 2),
-        NativeId::VU0BatchDot         => NativeAbiSpec.new("Citrine_VU0BatchDot", 2),
+        NativeId::ArrayNew                => NativeAbiSpec.new("Citrine_ArrayNew", 1),
+        NativeId::ArrayGet                => NativeAbiSpec.new("Citrine_ArrayGet", 2),
+        NativeId::ArraySet                => NativeAbiSpec.new("Citrine_ArraySet", 3),
+        NativeId::ArrayPush               => NativeAbiSpec.new("Citrine_ArrayPush", 2),
+        NativeId::ArrayPop                => NativeAbiSpec.new("Citrine_ArrayPop", 1),
+        NativeId::ArraySize               => NativeAbiSpec.new("Citrine_ArraySize", 1),
+        NativeId::ArrayClear              => NativeAbiSpec.new("Citrine_ArrayClear", 1),
+        NativeId::ArrayDeleteAt           => NativeAbiSpec.new("Citrine_ArrayDeleteAt", 2),
+        NativeId::ArraySort               => NativeAbiSpec.new("Citrine_ArraySort", 1),
+        NativeId::StaticArrayNew          => NativeAbiSpec.new("Citrine_StaticArrayNew", 2),
+        NativeId::StaticArrayGet          => NativeAbiSpec.new("Citrine_ArrayGet", 2),
+        NativeId::StaticArraySet          => NativeAbiSpec.new("Citrine_ArraySet", 3),
+        NativeId::StaticArraySize         => NativeAbiSpec.new("Citrine_ArraySize", 1),
+        NativeId::HashKeys                => NativeAbiSpec.new("Citrine_HashKeys", 1),
+        NativeId::HashValues              => NativeAbiSpec.new("Citrine_HashValues", 1),
+        NativeId::HashSize                => NativeAbiSpec.new("Citrine_HashSize", 1),
+        NativeId::HashNew                 => NativeAbiSpec.new("Citrine_HashNew", 1),
+        NativeId::HashGet                 => NativeAbiSpec.new("Citrine_HashGet", 2),
+        NativeId::HashGetNil              => NativeAbiSpec.new("Citrine_HashGet", 2),
+        NativeId::HashSet                 => NativeAbiSpec.new("Citrine_HashSet", 3),
+        NativeId::HashDelete              => NativeAbiSpec.new("Citrine_HashDelete", 2),
+        NativeId::HashHasKey              => NativeAbiSpec.new("Citrine_HashHasKey", 2),
+        NativeId::MemoryIONew             => NativeAbiSpec.new("Citrine_MemoryIONew", 1),
+        NativeId::MemoryIOWriteByte       => NativeAbiSpec.new("Citrine_MemoryIOWriteByte", 2),
+        NativeId::MemoryIOWrite           => NativeAbiSpec.new("Citrine_MemoryIOWrite", 2),
+        NativeId::MemoryIOPuts            => NativeAbiSpec.new("Citrine_MemoryIOPuts", 2),
+        NativeId::MemoryIOToS             => NativeAbiSpec.new("Citrine_MemoryIOToS", 1),
+        NativeId::MemoryIORewind          => NativeAbiSpec.new("Citrine_MemoryIORewind", 1),
+        NativeId::MemoryIOPos             => NativeAbiSpec.new("Citrine_MemoryIOPos", 1),
+        NativeId::MemoryIOSize            => NativeAbiSpec.new("Citrine_MemoryIOSize", 1),
+        NativeId::MemoryIOClear           => NativeAbiSpec.new("Citrine_MemoryIOClear", 1),
+        NativeId::ObjectNew               => NativeAbiSpec.new("Citrine_ObjectNew", 3),
+        NativeId::ObjectGetField          => NativeAbiSpec.new("Citrine_ObjectGetField", 2),
+        NativeId::ObjectSetField          => NativeAbiSpec.new("Citrine_ObjectSetField", 3),
+        NativeId::StructCopy              => NativeAbiSpec.new("Citrine_StructCopy", 1),
+        NativeId::StructEq                => NativeAbiSpec.new("Citrine_StructEq", 2),
+        NativeId::SpaceshipCmp            => NativeAbiSpec.new("Citrine_SpaceshipCmp", 2),
+        NativeId::TypeIsA                 => NativeAbiSpec.new("Citrine_TypeIsA", 2),
+        NativeId::ProcNew                 => NativeAbiSpec.new("Citrine_ProcNew", 3),
+        NativeId::GCStats                 => NativeAbiSpec.new("Citrine_GCStats", 0),
+        NativeId::PointerMallocAtomic     => NativeAbiSpec.new("Citrine_PointerMallocAtomic", 1),
+        NativeId::PointerMallocBytes      => NativeAbiSpec.new("Citrine_PointerMalloc", 1),
+        NativeId::UserPointerMallocAtomic => NativeAbiSpec.new("Citrine_UserPointerMallocAtomic", 1),
+        NativeId::UserPointerMallocBytes  => NativeAbiSpec.new("Citrine_UserPointerMalloc", 1),
+        NativeId::PointerFree             => NativeAbiSpec.new("Citrine_PointerFree", 1),
+        NativeId::ContextSet              => NativeAbiSpec.new("Citrine_ContextSet", 0),
+        NativeId::ContextClear            => NativeAbiSpec.new("Citrine_ContextClear", 0),
+        NativeId::MemoryStats             => NativeAbiSpec.new("Citrine_MemoryStats", 0),
+        NativeId::GCEnable                => NativeAbiSpec.new("Citrine_GCEnable", 0),
+        NativeId::GCDisable               => NativeAbiSpec.new("Citrine_GCDisable", 0),
+        NativeId::GCCycle                 => NativeAbiSpec.new("Citrine_GCCycle", 0),
+        NativeId::StringStrip             => NativeAbiSpec.new("Citrine_StringStrip", 1),
+        NativeId::StringDowncase          => NativeAbiSpec.new("Citrine_StringDowncase", 1),
+        NativeId::StringUpcase            => NativeAbiSpec.new("Citrine_StringUpcase", 1),
+        NativeId::StringIncludes          => NativeAbiSpec.new("Citrine_StringIncludes", 2),
+        NativeId::RegexNew                => NativeAbiSpec.new("Citrine_RegexNew", 1),
+        NativeId::RegexMatch              => NativeAbiSpec.new("Citrine_RegexMatch", 2),
+        NativeId::StringStartsWith        => NativeAbiSpec.new("Citrine_StringStartsWith", 2),
+        NativeId::StringEndsWith          => NativeAbiSpec.new("Citrine_StringEndsWith", 2),
+        NativeId::StringSplit             => NativeAbiSpec.new("Citrine_StringSplit", 2),
+        NativeId::StringConcat            => NativeAbiSpec.new("Citrine_StringConcat", 2),
+        NativeId::ToString                => NativeAbiSpec.new("Citrine_ToString", 2),
+        NativeId::StrBufBegin             => NativeAbiSpec.new("Citrine_StrBufBegin", 0),
+        NativeId::StrBufAppendStr         => NativeAbiSpec.new("Citrine_StrBufAppendStr", 1),
+        NativeId::StrBufAppendVal         => NativeAbiSpec.new("Citrine_StrBufAppendVal", 2),
+        NativeId::StrBufFinishHeap        => NativeAbiSpec.new("Citrine_StrBufFinishHeap", 0),
+        NativeId::StrBufFinishScratch     => NativeAbiSpec.new("Citrine_StrBufFinishScratch", 0),
+        NativeId::StringSize              => NativeAbiSpec.new("Citrine_ArraySize", 1),
+        NativeId::StringSlice             => NativeAbiSpec.new("Citrine_StringSlice", 3),
+        NativeId::StringReplace           => NativeAbiSpec.new("Citrine_StringReplace", 3),
+        NativeId::StringByteAt            => NativeAbiSpec.new("Citrine_StringByteAt", 2),
+        NativeId::StringToI               => NativeAbiSpec.new("Citrine_StringToI", 1),
+        NativeId::StringToF               => NativeAbiSpec.new("Citrine_StringToF", 1),
+        NativeId::StringChomp             => NativeAbiSpec.new("Citrine_StringChomp", 1),
+        NativeId::MathSin                 => NativeAbiSpec.new("Citrine_MathSin", 1),
+        NativeId::MathCos                 => NativeAbiSpec.new("Citrine_MathCos", 1),
+        NativeId::MathTan                 => NativeAbiSpec.new("Citrine_MathTan", 1),
+        NativeId::MathAtan2               => NativeAbiSpec.new("Citrine_MathAtan2", 2),
+        NativeId::MathPow                 => NativeAbiSpec.new("Citrine_MathPow", 2),
+        NativeId::VU0BatchTransform       => NativeAbiSpec.new("Citrine_VU0BatchTransform", 2),
+        NativeId::VU0BatchDot             => NativeAbiSpec.new("Citrine_VU0BatchDot", 2),
 
         # Console Logging & Channels
         NativeId::Log               => NativeAbiSpec.new("debug_puts", 1),
@@ -214,8 +221,8 @@ module Citrine
         store_vreg(dst.to_u8, V0, emitter)
       end
 
-      # Unified width-parameterized pointer read/write with null/ROM guard, 16B heap UAF check,
-      # and Tier-1 scratch escape promotion for 32-bit pointer stores.
+      # Unified width-parameterized pointer read/write with null/ROM guard, 16B & interior-pointer heap UAF check,
+      # byte-accurate heap chunk upper/lower bounds trap, and Tier-1 scratch escape promotion for 32-bit stores.
       private def emit_checked_pointer_op(
         is_store : Bool,
         shift : Int32,
@@ -230,6 +237,7 @@ module Citrine
         load_vreg(base.to_u8, T0, emitter)
         load_vreg((base + 1).to_u8, T1, emitter)
         load_vreg((base + 2).to_u8, T2, emitter) if is_store
+        invalidate_vreg_cache!
 
         min_upper = is_store ? (MemoryMap::MIN_WRITABLE_PTR >> 16).to_i32 : (MemoryMap::MIN_VALID_READ_PTR >> 16).to_i32
         emitter.lui(T3, min_upper)
@@ -237,27 +245,106 @@ module Citrine
         emitter.bnez(T3, "#{tag}_oob")
         emitter.nop
 
-        # UAF trap when T0 is a 16-byte aligned managed-heap payload (>= HEAP_BASE)
-        emitter.andi(T3, T0, 0xF)
-        emitter.bnez(T3, "#{tag}_access")
-        emitter.nop
+        # Managed GC Heap supervision when T0 is inside [HEAP_BASE, HEAP_LIMIT) (0x00A00000..0x01C00000)
         emitter.lui(T3, (MemoryMap::HEAP_BASE >> 16).to_i32)
         emitter.sltu(T3, T0, T3)
         emitter.bnez(T3, "#{tag}_access")
         emitter.nop
+        emitter.lui(T3, (MemoryMap::HEAP_LIMIT >> 16).to_i32)
+        emitter.sltu(T3, T0, T3)
+        emitter.beqz(T3, "#{tag}_access")
+        emitter.nop
+
+        emitter.andi(T3, T0, 0xF)
+        emitter.bnez(T3, "#{tag}_int_ptr")
+        emitter.nop
         emitter.lw(T3, ObjectLayout::OFF_MAGIC, T0)
         emitter.li(T4, ObjectLayout::MAGIC_FREED)
+        emitter.beq(T3, T4, "#{tag}_uaf")
+        emitter.nop
+        emitter.li(T4, ObjectLayout::MAGIC_ALIVE)
+        emitter.beq(T3, T4, "#{tag}_chk_bounds")
+        emitter.nop
+        emitter.li(T4, ObjectLayout::MAGIC_MARKED)
+        emitter.beq(T3, T4, "#{tag}_chk_bounds")
+        emitter.nop
+        emitter.jump("#{tag}_int_ptr")
+        emitter.nop
+
+        emitter.label("#{tag}_chk_bounds")
+        emitter.bltz(T1, "#{tag}_bounds")
+        emitter.nop
+        if shift > 0
+          emitter.srl(T4, T1, 31 - shift)
+          emitter.bnez(T4, "#{tag}_bounds")
+          emitter.nop
+          emitter.sll(T3, T1, shift)
+        else
+          emitter.move(T3, T1)
+        end
+        emitter.addiu(T3, T3, 1 << shift) # end_byte_offset
+        emitter.lw(T8, ObjectLayout::OFF_FLAGS_TAG, T0)
+        emitter.lui(T4, (ObjectLayout::FLAG_EXPLICIT_MALLOC >> 16).to_i32)
+        emitter.and_(T4, T8, T4)
+        emitter.beqz(T4, "#{tag}_use_payload")
+        emitter.nop
+        emitter.lw(T4, ObjectLayout::OFF_AUX, T0) # exact user-requested byte bound
+        emitter.jump("#{tag}_cmp_bound")
+        emitter.nop
+        emitter.label("#{tag}_use_payload")
+        emitter.lw(T4, ObjectLayout::OFF_PAYLOAD_BYTES, T0)
+        emitter.label("#{tag}_cmp_bound")
+        emitter.sltu(T4, T4, T3)
+        emitter.bnez(T4, "#{tag}_bounds")
+        emitter.nop
+        emitter.jump("#{tag}_access")
+        emitter.nop
+
+        # Interior pointer inside Managed Heap: fast-check target word for 0xDEADDEAD poison,
+        # walking backwards by 16B only on match so live buffers storing 0xDEADDEAD never false-positive!
+        emitter.label("#{tag}_int_ptr")
+        emitter.addiu(T3, ZERO, -4)
+        emitter.and_(T3, T0, T3)
+        emitter.lw(T3, 0, T3)
+        emitter.li(T4, MemoryMap::DEAD_PAYLOAD_POISON)
         emitter.bne(T3, T4, "#{tag}_access")
         emitter.nop
+        emitter.addiu(T3, ZERO, -16)
+        emitter.and_(T3, T0, T3)
+        emitter.lui(T8, (MemoryMap::HEAP_BASE >> 16).to_i32)
+        emitter.ori(T8, T8, 16)
+        emitter.label("#{tag}_walk")
+        emitter.sltu(T4, T3, T8)
+        emitter.bnez(T4, "#{tag}_access")
+        emitter.nop
+        emitter.lw(T4, ObjectLayout::OFF_MAGIC, T3)
+        emitter.li(T9, ObjectLayout::MAGIC_FREED)
+        emitter.beq(T4, T9, "#{tag}_uaf")
+        emitter.nop
+        emitter.li(T9, ObjectLayout::MAGIC_ALIVE)
+        emitter.beq(T4, T9, "#{tag}_access")
+        emitter.nop
+        emitter.li(T9, ObjectLayout::MAGIC_MARKED)
+        emitter.beq(T4, T9, "#{tag}_access")
+        emitter.nop
+        emitter.addiu(T3, T3, -16)
+        emitter.jump("#{tag}_walk")
+        emitter.nop
+
+        emitter.label("#{tag}_uaf")
         emitter.call("Citrine_UafTrap")
-        emitter.jump("#{tag}_done")
+        emitter.jump("#{tag}_oob")
+        emitter.nop
+
+        emitter.label("#{tag}_bounds")
+        emitter.call("Citrine_BoundsTrap")
+        emitter.jump("#{tag}_oob")
         emitter.nop
 
         emitter.label("#{tag}_access")
         if is_store
           if shift == 2
             emitter.move(A0, T2)
-            invalidate_vreg_cache!
             emitter.call("Citrine_PromoteScratchIfNeeded")
             emitter.move(T2, V0)
             emitter.lw(T0, (base * 4), FP)
@@ -270,7 +357,10 @@ module Citrine
           when 1 then emitter.sh(T2, 0, T0)
           else        emitter.sw(T2, 0, T0)
           end
+          emitter.jump("#{tag}_done")
+          emitter.nop
           emitter.label("#{tag}_oob")
+          emitter.move(T2, ZERO)
           emitter.label("#{tag}_done")
           store_vreg(dst.to_u8, T2, emitter)
         else
@@ -380,7 +470,7 @@ module Citrine
           load_vreg(base.to_u8, A0, emitter)
           emitter.sll(A0, A0, 2)
           invalidate_vreg_cache!
-          emitter.call("Citrine_PointerMallocAtomic")
+          emitter.call("Citrine_UserPointerMallocAtomic")
           store_vreg(dst.to_u8, V0, emitter)
         when NativeId::PointerOffset
           load_vreg(base.to_u8, T0, emitter)

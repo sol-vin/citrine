@@ -80,8 +80,11 @@ module Citrine
         "citrine_vm_panic",
         "Citrine_FrameAdvance",
         "Citrine_UafTrap",
+        "Citrine_BoundsTrap",
         "Citrine_PointerMalloc",
         "Citrine_PointerMallocAtomic",
+        "Citrine_UserPointerMalloc",
+        "Citrine_UserPointerMallocAtomic",
         "Citrine_PointerFree",
         "Citrine_PromoteScratchIfNeeded",
         "Citrine_ContextSet",
@@ -134,6 +137,11 @@ module Citrine
         "Citrine_HashValues",
         "Citrine_HashSize",
         "Citrine_ToString",
+        "Citrine_StrBufBegin",
+        "Citrine_StrBufAppendStr",
+        "Citrine_StrBufAppendVal",
+        "Citrine_StrBufFinishHeap",
+        "Citrine_StrBufFinishScratch",
         "Citrine_ValEq",
         "Citrine_StringAlloc",
         "Citrine_StrCmp",
@@ -313,10 +321,11 @@ module Citrine
         emitter.addiu(SP, SP, 32)
       end
 
-      # Emits hardware SPRAM & Stack Canary validator:
+      # Emits hardware SPRAM, Scratch/Pad Boundary & Stack Canary validator:
       #   0x70000000 == 0xDEADBEEF (Primary SPRAM Canary)
       #   0x70003000 == 0xCAFEBABE (Mid SPRAM Canary)
       #   0x70003FFC == 0xDEADC0DE (End SPRAM Canary)
+      #   0x0047FFF0 == 0xC1725C2A (Tier-1 Scratch / .pad Boundary Canary)
       #   0x01F00000 == 0xBEEFCAFE (Main EE Stack Bottom Canary)
       def self.emit_canary_check(emitter : MipsEmitter, canary_err_addr : UInt32)
         emitter.label("Citrine_CheckCanary")
@@ -334,6 +343,12 @@ module Citrine
         emitter.lw(T1, 0x3FFC, T0)
         emitter.lui(T2, 0xDEAD)
         emitter.ori(T2, T2, 0xC0DE)
+        emitter.bne(T1, T2, "canary_corrupted_trap")
+        emitter.nop
+        emitter.lui(T0, 0x0048)
+        emitter.lw(T1, -16, T0)
+        emitter.lui(T2, 0xC172)
+        emitter.ori(T2, T2, 0x5C2A)
         emitter.bne(T1, T2, "canary_corrupted_trap")
         emitter.nop
         emitter.lui(T0, 0x01F0)
@@ -366,6 +381,8 @@ module Citrine
         return label if STUB_SET.includes?(label)
         return "Citrine_FrameAdvance" if label == "Citrine_FrameRetreat"
         return "Citrine_PointerMalloc" if label == "Citrine_HeapAlloc"
+        return "Citrine_GCCycle" if label == "gc_drain_worklist" || label == "gc_mark_range" || label == "gc_poison_payload"
+        return "Citrine_ToString" if label == "ts_format_to_ptr"
         return "Citrine_HashNew" if label == "citrine_hash_compute"
         return "Citrine_StepFibers" if label == "citrine_fiber_exit"
         return "Citrine_BeginMode3D" if label == "Citrine_Project3D"

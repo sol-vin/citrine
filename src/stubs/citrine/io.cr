@@ -57,25 +57,81 @@
       @size = 0
     end
 
-    def read(buf : Bytes) : Int32; 0; end
-    def read_slice(buf : Bytes, count : Int32) : Int32; 0; end
-    def read_bytes(buf : Bytes) : Int32; 0; end
-    def seek(offset : Int32, whence : Int32 = 0) : Int32; @pos = offset; end
-    def rewind : Int32; @pos = 0; end
-    def tell : Int32; @pos; end
-    def eof? : Bool; @pos >= @size; end
-    def closed? : Bool; false; end
-    def close : Nil; nil; end
-    def read_u8 : Int32; 0; end
-    def read_byte : Int32; 0; end
-    def read_u16 : Int32; 0; end
-    def read_i16 : Int32; 0; end
-    def read_i32 : Int32; 0; end
-    def read_u32 : Int32; 0; end
-    def read_u16_be : Int32; 0; end
-    def read_i32_be : Int32; 0; end
-    def read_f32 : Float32; 0.0_f32; end
-    def read_string(len : Int32) : String; ""; end
+    def read(buf : Bytes) : Int32
+      0
+    end
+
+    def read_slice(buf : Bytes, count : Int32) : Int32
+      0
+    end
+
+    def read_bytes(buf : Bytes) : Int32
+      0
+    end
+
+    def seek(offset : Int32, whence : Int32 = 0) : Int32
+      @pos = offset
+    end
+
+    def rewind : Int32
+      @pos = 0
+    end
+
+    def tell : Int32
+      @pos
+    end
+
+    def eof? : Bool
+      @pos >= @size
+    end
+
+    def closed? : Bool
+      false
+    end
+
+    def close : Nil
+      nil
+    end
+
+    def read_u8 : Int32
+      0
+    end
+
+    def read_byte : Int32
+      0
+    end
+
+    def read_u16 : Int32
+      0
+    end
+
+    def read_i16 : Int32
+      0
+    end
+
+    def read_i32 : Int32
+      0
+    end
+
+    def read_u32 : Int32
+      0
+    end
+
+    def read_u16_be : Int32
+      0
+    end
+
+    def read_i32_be : Int32
+      0
+    end
+
+    def read_f32 : Float32
+      0.0_f32
+    end
+
+    def read_string(len : Int32) : String
+      ""
+    end
   end
 {% end %}
 

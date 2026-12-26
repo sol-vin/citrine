@@ -115,12 +115,22 @@ module Citrine
         symbols << SymbolEntry.new(sym_name, sym_addr, sym_len, STT_FUNC, STB_GLOBAL, 1_u16)
       end
 
-      symbols << SymbolEntry.new("citrine_pad_init", PadRuntimePayload::INIT_ENTRY, 8_u32, STT_FUNC, STB_GLOBAL, 3_u16)
-      symbols << SymbolEntry.new("citrine_pad_poll", PadRuntimePayload::POLL_ENTRY, 8_u32, STT_FUNC, STB_GLOBAL, 3_u16)
-      symbols << SymbolEntry.new("citrine_sound_play", PadRuntimePayload::SOUND_PLAY_ENTRY, 8_u32, STT_FUNC, STB_GLOBAL, 3_u16)
-      symbols << SymbolEntry.new("citrine_sound_stop", PadRuntimePayload::SOUND_STOP_ENTRY, 8_u32, STT_FUNC, STB_GLOBAL, 3_u16)
-      symbols << SymbolEntry.new("g_spram_base", 0x70000000_u32, 16384_u32, STT_OBJECT, STB_GLOBAL, 5_u16)
-      symbols << SymbolEntry.new("g_citrine_vm", 0x002A0004_u32, 512_u32, STT_OBJECT, STB_GLOBAL, 4_u16)
+      symbols << SymbolEntry.new("citrine_pad_init", PadRuntimePayload::INIT_ENTRY, 16_u32, STT_FUNC, STB_GLOBAL, 3_u16)
+      symbols << SymbolEntry.new("citrine_pad_poll", PadRuntimePayload::POLL_ENTRY, 16_u32, STT_FUNC, STB_GLOBAL, 3_u16)
+      symbols << SymbolEntry.new("citrine_sound_play", PadRuntimePayload::SOUND_PLAY_ENTRY, 16_u32, STT_FUNC, STB_GLOBAL, 3_u16)
+      symbols << SymbolEntry.new("citrine_sound_stop", PadRuntimePayload::SOUND_STOP_ENTRY, 16_u32, STT_FUNC, STB_GLOBAL, 3_u16)
+      symbols << SymbolEntry.new("g_bss_class_props", Runtime::MemoryMap::CLASS_PROP_BASE, 4_u32, STT_OBJECT, STB_GLOBAL, 2_u16)
+      symbols << SymbolEntry.new("g_citrine_vm", 0x002A0004_u32, 512_u32, STT_OBJECT, STB_GLOBAL, 2_u16)
+      symbols << SymbolEntry.new("g_periph_bss", Runtime::MemoryMap::PERIPH_BSS_BASE, 49152_u32, STT_OBJECT, STB_GLOBAL, 2_u16)
+      symbols << SymbolEntry.new("g_mark_stack", Runtime::MemoryMap::MARK_STACK_BASE, Runtime::MemoryMap::MARK_STACK_LIMIT - Runtime::MemoryMap::MARK_STACK_BASE, STT_OBJECT, STB_GLOBAL, 2_u16)
+      symbols << SymbolEntry.new("g_scratch_pool", Runtime::MemoryMap::SCRATCH_BASE, Runtime::MemoryMap::SCRATCH_SAFE_LIMIT - Runtime::MemoryMap::SCRATCH_BASE, STT_OBJECT, STB_GLOBAL, 2_u16)
+      symbols << SymbolEntry.new("g_scratch_canary", Runtime::MemoryMap::SCRATCH_CANARY_ADDR, 16_u32, STT_OBJECT, STB_GLOBAL, 2_u16)
+      symbols << SymbolEntry.new("g_gif_dma_ring", Runtime::MemoryMap::GIF_DMA_PHYS_BASE, Runtime::MemoryMap::GIF_DMA_PHYS_LIMIT - Runtime::MemoryMap::GIF_DMA_PHYS_BASE, STT_OBJECT, STB_GLOBAL, 2_u16)
+      symbols << SymbolEntry.new("g_managed_heap", Runtime::MemoryMap::HEAP_BASE, Runtime::MemoryMap::HEAP_LIMIT - Runtime::MemoryMap::HEAP_BASE, STT_OBJECT, STB_GLOBAL, 2_u16)
+      symbols << SymbolEntry.new("g_vreg_overflow", Runtime::MemoryMap::REG_OVERFLOW_BASE, Runtime::MemoryMap::REG_OVERFLOW_LIMIT - Runtime::MemoryMap::REG_OVERFLOW_BASE, STT_OBJECT, STB_GLOBAL, 2_u16)
+      symbols << SymbolEntry.new("g_fiber_slots", Runtime::MemoryMap::FIBER_SLOTS_BASE, Runtime::MemoryMap::FIBER_SLOTS_LIMIT - Runtime::MemoryMap::FIBER_SLOTS_BASE, STT_OBJECT, STB_GLOBAL, 2_u16)
+      symbols << SymbolEntry.new("g_main_stack", Runtime::MemoryMap::MAIN_STACK_BOTTOM, Runtime::MemoryMap::RDRAM_LIMIT - Runtime::MemoryMap::MAIN_STACK_BOTTOM, STT_OBJECT, STB_GLOBAL, 2_u16)
+      symbols << SymbolEntry.new("g_spram_base", Runtime::MemoryMap::SPRAM_BASE, Runtime::MemoryMap::SPRAM_SIZE, STT_OBJECT, STB_GLOBAL, 5_u16)
 
       if @has_audio && vag_slice && !vag_slice.empty?
         data_vaddr = ((RODATA_VADDR + rodata.data.size.to_u32 + 0xFFF) & ~0xFFF_u32)

@@ -125,25 +125,25 @@ module Citrine
     # while preserving raw HID Usage IDs (0x04..0x1F and modifier scancodes 0xE0..0xE7).
     private def map_static_usb_key_code(code : Int32) : Int32
       case code
-      when 65..90   then (code - 65) + 0x04 # KEY_A..KEY_Z -> 0x04..0x1D
-      when 97..122  then (code - 97) + 0x04 # 'a'..'z' -> 0x04..0x1D
-      when 49..57   then (code - 49) + 0x1E # KEY_ONE..KEY_NINE -> 0x1E..0x26
-      when 48       then 0x27               # KEY_ZERO -> 0x27
-      when 257      then 0x28               # KEY_ENTER
-      when 256      then 0x29               # KEY_ESCAPE
-      when 259      then 0x2A               # KEY_BACKSPACE
-      when 258      then 0x2B               # KEY_TAB
-      when 32       then 0x2C               # KEY_SPACE
-      when 45       then 0x2D               # KEY_MINUS
-      when 39       then 0x34               # KEY_APOSTROPHE
-      when 44       then 0x36               # KEY_COMMA
-      when 46       then 0x37               # KEY_PERIOD
-      when 47       then 0x38               # KEY_SLASH
-      when 262      then 0x4F               # KEY_RIGHT
-      when 263      then 0x50               # KEY_LEFT
-      when 264      then 0x51               # KEY_DOWN
-      when 265      then 0x52               # KEY_UP
-      else               code
+      when 65..90  then (code - 65) + 0x04 # KEY_A..KEY_Z -> 0x04..0x1D
+      when 97..122 then (code - 97) + 0x04 # 'a'..'z' -> 0x04..0x1D
+      when 49..57  then (code - 49) + 0x1E # KEY_ONE..KEY_NINE -> 0x1E..0x26
+      when 48      then 0x27               # KEY_ZERO -> 0x27
+      when 257     then 0x28               # KEY_ENTER
+      when 256     then 0x29               # KEY_ESCAPE
+      when 259     then 0x2A               # KEY_BACKSPACE
+      when 258     then 0x2B               # KEY_TAB
+      when 32      then 0x2C               # KEY_SPACE
+      when 45      then 0x2D               # KEY_MINUS
+      when 39      then 0x34               # KEY_APOSTROPHE
+      when 44      then 0x36               # KEY_COMMA
+      when 46      then 0x37               # KEY_PERIOD
+      when 47      then 0x38               # KEY_SLASH
+      when 262     then 0x4F               # KEY_RIGHT
+      when 263     then 0x50               # KEY_LEFT
+      when 264     then 0x51               # KEY_DOWN
+      when 265     then 0x52               # KEY_UP
+      else              code
       end
     end
 
@@ -848,6 +848,71 @@ module Citrine
             path_reg = build_mc_path_reg(port_reg, dir_reg, file_reg, allocator, instructions)
             instructions << Instruction.new(Instruction.call_native_raw(dest, path_reg, NativeId::FsReadFile))
             [dir_reg, file_reg, port_reg, path_reg].each { |r| allocator.free_temp(r) }
+            return dest
+          end
+        when "load_bytes"
+          if node.args.size >= 2
+            dir_reg = compile_node(node.args[0], allocator, instructions, fn)
+            file_reg = compile_node(node.args[1], allocator, instructions, fn)
+            port_reg = node.args.size >= 3 ? compile_node(node.args[2], allocator, instructions, fn) : emit_int32_const_reg(0, allocator, instructions)
+            path_reg = build_mc_path_reg(port_reg, dir_reg, file_reg, allocator, instructions)
+
+            sz_reg = allocator.alloc_temp
+            instructions << Instruction.new(Instruction.call_native_raw(sz_reg, path_reg, NativeId::FsSize))
+            zero_r = emit_int32_const_reg(0, allocator, instructions)
+            exists_r = allocator.alloc_temp
+            instructions << Instruction.encode_cmp(CompareSubOp::Ge, exists_r, sz_reg, zero_r)
+            instructions << Instruction.encode_load_nil(dest)
+            j_missing = instructions.size
+            instructions << Instruction.encode_jump_if_false(exists_r, 0_i16)
+
+            alloc_sz = allocator.alloc_temp
+            one_r = emit_int32_const_reg(1, allocator, instructions)
+            is_pos = allocator.alloc_temp
+            instructions << Instruction.encode_cmp(CompareSubOp::Gt, is_pos, sz_reg, zero_r)
+            instructions << Instruction.encode_abc(Opcode::Move, alloc_sz, one_r, 0_u8)
+            j_pos = instructions.size
+            instructions << Instruction.encode_jump_if_false(is_pos, 0_i16)
+            instructions << Instruction.encode_abc(Opcode::Move, alloc_sz, sz_reg, 0_u8)
+            instructions[j_pos] = Instruction.encode_jump_if_false(is_pos, (instructions.size - j_pos - 1).to_i16)
+
+            ptr_reg = allocator.alloc_temp
+            instructions << Instruction.new(Instruction.call_native_raw(ptr_reg, alloc_sz, NativeId::PointerMallocAtomic))
+            allocator.free_temp(alloc_sz)
+
+            j_skip_rd = instructions.size
+            instructions << Instruction.encode_jump_if_false(is_pos, 0_i16)
+            seq_rd = allocator.alloc_contiguous(4)
+            instructions << Instruction.encode_abc(Opcode::Move, seq_rd, path_reg, 0_u8)
+            instructions << Instruction.encode_abc(Opcode::Move, (seq_rd + 1).to_u8, zero_r, 0_u8)
+            instructions << Instruction.encode_abc(Opcode::Move, (seq_rd + 2).to_u8, ptr_reg, 0_u8)
+            instructions << Instruction.encode_abc(Opcode::Move, (seq_rd + 3).to_u8, sz_reg, 0_u8)
+            rd_got = allocator.alloc_temp
+            instructions << Instruction.new(Instruction.call_native_raw(rd_got, seq_rd, NativeId::FsReadChunk))
+            allocator.free_temp(rd_got)
+            4.times { |i| allocator.free_temp((seq_rd + i).to_u8) }
+            instructions[j_skip_rd] = Instruction.encode_jump_if_false(is_pos, (instructions.size - j_skip_rd - 1).to_i16)
+
+            seq_new = allocator.alloc_contiguous(3)
+            instructions << Instruction.encode_load_int(seq_new, TypeKind::Slice.value)
+            instructions << Instruction.encode_load_int((seq_new + 1).to_u8, 4_u16)
+            instructions << Instruction.encode_load_int((seq_new + 2).to_u8, 0_u16)
+            instructions << Instruction.new(Instruction.call_native_raw(dest, seq_new, NativeId::ObjectNew))
+            3.times { |i| allocator.free_temp((seq_new + i).to_u8) }
+
+            [{0_u16, ptr_reg}, {1_u16, sz_reg}, {2_u16, one_r}, {3_u16, ptr_reg}].each do |(f_idx, f_reg)|
+              seq_s = allocator.alloc_contiguous(3)
+              instructions << Instruction.encode_abc(Opcode::Move, seq_s, dest, 0_u8)
+              instructions << Instruction.encode_load_int((seq_s + 1).to_u8, f_idx)
+              instructions << Instruction.encode_abc(Opcode::Move, (seq_s + 2).to_u8, f_reg, 0_u8)
+              dummy = allocator.alloc_temp
+              instructions << Instruction.new(Instruction.call_native_raw(dummy, seq_s, NativeId::ObjectSetField))
+              allocator.free_temp(dummy)
+              3.times { |i| allocator.free_temp((seq_s + i).to_u8) }
+            end
+
+            instructions[j_missing] = Instruction.encode_jump_if_false(exists_r, (instructions.size - j_missing - 1).to_i16)
+            [dir_reg, file_reg, port_reg, path_reg, sz_reg, zero_r, exists_r, one_r, is_pos, ptr_reg].each { |r| allocator.free_temp(r) }
             return dest
           end
         when "exists?"

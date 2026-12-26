@@ -207,11 +207,11 @@ module Citrine
         emitter.emit(0x0000000F_u32) # sync.l
         emitter.lui(T2, 0x0FFF)
         emitter.ori(T2, T2, 0xFFFF)
-        emitter.and_(T2, A0, T2)     # physical MADR (maps 0x00/0x20/0x30xxxxxx -> RDRAM)
-        emitter.sw(T2, 0x10, T0)     # D2_MADR
-        emitter.sw(A1, 0x20, T0)     # D2_QWC
+        emitter.and_(T2, A0, T2) # physical MADR (maps 0x00/0x20/0x30xxxxxx -> RDRAM)
+        emitter.sw(T2, 0x10, T0) # D2_MADR
+        emitter.sw(A1, 0x20, T0) # D2_QWC
         emitter.ori(T3, ZERO, 0x0101)
-        emitter.sw(T3, 0x00, T0)     # start normal DMA2
+        emitter.sw(T3, 0x00, T0) # start normal DMA2
 
         emitter.label("gt_dk_post")
         emitter.lw(T1, 0, T0)
@@ -251,8 +251,8 @@ module Citrine
         emitter.ori(S3, S3, 0xD000) # uncached 0x202BD000
 
         # QW0: GIFTag (NLOOP=4, EOP=0, NREG=1, REGS=0x0E A+D)
-        emitter.ori(T0, ZERO, 4);   emitter.sw(T0, 0, S3)
-        emitter.lui(T0, 0x1000);    emitter.sw(T0, 4, S3)
+        emitter.ori(T0, ZERO, 4); emitter.sw(T0, 0, S3)
+        emitter.lui(T0, 0x1000); emitter.sw(T0, 4, S3)
         emitter.ori(T0, ZERO, 0x0E); emitter.sw(T0, 8, S3)
         emitter.sw(ZERO, 12, S3)
 
@@ -378,12 +378,12 @@ module Citrine
         # Emit TEXFLUSH (0x3F) so GS invalidates texture cache immediately
         emitter.label("gt_ur_texflush")
         emitter.ori(T0, ZERO, 0x8001); emitter.sw(T0, 0, S3)
-        emitter.lui(T0, 0x1000);       emitter.sw(T0, 4, S3)
-        emitter.ori(T0, ZERO, 0x0E);   emitter.sw(T0, 8, S3)
+        emitter.lui(T0, 0x1000); emitter.sw(T0, 4, S3)
+        emitter.ori(T0, ZERO, 0x0E); emitter.sw(T0, 8, S3)
         emitter.sw(ZERO, 12, S3)
         emitter.sw(ZERO, 16, S3)
         emitter.sw(ZERO, 20, S3)
-        emitter.ori(T0, ZERO, 0x3F);   emitter.sw(T0, 24, S3)
+        emitter.ori(T0, ZERO, 0x3F); emitter.sw(T0, 24, S3)
         emitter.sw(ZERO, 28, S3)
         emitter.move(A0, S3)
         emitter.ori(A1, ZERO, 2)
@@ -418,11 +418,11 @@ module Citrine
         emitter.srl(V1, T4, 2)
         emitter.ori(V1, V1, 0x04) # TCC = 1 (RGBA), TFX = 0 (MODULATE)
 
-        emitter.lw(T5, 0, A0)     # flags
-        emitter.andi(T5, T5, 2)   # has_clut?
+        emitter.lw(T5, 0, A0)   # flags
+        emitter.andi(T5, T5, 2) # has_clut?
         emitter.beqz(T5, "gt_bt0_done")
         emitter.nop
-        emitter.lw(T6, 20, A0)    # slot cbp
+        emitter.lw(T6, 20, A0) # slot cbp
         emitter.lui(T7, PERIPH_UPPER)
         emitter.lw(T8, 0x0124, T7) # gs_active_clut_cbp override
         emitter.beqz(T8, "gt_bt0_cbp_ok")
@@ -432,7 +432,7 @@ module Citrine
         emitter.andi(T6, T6, 0x3FFF)
         emitter.sll(T6, T6, 5)
         emitter.or_(V1, V1, T6)
-        emitter.lui(T6, 0x2000)   # CLD = 1 (load CLUT into GS CLUT cache!)
+        emitter.lui(T6, 0x2000) # CLD = 1 (load CLUT into GS CLUT cache!)
         emitter.or_(V1, V1, T6)
 
         emitter.label("gt_bt0_done")
@@ -450,7 +450,7 @@ module Citrine
         emitter.nop
         emitter.label("gt_st_nz")
         emitter.andi(T0, A0, 0xFF); emitter.addiu(T0, T0, 1); emitter.srl(V0, T0, 1)
-        emitter.srl(T0, A0, 8);  emitter.andi(T0, T0, 0xFF); emitter.addiu(T0, T0, 1); emitter.srl(T0, T0, 1); emitter.sll(T0, T0, 8);  emitter.or_(V0, V0, T0)
+        emitter.srl(T0, A0, 8); emitter.andi(T0, T0, 0xFF); emitter.addiu(T0, T0, 1); emitter.srl(T0, T0, 1); emitter.sll(T0, T0, 8); emitter.or_(V0, V0, T0)
         emitter.srl(T0, A0, 16); emitter.andi(T0, T0, 0xFF); emitter.addiu(T0, T0, 1); emitter.srl(T0, T0, 1); emitter.sll(T0, T0, 16); emitter.or_(V0, V0, T0)
         emitter.srl(T0, A0, 24); emitter.andi(T0, T0, 0xFF); emitter.addiu(T0, T0, 1); emitter.srl(T0, T0, 1); emitter.sll(T0, T0, 24); emitter.or_(V0, V0, T0)
         emitter.jr(RA)
@@ -526,16 +526,16 @@ module Citrine
 
           # Default PSMCT32: page = 64x32 (32 blocks), pixel_bytes = w * h * 4
           emitter.addiu(T1, S0, 63)
-          emitter.srl(S7, T1, 6)      # tbw = (w + 63) >> 6
+          emitter.srl(S7, T1, 6) # tbw = (w + 63) >> 6
           emitter.addiu(T2, S1, 31)
-          emitter.srl(T2, T2, 5)      # pages_y = (h + 31) >> 5
+          emitter.srl(T2, T2, 5) # pages_y = (h + 31) >> 5
           emitter.multu(S7, T2)
           emitter.mflo(T3)
-          emitter.sll(T3, T3, 5)      # tex_blocks = pages_x * pages_y * 32
+          emitter.sll(T3, T3, 5) # tex_blocks = pages_x * pages_y * 32
           emitter.multu(S0, S1)
           emitter.mflo(T4)
-          emitter.sll(T4, T4, 2)      # pixel_bytes
-          emitter.move(T5, ZERO)      # clut_blocks = 0
+          emitter.sll(T4, T4, 2) # pixel_bytes
+          emitter.move(T5, ZERO) # clut_blocks = 0
           emitter.j("gt_upr_alloc")
           emitter.nop
 
@@ -557,16 +557,16 @@ module Citrine
           emitter.label("gt_upr_psmt8")
           # PSMT8: GS page = 128x64 (TBW multiple of 2!), clut = 4 blocks (16x16x4 = 1024B)
           emitter.addiu(T1, S0, 127)
-          emitter.srl(T1, T1, 7)      # pages_x
-          emitter.sll(S7, T1, 1)      # tbw = pages_x * 2
+          emitter.srl(T1, T1, 7) # pages_x
+          emitter.sll(S7, T1, 1) # tbw = pages_x * 2
           emitter.addiu(T2, S1, 63)
-          emitter.srl(T2, T2, 6)      # pages_y
+          emitter.srl(T2, T2, 6) # pages_y
           emitter.multu(T1, T2)
           emitter.mflo(T3)
-          emitter.sll(T3, T3, 5)      # tex_blocks
+          emitter.sll(T3, T3, 5) # tex_blocks
           emitter.multu(S0, S1)
-          emitter.mflo(T4)            # pixel_bytes = w * h
-          emitter.ori(T5, ZERO, 4)    # clut_blocks = 4
+          emitter.mflo(T4)         # pixel_bytes = w * h
+          emitter.ori(T5, ZERO, 4) # clut_blocks = 4
           emitter.j("gt_upr_alloc")
           emitter.nop
 
@@ -582,8 +582,8 @@ module Citrine
           emitter.multu(S0, S1)
           emitter.mflo(T4)
           emitter.addiu(T4, T4, 1)
-          emitter.srl(T4, T4, 1)      # pixel_bytes = (w * h + 1) >> 1
-          emitter.ori(T5, ZERO, 1)    # clut_blocks = 1
+          emitter.srl(T4, T4, 1)   # pixel_bytes = (w * h + 1) >> 1
+          emitter.ori(T5, ZERO, 1) # clut_blocks = 1
 
           emitter.label("gt_upr_alloc")
           emitter.sw(T4, 36, SP) # pixel_bytes
@@ -664,7 +664,7 @@ module Citrine
           emitter.ori(T0, ZERO, 0x14) # PSMT4?
           emitter.beq(S2, T0, "gt_upr_clut4")
           emitter.nop
-          emitter.ori(A3, ZERO, 16)   # 16x16 = 256 colors (1024B)
+          emitter.ori(A3, ZERO, 16) # 16x16 = 256 colors (1024B)
           emitter.sw(A3, 16, SP)
           emitter.sw(S4, 20, SP)
           emitter.ori(T1, ZERO, 1024)
@@ -674,7 +674,7 @@ module Citrine
           emitter.nop
 
           emitter.label("gt_upr_clut4")
-          emitter.ori(A3, ZERO, 8)    # 8x2 = 16 colors (64B)
+          emitter.ori(A3, ZERO, 8) # 8x2 = 16 colors (64B)
           emitter.ori(T1, ZERO, 2)
           emitter.sw(T1, 16, SP)
           emitter.sw(S4, 20, SP)
@@ -701,7 +701,6 @@ module Citrine
           emitter.lw(RA, 76, SP)
           emitter.jr(RA)
           emitter.addiu(SP, SP, 80)
-
         when "Citrine_UpdateTextureRaw"
           # A0 = handle (1..64), A1 = pixels_ptr, A2 = clut_ptr -> V0 = 1/0
           emitter.addiu(SP, SP, -48)
@@ -744,7 +743,7 @@ module Citrine
           emitter.lw(T1, 8, S0)   # h
           emitter.sw(T1, 16, SP)
           emitter.sw(S1, 20, SP)
-          emitter.lw(T2, 28, S0)  # pixel_bytes
+          emitter.lw(T2, 28, S0) # pixel_bytes
           emitter.sw(T2, 24, SP)
           emitter.call("gs_tex_upload_rect")
 
@@ -790,7 +789,6 @@ module Citrine
           emitter.lw(RA, 44, SP)
           emitter.jr(RA)
           emitter.addiu(SP, SP, 48)
-
         when "Citrine_UnloadTexture"
           # A0 = handle or Texture struct ptr -> V0 = 1/0
           emitter.addiu(SP, SP, -32)
@@ -831,7 +829,6 @@ module Citrine
           emitter.lw(RA, 28, SP)
           emitter.jr(RA)
           emitter.addiu(SP, SP, 32)
-
         when "Citrine_TextureQuery"
           # A0 = handle_or_tex (0 for pool query), A1 = field -> V0
           # fields: 0=in_use, 1=width, 2=height, 3=tbp0, 4=cbp, 5=psm, 6=block_count, 7=free_pool_blocks
@@ -896,16 +893,15 @@ module Citrine
           emitter.jr(RA)
           emitter.nop
           emitter.label("gt_tq_f0"); emitter.ori(V0, ZERO, 1); emitter.jr(RA); emitter.nop
-          emitter.label("gt_tq_f1"); emitter.lw(V0, 4, T0);    emitter.jr(RA); emitter.nop
-          emitter.label("gt_tq_f2"); emitter.lw(V0, 8, T0);    emitter.jr(RA); emitter.nop
-          emitter.label("gt_tq_f3"); emitter.lw(V0, 16, T0);   emitter.jr(RA); emitter.nop
-          emitter.label("gt_tq_f4"); emitter.lw(V0, 20, T0);   emitter.jr(RA); emitter.nop
-          emitter.label("gt_tq_f5"); emitter.lbu(V0, 12, T0);  emitter.jr(RA); emitter.nop
+          emitter.label("gt_tq_f1"); emitter.lw(V0, 4, T0); emitter.jr(RA); emitter.nop
+          emitter.label("gt_tq_f2"); emitter.lw(V0, 8, T0); emitter.jr(RA); emitter.nop
+          emitter.label("gt_tq_f3"); emitter.lw(V0, 16, T0); emitter.jr(RA); emitter.nop
+          emitter.label("gt_tq_f4"); emitter.lw(V0, 20, T0); emitter.jr(RA); emitter.nop
+          emitter.label("gt_tq_f5"); emitter.lbu(V0, 12, T0); emitter.jr(RA); emitter.nop
           emitter.label("gt_tq_zero")
           emitter.move(V0, ZERO)
           emitter.jr(RA)
           emitter.nop
-
         when "Citrine_SetPalette"
           # A0 = palette_cbp_or_handle (0 resets to texture's own CLUT)
           emitter.lui(T0, 0x0004)
@@ -919,7 +915,6 @@ module Citrine
           emitter.move(V0, A0)
           emitter.jr(RA)
           emitter.nop
-
         when "Citrine_LoadTexture"
           # A0 = path_str -> V0 = handle (1..64) or 0
           # Streams CBT1 from VFS/.PAK/HDD/Host, CSM1-swizzles CLUT, uploads to GS VRAM, and frees EE RAM!
@@ -966,7 +961,7 @@ module Citrine
 
           # Read pal_size (LE32 at 34..37(SP))
           emitter.lbu(T3, 34, SP)
-          emitter.lbu(T4, 35, SP); emitter.sll(T4, T4, 8);  emitter.or_(T3, T3, T4)
+          emitter.lbu(T4, 35, SP); emitter.sll(T4, T4, 8); emitter.or_(T3, T3, T4)
           emitter.lbu(T4, 36, SP); emitter.sll(T4, T4, 16); emitter.or_(T3, T3, T4)
           emitter.lbu(T4, 37, SP); emitter.sll(T4, T4, 24); emitter.or_(T3, T3, T4)
           emitter.sw(T3, 40, SP) # pal_size
@@ -1131,7 +1126,6 @@ module Citrine
           emitter.lw(RA, 76, SP)
           emitter.jr(RA)
           emitter.addiu(SP, SP, 80)
-
         when "Citrine_DrawTexture"
           # A0 = vreg_arg_ptr, A1 = mode (0=DrawTexture, 1=DrawTextureRec, 2=DrawTexturePro)
           emitter.addiu(SP, SP, -96)
@@ -1201,10 +1195,10 @@ module Citrine
 
           emitter.label("gt_dt_m12")
           # Mode 1 & 2 share sx(4), sy(8), sw(12), sh(16), dx(20), dy(24)
-          emitter.lw(A0, 4, S0);  emitter.call("gs_tex_to_int"); emitter.move(S3, V0) # sx
-          emitter.lw(A0, 8, S0);  emitter.call("gs_tex_to_int"); emitter.move(S4, V0) # sy
-          emitter.lw(A0, 12, S0); emitter.call("gs_tex_to_int"); emitter.move(S5, V0) # sw
-          emitter.lw(A0, 16, S0); emitter.call("gs_tex_to_int"); emitter.move(S6, V0) # sh
+          emitter.lw(A0, 4, S0); emitter.call("gs_tex_to_int"); emitter.move(S3, V0)    # sx
+          emitter.lw(A0, 8, S0); emitter.call("gs_tex_to_int"); emitter.move(S4, V0)    # sy
+          emitter.lw(A0, 12, S0); emitter.call("gs_tex_to_int"); emitter.move(S5, V0)   # sw
+          emitter.lw(A0, 16, S0); emitter.call("gs_tex_to_int"); emitter.move(S6, V0)   # sh
           emitter.lw(A0, 20, S0); emitter.call("gs_tex_to_int"); emitter.sw(V0, 16, SP) # dx
           emitter.lw(A0, 24, S0); emitter.call("gs_tex_to_int"); emitter.sw(V0, 20, SP) # dy
 
@@ -1238,10 +1232,10 @@ module Citrine
           emitter.lw(A0, 32, S0); emitter.call("gs_tex_to_int"); emitter.sw(V0, 28, SP) # dh
           emitter.lw(T0, 36, S0); emitter.sw(T0, 52, SP)
           emitter.lui(T1, 0x7FFF); emitter.ori(T1, T1, 0xFFFF); emitter.and_(T0, T0, T1)
-          emitter.sw(T0, 40, SP) # non-zero if rotation != +-0.0
+          emitter.sw(T0, 40, SP)                                                        # non-zero if rotation != +-0.0
           emitter.lw(A0, 40, S0); emitter.call("gs_tex_to_int"); emitter.sw(V0, 32, SP) # ox
           emitter.lw(A0, 44, S0); emitter.call("gs_tex_to_int"); emitter.sw(V0, 36, SP) # oy
-          emitter.lw(T2, 48, S0); emitter.sw(T2, 44, SP) # tint
+          emitter.lw(T2, 48, S0); emitter.sw(T2, 44, SP)                                # tint
           emitter.lw(T3, 52, S0)
           emitter.lw(T4, 48, SP); emitter.or_(T4, T4, T3); emitter.sw(T4, 48, SP)
 
@@ -1405,15 +1399,15 @@ module Citrine
           emitter.call("Citrine_MathSin")
           emitter.sw(V0, 52, SP) # sin_r
 
-          emitter.lwc1(F6, 40, SP) # c
-          emitter.lwc1(F7, 52, SP) # s
-          emitter.lw(T0, 16, SP); emitter.mtc1(T0, F8); emitter.cvt_s_w(F8, F8) # dx
-          emitter.lw(T0, 20, SP); emitter.mtc1(T0, F9); emitter.cvt_s_w(F9, F9) # dy
+          emitter.lwc1(F6, 40, SP)                                                                          # c
+          emitter.lwc1(F7, 52, SP)                                                                          # s
+          emitter.lw(T0, 16, SP); emitter.mtc1(T0, F8); emitter.cvt_s_w(F8, F8)                             # dx
+          emitter.lw(T0, 20, SP); emitter.mtc1(T0, F9); emitter.cvt_s_w(F9, F9)                             # dy
           emitter.lw(T0, 32, SP); emitter.subu(T1, ZERO, T0); emitter.mtc1(T1, F2); emitter.cvt_s_w(F2, F2) # xL = -ox
-          emitter.lw(T2, 24, SP); emitter.addu(T2, T1, T2);   emitter.mtc1(T2, F3); emitter.cvt_s_w(F3, F3) # xR = dw - ox
+          emitter.lw(T2, 24, SP); emitter.addu(T2, T1, T2); emitter.mtc1(T2, F3); emitter.cvt_s_w(F3, F3)   # xR = dw - ox
           emitter.lw(T0, 36, SP); emitter.subu(T1, ZERO, T0); emitter.mtc1(T1, F4); emitter.cvt_s_w(F4, F4) # yT = -oy
-          emitter.lw(T2, 28, SP); emitter.addu(T2, T1, T2);   emitter.mtc1(T2, F5); emitter.cvt_s_w(F5, F5) # yB = dh - oy
-          emitter.lui(T0, 0x4180); emitter.mtc1(T0, F10) # 16.0f subpixel scale
+          emitter.lw(T2, 28, SP); emitter.addu(T2, T1, T2); emitter.mtc1(T2, F5); emitter.cvt_s_w(F5, F5)   # yB = dh - oy
+          emitter.lui(T0, 0x4180); emitter.mtc1(T0, F10)                                                    # 16.0f subpixel scale
 
           # Compute 4 packed XYZ words into T0..T3: v0(xL,yT), v1(xR,yT), v2(xR,yB), v3(xL,yB)
           [{F2, F4, T0}, {F3, F4, T1}, {F3, F5, T2}, {F2, F5, T3}].each do |(fx, fy, dst_r)|
@@ -1440,7 +1434,7 @@ module Citrine
             {T6, T2, 0x0D, 208},
             {T7, T3, 0x05, 240},
           ].each do |(uv_r, xyz_r, kick_reg, off)|
-            emitter.sw(uv_r, off, S7);      emitter.sw(ZERO, off + 4, S7);  emitter.ori(T8, ZERO, 0x03);     emitter.sw(T8, off + 8, S7);  emitter.sw(ZERO, off + 12, S7)
+            emitter.sw(uv_r, off, S7); emitter.sw(ZERO, off + 4, S7); emitter.ori(T8, ZERO, 0x03); emitter.sw(T8, off + 8, S7); emitter.sw(ZERO, off + 12, S7)
             emitter.sw(xyz_r, off + 16, S7); emitter.sw(ZERO, off + 20, S7); emitter.ori(T8, ZERO, kick_reg); emitter.sw(T8, off + 24, S7); emitter.sw(ZERO, off + 28, S7)
           end
 
@@ -1464,7 +1458,6 @@ module Citrine
           emitter.lw(RA, 92, SP)
           emitter.jr(RA)
           emitter.addiu(SP, SP, 96)
-
         else
           return false
         end

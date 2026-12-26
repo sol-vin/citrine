@@ -36,6 +36,7 @@ module Citrine
           emitter.addiu(V0, T2, 16)
           emitter.addu(T3, V0, T1)
           emitter.lui(T4, (SCRATCH_LIMIT >> 16).to_i32)
+          emitter.addiu(T4, T4, -16) # SCRATCH_SAFE_LIMIT (0x0047FFF0: preserve top 16B guard canary!)
           emitter.sltu(T4, T3, T4)
           emitter.bnez(T4, "obj_scr_in_bounds")
           emitter.nop
@@ -190,6 +191,7 @@ module Citrine
           emitter.addiu(V0, T2, 16)
           emitter.addu(T4, V0, T3)
           emitter.lui(T5, (SCRATCH_LIMIT >> 16).to_i32)
+          emitter.addiu(T5, T5, -16) # SCRATCH_SAFE_LIMIT (0x0047FFF0: preserve top 16B guard canary!)
           emitter.sltu(T5, T4, T5)
           emitter.bnez(T5, "sc_scr_ok")
           emitter.nop
@@ -281,17 +283,28 @@ module Citrine
           emitter.bnez(T1, "tisa_chk_chunk")
           emitter.nop
 
-          # Check .rodata Strings [0x00500000..0x00800000)
+          # Check .rodata Strings [0x00500008..0x00800000) stamped with 0x8000F005 at -8(A0)
           emitter.lui(T0, 0x0050)
+          emitter.ori(T0, T0, 0x0008)
           emitter.sltu(T1, A0, T0)
           emitter.bnez(T1, "tisa_chk_scalar")
           emitter.nop
           emitter.lui(T0, 0x0080)
           emitter.sltu(T1, A0, T0)
-          emitter.bnez(T1, "tisa_is_str")
+          emitter.beqz(T1, "tisa_chk_heap")
+          emitter.nop
+          emitter.andi(T1, A0, 0x3)
+          emitter.bnez(T1, "tisa_chk_scalar")
+          emitter.nop
+          emitter.lw(T2, -8, A0)
+          emitter.li(T3, 0x8000F005_u32)
+          emitter.beq(T2, T3, "tisa_is_str")
+          emitter.nop
+          emitter.jump("tisa_chk_scalar")
           emitter.nop
 
           # Check Managed Heap [0x00A00000..0x01C00000) -> includes Heap Strings (0xF005) & Objects!
+          emitter.label("tisa_chk_heap")
           emitter.lui(T0, 0x00A0)
           emitter.sltu(T1, A0, T0)
           emitter.bnez(T1, "tisa_chk_scalar")
@@ -781,8 +794,9 @@ module Citrine
         when "Citrine_SpaceshipCmp" # A0 = a, A1 = b -> V0 = -1, 0, or +1 (lexicographical for Strings, signed for Int32)
           emitter.beq(A0, A1, "scmp_eq")
           emitter.nop
-          # Check if both A0 and A1 are Strings (.rodata 0x0050..0x0080 or Heap 0xF005)
+          # Check if both A0 and A1 are Strings (.rodata 0x00500008..0x00800000 with 0x8000F005 or Heap 0xF005)
           emitter.lui(T0, 0x0050)
+          emitter.ori(T0, T0, 0x0008)
           emitter.sltu(T1, A0, T0)
           emitter.bnez(T1, "scmp_int")
           emitter.nop
@@ -791,8 +805,18 @@ module Citrine
           emitter.nop
           emitter.lui(T0, 0x0080)
           emitter.sltu(T1, A0, T0)
-          emitter.bnez(T1, "scmp_chk_a1_str")
+          emitter.beqz(T1, "scmp_chk_a0_heap")
           emitter.nop
+          emitter.andi(T1, A0, 0x3)
+          emitter.bnez(T1, "scmp_int")
+          emitter.nop
+          emitter.lw(T2, -8, A0)
+          emitter.li(T3, 0x8000F005_u32)
+          emitter.bne(T2, T3, "scmp_int")
+          emitter.nop
+          emitter.jump("scmp_chk_a1_str")
+          emitter.nop
+          emitter.label("scmp_chk_a0_heap")
           emitter.andi(T1, A0, 0xF)
           emitter.bnez(T1, "scmp_int")
           emitter.nop
@@ -805,8 +829,18 @@ module Citrine
           emitter.label("scmp_chk_a1_str")
           emitter.lui(T0, 0x0080)
           emitter.sltu(T1, A1, T0)
-          emitter.bnez(T1, "scmp_str_loop")
+          emitter.beqz(T1, "scmp_chk_a1_heap")
           emitter.nop
+          emitter.andi(T1, A1, 0x3)
+          emitter.bnez(T1, "scmp_int")
+          emitter.nop
+          emitter.lw(T2, -8, A1)
+          emitter.li(T3, 0x8000F005_u32)
+          emitter.bne(T2, T3, "scmp_int")
+          emitter.nop
+          emitter.jump("scmp_str_loop")
+          emitter.nop
+          emitter.label("scmp_chk_a1_heap")
           emitter.andi(T1, A1, 0xF)
           emitter.bnez(T1, "scmp_int")
           emitter.nop
@@ -873,8 +907,8 @@ module Citrine
           emitter.jr(RA)
           emitter.addiu(SP, SP, 32)
         when "Citrine_MathAtan2" # A0 = y_f32, A1 = x_f32 -> V0 = atan2(y, x)
-          emitter.mtc1(A0, F1) # y
-          emitter.mtc1(A1, F2) # x
+          emitter.mtc1(A0, F1)   # y
+          emitter.mtc1(A1, F2)   # x
           emitter.abs_s(F3, F1)
           emitter.abs_s(F4, F2)
           emitter.lui(T0, 0x3586)
@@ -1071,9 +1105,9 @@ module Citrine
           emitter.sll(T2, T1, 5) # depth * 32
           emitter.ori(T3, T0, 0x3C00)
           emitter.addu(T3, T3, T2)
-          emitter.sw(A0, 0, T3)  # handler_pc
-          emitter.sw(SP, 4, T3)  # saved_sp (caller frame SP!)
-          emitter.sw(FP, 8, T3)  # saved_fp (caller frame FP!)
+          emitter.sw(A0, 0, T3) # handler_pc
+          emitter.sw(SP, 4, T3) # saved_sp (caller frame SP!)
+          emitter.sw(FP, 8, T3) # saved_fp (caller frame FP!)
           emitter.lw(T4, 0x84, T0)
           emitter.sw(T4, 12, T3) # saved_fiber_idx
           emitter.lw(T4, 0x6C, T0)
@@ -1158,7 +1192,7 @@ module Citrine
           emitter.lw(S5, 12, T5)
           emitter.lw(S6, 16, T5)
           emitter.lw(S7, 20, T5)
-          emitter.lw(T9, 0, T3)    # handler_pc
+          emitter.lw(T9, 0, T3) # handler_pc
           emitter.jr(T9)
           emitter.nop
 

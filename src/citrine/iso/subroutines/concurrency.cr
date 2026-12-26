@@ -58,7 +58,7 @@ module Citrine
           # Compute 32 KB fiber slot base: 0x01D00000 + (slot << 15)
           emitter.lui(T4, FIBER_MEM_UPPER)
           emitter.sll(T5, T1, 15)
-          emitter.addu(T4, T4, T5)      # T4 = initial fiber_fp (16 KB reg window)
+          emitter.addu(T4, T4, T5) # T4 = initial fiber_fp (16 KB reg window)
 
           # Zero full initial 256-register frame [T4 .. T4 + 1024) via 128-bit SQ so GC never scans stale data
           emitter.move(T6, T4)

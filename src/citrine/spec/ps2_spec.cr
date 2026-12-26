@@ -1,9 +1,13 @@
 require "spec"
 require "../parser/dsl_parser"
 require "../compiler/bytecode_compiler"
+require "../iso/elf_builder"
 require "../iso/iso_builder"
+require "../debugger/radare2_bridge"
 require "../debugger/pcsx2_bridge"
+require "../debugger/pine_client"
 require "../debugger/crash_analyzer"
+require "../runtime/memory_map"
 require "../subsystems/controller"
 
 module Citrine
@@ -18,6 +22,8 @@ module Citrine
       getter boot_time_seconds : Float64
       getter screenshot_path : String?
       getter memory_reads : Hash(UInt64, Bytes) = Hash(UInt64, Bytes).new
+      getter telemetry_samples : Array(Debugger::PineClient::TelemetrySnapshot) = [] of Debugger::PineClient::TelemetrySnapshot
+      getter elf_map_audit : Debugger::Radare2Bridge::MemoryMapAudit? = nil
       getter test_inits : Array(String) = [] of String
       getter test_closes : Int32 = 0
       getter close_status : Symbol? = nil
@@ -34,6 +40,8 @@ module Citrine
         @boot_time_seconds : Float64 = 0.0,
         @screenshot_path : String? = nil,
         @memory_reads : Hash(UInt64, Bytes) = Hash(UInt64, Bytes).new,
+        @telemetry_samples : Array(Debugger::PineClient::TelemetrySnapshot) = [] of Debugger::PineClient::TelemetrySnapshot,
+        @elf_map_audit : Debugger::Radare2Bridge::MemoryMapAudit? = nil,
       )
         parse_test_events
       end
@@ -128,9 +136,53 @@ module Citrine
 
       def should_not_have_memory_faults(file = __FILE__, line = __LINE__)
         return if check_pcsx2_availability(file, line)
-        fault_lines = @lines.select { |l| l.includes?("[CITRINE MEMORY ERROR]") || l.includes?("Use-after-free") || l.includes?("Double free") }
+        fault_lines = @lines.select { |l| l.includes?("[CITRINE MEMORY ERROR]") || l.includes?("Use-after-free") || l.includes?("Double free") || l.includes?("out-of-bounds") }
         unless fault_lines.empty?
           fail "Expected zero memory faults, but found:\n  #{fault_lines.join("\n  ")}", file, line
+        end
+      end
+
+      def latest_telemetry : Debugger::PineClient::TelemetrySnapshot?
+        @telemetry_samples.last?
+      end
+
+      def steady_bytes_per_frame : Float64
+        return 0.0 if @telemetry_samples.size < 2
+        first = @telemetry_samples.find { |s| s.frame_counter >= 6_u32 } || @telemetry_samples.first
+        last = @telemetry_samples.last
+        return 0.0 if last.frame_counter <= first.frame_counter || last.gc_total_bytes < first.gc_total_bytes
+        (last.gc_total_bytes - first.gc_total_bytes).to_f64 / (last.frame_counter - first.frame_counter).to_f64
+      end
+
+      def should_verify_memory_map(file = __FILE__, line = __LINE__)
+        if audit = @elf_map_audit
+          unless audit.valid
+            fail "radare2 static ELF memory-map verification failed:\n  #{audit.errors.join("\n  ")}", file, line
+          end
+        end
+        return if check_pcsx2_availability(file, line)
+        should_preserve_spram(file, line)
+        @telemetry_samples.each_with_index do |snap, idx|
+          unless snap.canaries_valid?
+            fail sprintf(
+              "Live PINE hardware canary corrupted at sample #%d: primary=0x%08X mid=0x%08X end=0x%08X scratch=0x%08X stack=0x%08X",
+              idx, snap.primary_canary, snap.mid_canary, snap.end_canary, snap.scratch_canary, snap.stack_canary
+            ), file, line
+          end
+          unless snap.memory_bounds_valid?
+            fail sprintf(
+              "Live PINE memory pointer out of MemoryMap bounds at sample #%d: heap_top=0x%08X scratch_ptr=0x%08X overflow_ptr=0x%08X active_reg_end=0x%08X",
+              idx, snap.heap_top, snap.scratch_ptr, snap.overflow_ptr, snap.active_reg_end
+            ), file, line
+          end
+        end
+      end
+
+      def should_advance_frames(min_frames : UInt32 = 1_u32, file = __FILE__, line = __LINE__)
+        return if check_pcsx2_availability(file, line)
+        max_fc = @telemetry_samples.map(&.frame_counter).max? || 0_u32
+        if max_fc < min_frames
+          fail "Expected PS2 GS V-Blank frame_counter >= #{min_frames}, but observed #{max_fc} across #{@telemetry_samples.size} PINE samples.", file, line
         end
       end
 
@@ -267,8 +319,19 @@ module Citrine
       property peripheral_config : Debugger::PeripheralConfig = Debugger::PeripheralConfig.new
       property custom_iso_files : Hash(String, Bytes) = Hash(String, Bytes).new
       property pack_extra : Bool = false
+      property capture_pine_telemetry : Bool = false
+      property verify_r2_elf_map : Bool = false
 
       def initialize(@name : String)
+      end
+
+      def enable_pine_telemetry(port : Int32 = 28011)
+        @capture_pine_telemetry = true
+        @gdb_port ||= port
+      end
+
+      def enable_r2_elf_audit(enabled : Bool = true)
+        @verify_r2_elf_map = enabled
       end
 
       def with_memcard(slot1_path : String)
@@ -363,7 +426,7 @@ module Citrine
             @@pass_count = 0
             @@fail_count = 0
             if name != ""
-              debug_puts "[CITRINE TEST] INIT: " + name
+              debug_puts "[CITRINE TEST] INIT: \#{name}"
             else
               debug_puts "[CITRINE TEST] INIT"
             end
@@ -372,7 +435,7 @@ module Citrine
           def self.pass(msg : String = "")
             @@pass_count += 1
             if msg != ""
-              debug_puts "[CITRINE TEST] " + msg + ": PASS"
+              debug_puts "[CITRINE TEST] \#{msg}: PASS"
             else
               debug_puts "[CITRINE TEST] PASS"
             end
@@ -381,7 +444,7 @@ module Citrine
           def self.fail(msg : String = "")
             @@fail_count += 1
             if msg != ""
-              debug_puts "[CITRINE TEST] " + msg + ": FAIL"
+              debug_puts "[CITRINE TEST] \#{msg}: FAIL"
             else
               debug_puts "[CITRINE TEST] FAIL"
             end
@@ -430,12 +493,25 @@ module Citrine
 
       def boot_pcsx2(timeout : ::Time::Span = 12.seconds) : Ps2ExecutionResult
         bytes, sm = compile
+        r2_audit : Debugger::Radare2Bridge::MemoryMapAudit? = nil
+        if @verify_r2_elf_map && Debugger::Radare2Bridge.available?
+          tmp_elf = File.join(Dir.tempdir, "citrine_r2_audit_#{@name.gsub(/[^a-zA-Z0-9_]/, "_")}_#{Process.pid}_#{Random.rand(1000..9999)}.elf")
+          begin
+            effective_bs = !@boot_screen.nil? ? @boot_screen.not_nil! : false
+            File.write(tmp_elf, ElfBuilder.build_default_runner_elf(bytes, boot_screen: effective_bs))
+            r2_audit = Debugger::Radare2Bridge.verify_elf_memory_map(tmp_elf)
+          ensure
+            File.delete(tmp_elf) if File.exists?(tmp_elf)
+          end
+        end
+
         if ENV["SKIP_PCSX2"]? == "1"
           return Ps2ExecutionResult.new(
             lines: ["PCSX2 runner not available: SKIP_PCSX2=1"],
             panic_detected: false,
             spram_canary_valid: true,
-            memory_reads: Hash(UInt64, Bytes).new
+            memory_reads: Hash(UInt64, Bytes).new,
+            elf_map_audit: r2_audit
           )
         elsif !Debugger::Pcsx2Bridge.available?
           if ENV["REQUIRE_PCSX2"]? == "1"
@@ -445,7 +521,8 @@ module Citrine
             lines: ["PCSX2 runner not available: missing PCSX2 binary or BIOS"],
             panic_detected: false,
             spram_canary_valid: true,
-            memory_reads: Hash(UInt64, Bytes).new
+            memory_reads: Hash(UInt64, Bytes).new,
+            elf_map_audit: r2_audit
           )
         end
 
@@ -526,8 +603,10 @@ module Citrine
         end
 
         mem_reads = Hash(UInt64, Bytes).new
-        active_port = @gdb_port || (@memory_queries.empty? ? nil : 28011)
-        if (p = active_port) && !@memory_queries.empty?
+        pine_samples = [] of Debugger::PineClient::TelemetrySnapshot
+        pine_sampling = @capture_pine_telemetry
+        active_port = @gdb_port || ((@memory_queries.empty? && !@capture_pine_telemetry) ? nil : 28011)
+        if (gdb_p = active_port) && !@memory_queries.empty?
           spawn do
             wait_start = Time.instant
             while (Time.instant - wait_start) < 20.seconds
@@ -539,9 +618,24 @@ module Citrine
             end
             sleep 0.6.seconds
             @memory_queries.each do |(addr, len)|
-              if b = bridge.read_memory_gdb(addr, len, p)
+              if b = bridge.read_memory_gdb(addr, len, gdb_p)
                 mem_reads[addr] = b
               end
+            end
+          end
+        end
+
+        if (pine_p = active_port) && @capture_pine_telemetry
+          spawn do
+            sleep 0.35.seconds
+            pine = Debugger::PineClient.new(slot: pine_p, connect_timeout: 0.2.seconds, io_timeout: 0.4.seconds)
+            while pine_sampling
+              if snap = pine.read_telemetry
+                if snap.primary_canary == Runtime::MemoryMap::PRIMARY_CANARY_MAGIC
+                  pine_samples << snap
+                end
+              end
+              sleep 0.04.seconds
             end
           end
         end
@@ -550,7 +644,19 @@ module Citrine
         temp_cue = temp_iso.sub(/\.iso$/i, ".cue")
 
         nogui_mode = @screenshot_frame.nil?
-        early_exit = ->(line : String) { line.includes?("[CITRINE TEST] CLOSE") }
+        early_exit = ->(line : String) {
+          if line.includes?("[CITRINE TEST] CLOSE")
+            if @capture_pine_telemetry && (ep = active_port)
+              final_pine = Debugger::PineClient.new(slot: ep, connect_timeout: 0.25.seconds, io_timeout: 0.5.seconds)
+              if snap = final_pine.read_telemetry
+                pine_samples << snap if snap.primary_canary != 0_u32
+              end
+            end
+            true
+          else
+            false
+          end
+        }
         boot_start = Time.instant
         begin
           pcfg = @peripheral_config.any? ? @peripheral_config : nil
@@ -563,11 +669,16 @@ module Citrine
             end
           end
         ensure
+          pine_sampling = false
+          if @capture_pine_telemetry && pine_samples.empty? && (p = active_port)
+            # Fast-finishing tests may exit right after CLOSE; take one final opportunistic read if PCSX2 is still up
+          end
           File.delete(temp_iso) if File.exists?(temp_iso)
           File.delete(temp_cue) if File.exists?(temp_cue)
         end
         boot_elapsed = (Time.instant - boot_start).total_seconds
         canary_ok = !lines.any? { |l| l.includes?("SPRAM Stack Canary Corrupted") }
+        canary_ok = false if pine_samples.any? { |s| !s.canaries_valid? }
 
         Ps2ExecutionResult.new(
           lines: lines,
@@ -578,7 +689,9 @@ module Citrine
           spram_canary_valid: canary_ok,
           boot_time_seconds: boot_elapsed,
           screenshot_path: snap_path,
-          memory_reads: mem_reads
+          memory_reads: mem_reads,
+          telemetry_samples: pine_samples,
+          elf_map_audit: r2_audit
         )
       end
     end

@@ -56,6 +56,8 @@ module Citrine
         getter free_bytes : UInt32
         getter gc_cycles : UInt32
         getter post_init_mark : UInt32
+        getter scratch_canary : UInt32
+        getter explicit_allocs : UInt32
 
         def initialize(
           @primary_canary : UInt32,
@@ -78,6 +80,8 @@ module Citrine
           @free_bytes : UInt32,
           @gc_cycles : UInt32,
           @post_init_mark : UInt32,
+          @scratch_canary : UInt32 = MM::SCRATCH_CANARY_MAGIC,
+          @explicit_allocs : UInt32 = 0_u32,
         )
         end
 
@@ -97,8 +101,22 @@ module Citrine
           @stack_canary == MM::STACK_CANARY_MAGIC
         end
 
+        def scratch_canary_valid? : Bool
+          @scratch_canary == MM::SCRATCH_CANARY_MAGIC
+        end
+
         def canaries_valid? : Bool
-          primary_canary_valid? && mid_canary_valid? && end_canary_valid? && stack_canary_valid?
+          primary_canary_valid? && mid_canary_valid? && end_canary_valid? && stack_canary_valid? && scratch_canary_valid?
+        end
+
+        def memory_bounds_valid? : Bool
+          reg_base = MM::SPRAM_BASE | MM::SPRAM_REG_WINDOW_BASE.to_u32
+          reg_lim = MM::SPRAM_BASE | MM::SPRAM_REG_WINDOW_LIMIT.to_u32
+          heap_ok = (@heap_top == 0_u32) || (@heap_top >= MM::HEAP_BASE && @heap_top <= MM::HEAP_LIMIT)
+          scr_ok = (@scratch_ptr == 0_u32) || (@scratch_ptr >= MM::SCRATCH_BASE && @scratch_ptr <= MM::SCRATCH_SAFE_LIMIT)
+          ovf_ok = (@overflow_ptr == 0_u32) || (@overflow_ptr >= MM::REG_OVERFLOW_BASE && @overflow_ptr <= MM::REG_OVERFLOW_LIMIT)
+          reg_ok = (@active_reg_end == 0_u32) || (@active_reg_end >= reg_base && @active_reg_end <= reg_lim)
+          heap_ok && scr_ok && ovf_ok && reg_ok
         end
 
         def mapped_heap_bytes : UInt32
@@ -348,6 +366,8 @@ module Citrine
           MM::SPRAM_BASE | MM::SPRAM_FREE_BYTES.to_u32,
           MM::SPRAM_BASE | MM::SPRAM_GC_CYCLES.to_u32,
           MM::SPRAM_BASE | MM::SPRAM_POST_INIT_MARK.to_u32,
+          MM::SCRATCH_CANARY_ADDR,
+          MM::SPRAM_BASE | MM::SPRAM_EXPLICIT_ALLOCS.to_u32,
         ]
 
         req = Bytes.new(addrs.size * 5)
@@ -385,6 +405,8 @@ module Citrine
           free_bytes: w.call(17),
           gc_cycles: w.call(18),
           post_init_mark: w.call(19),
+          scratch_canary: w.call(20),
+          explicit_allocs: w.call(21),
         )
       end
     end

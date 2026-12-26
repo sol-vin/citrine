@@ -27,7 +27,9 @@ module Citrine
         if first_snap = pine.read_telemetry
           puts "[Citrine Monitor] Connected to PCSX2 PINE IPC at #{host}:#{port}"
           if ver = pine.version
-            puts "[Citrine Monitor] Emulator: #{ver}#{if t = pine.title; t.empty? ? "" : " (#{t})"; end}"
+            puts "[Citrine Monitor] Emulator: #{ver}#{if t = pine.title
+                                                        t.empty? ? "" : " (#{t})"
+                                                      end}"
           end
           print_header
 

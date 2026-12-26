@@ -2,10 +2,10 @@ require "../spec_helper"
 require "../../src/citrine/spec/ps2_spec"
 require "../../src/citrine/subsystems/controller"
 
-describe "Citrine PS2 Example 05: Hello World DVD Bouncing Screensaver" do
-  it "boots 05_hello_world on PCSX2, injects Cross and R1 to spawn logos, and Triangle to reset" do
-    tc = Citrine::Spec::Ps2TestCase.new("05_hello_world_dvd_bounce")
-    tc.target("examples/05_hello_world/main.cr")
+describe "Citrine PS2 Example 05: Hardware Entropy RNG Multi-Logo Stress" do
+  it "boots 05_rng_logo_stress on PCSX2, injects Cross and R1 to spawn logos, and Triangle to reset" do
+    tc = Citrine::Spec::Ps2TestCase.new("05_rng_logo_stress_dvd_bounce")
+    tc.target("examples/05_rng_logo_stress/main.cr")
 
     # Inject Cross button at frame 15 (spawns 1 logo)
     tc.inject_input(frame: 15, button: Citrine::PadButton::Cross, duration: 2)
@@ -48,9 +48,9 @@ describe "Citrine PS2 Example 05: Hello World DVD Bouncing Screensaver" do
     ((tag2_lo >> 15) & 1_u64).should eq(1_u64) # EOP = 1
   end
 
-  it "verifies 05_hello_world compiles to a compact native R5900 ELF without pre-baked phases" do
+  it "verifies 05_rng_logo_stress compiles to a compact native R5900 ELF without pre-baked phases" do
     tc = Citrine::Spec::Ps2TestCase.new("05_native_elf_audit")
-    tc.target("examples/05_hello_world/main.cr")
+    tc.target("examples/05_rng_logo_stress/main.cr")
     bytes, _ = tc.compile
 
     profile = Citrine::ISO::ProgramProfile.from_cbc(bytes)

@@ -163,7 +163,7 @@ module Citrine
                         allocator.free_temp(st_reg)
                         br
                       end
-          alloc_op = pointer_is_atomic?(obj_str) ? NativeId::PointerMallocAtomic : NativeId::PointerMallocBytes
+          alloc_op = pointer_is_atomic?(obj_str) ? NativeId::UserPointerMallocAtomic : NativeId::UserPointerMallocBytes
           instr_val = Instruction.call_native_raw(dest, bytes_reg, alloc_op)
           instructions << Instruction.new(instr_val)
           allocator.free_temp(bytes_reg) if bytes_reg != count_reg
@@ -252,7 +252,7 @@ module Citrine
                       br
                     end
         ptr_reg = allocator.alloc_temp
-        alloc_op = pointer_is_atomic?(obj_str) ? NativeId::PointerMallocAtomic : NativeId::PointerMallocBytes
+        alloc_op = pointer_is_atomic?(obj_str) ? NativeId::UserPointerMallocAtomic : NativeId::UserPointerMallocBytes
         instr_val = Instruction.call_native_raw(ptr_reg, bytes_reg, alloc_op)
         instructions << Instruction.new(instr_val)
         allocator.free_temp(bytes_reg)
@@ -326,8 +326,8 @@ module Citrine
         return dest
       end
 
-      # Context with block auto-cleanup: vm_context(:name) do ... end
-      if node.name == "vm_context" && (obj_str.empty? || obj_str == "Citrine") && (block = node.block)
+      # Context with block auto-cleanup: vm_context(:name) / make_vm_context(:name) do ... end
+      if (node.name == "vm_context" || node.name == "make_vm_context") && (obj_str.empty? || obj_str == "Citrine") && (block = node.block)
         arg_node = node.args.first?
         ctx_val = case arg_node
                   when Crystal::SymbolLiteral then arg_node.value
@@ -341,8 +341,20 @@ module Citrine
         instr_val = Instruction.call_native_raw(dest, ctx_reg, NativeId::ContextSet)
         instructions << Instruction.new(instr_val)
 
-        # Compile body of block inside context
-        compile_node(block.body, allocator, instructions, fn)
+        # Compile body of block inside context with scoped block-local variable cleanup
+        saved_locals = allocator.local_map.dup
+        body_reg = compile_node(block.body, allocator, instructions, fn)
+        allocator.free_temp(body_reg)
+        allocator.local_map.each do |lname, lreg|
+          unless saved_locals.has_key?(lname)
+            allocator.free_temp(lreg)
+          end
+        end
+        allocator.restore_locals(saved_locals)
+        allocator.dead_temp_registers.each do |dead_r|
+          next if dead_r == dest || dead_r == ctx_reg
+          instructions << Instruction.encode_load_int(dead_r, 0_u16)
+        end
 
         # Auto-rewind/clear context arena on block exit
         clear_val = Instruction.call_native_raw(dest, ctx_reg, NativeId::ContextClear)
@@ -415,6 +427,10 @@ module Citrine
       if obj_str == "GC" || obj_str.ends_with?("::GC")
         case node.name
         when "collect"
+          allocator.dead_temp_registers.each do |dead_r|
+            next if dead_r == dest
+            instructions << Instruction.encode_load_int(dead_r, 0_u16)
+          end
           zero_reg = allocator.alloc_temp
           instructions << Instruction.encode_load_int(zero_reg, 0_u16)
           instructions << Instruction.new(Instruction.call_native_raw(dest, zero_reg, NativeId::GCCycle))

@@ -17,7 +17,7 @@ module Citrine
       #   0x002B0134 : spu_sfx_voice_rr  (cycles Voices 2..21)
       SPU_SFX_POOL_BASE  = 0x00024000
       SPU_SFX_POOL_LIMIT = 0x00200000
-      SPU_SFX_HANDLE_TAG = 0x4000
+      SPU_SFX_HANDLE_TAG =     0x4000
 
       def self.emit_audio_stub(sname : String, emitter : MipsEmitter, profile : ProgramProfile?) : Bool
         case sname
@@ -100,7 +100,6 @@ module Citrine
           emitter.lw(RA, 28, SP)
           emitter.jr(RA)
           emitter.addiu(SP, SP, 32)
-
         when "Citrine_SpuUploadRaw"
           # A0 = spu_addr, A1 = src_ptr, A2 = byte_len -> V0 = 1/0
           emitter.addiu(SP, SP, -48)
@@ -199,7 +198,6 @@ module Citrine
           emitter.lw(RA, 44, SP)
           emitter.jr(RA)
           emitter.addiu(SP, SP, 48)
-
         when "Citrine_SpuVoiceControl"
           # A0=voice(1..23), A1=op(0=stop,1=play), A2=spu_addr, A3=loop_addr, 16(SP)=pitch, 20(SP)=vol -> V0=1/0
           emitter.addiu(SP, SP, -48)
@@ -243,7 +241,6 @@ module Citrine
           emitter.lw(RA, 44, SP)
           emitter.jr(RA)
           emitter.addiu(SP, SP, 48)
-
         when "Citrine_AudioPlayLbaStream"
           # A0 = start_lba, A1 = num_banks, A2 = pitch_reg -> V0 = 1
           emitter.addiu(SP, SP, -32)
@@ -286,7 +283,6 @@ module Citrine
           emitter.lw(RA, 28, SP)
           emitter.jr(RA)
           emitter.addiu(SP, SP, 32)
-
         when "Citrine_LoadSound"
           # A0 = path_str -> V0 = SFX handle (0x4001..0x4040) or 0 if not found
           # Streams Sony VAGp 48B header + ADPCM blocks from VFS/.PAK/HDD/Host into SPU2 Sound RAM!
@@ -326,7 +322,7 @@ module Citrine
           # Big-Endian data_size at +12..+15
           emitter.lbu(T0, 12, S6); emitter.sll(S4, T0, 24)
           emitter.lbu(T0, 13, S6); emitter.sll(T0, T0, 16); emitter.or_(S4, S4, T0)
-          emitter.lbu(T0, 14, S6); emitter.sll(T0, T0, 8);  emitter.or_(S4, S4, T0)
+          emitter.lbu(T0, 14, S6); emitter.sll(T0, T0, 8); emitter.or_(S4, S4, T0)
           emitter.lbu(T0, 15, S6); emitter.or_(S4, S4, T0)
           emitter.blez(S4, "lsnd_fail")
           emitter.nop
@@ -334,7 +330,7 @@ module Citrine
           # Big-Endian sample_rate at +16..+19 -> pitch_reg = (sr * 4096 + 24000) / 48000
           emitter.lbu(T0, 16, S6); emitter.sll(T1, T0, 24)
           emitter.lbu(T0, 17, S6); emitter.sll(T0, T0, 16); emitter.or_(T1, T1, T0)
-          emitter.lbu(T0, 18, S6); emitter.sll(T0, T0, 8);  emitter.or_(T1, T1, T0)
+          emitter.lbu(T0, 18, S6); emitter.sll(T0, T0, 8); emitter.or_(T1, T1, T0)
           emitter.lbu(T0, 19, S6); emitter.or_(T1, T1, T0)
           emitter.bgtz(T1, "lsnd_sr_ok")
           emitter.nop
@@ -385,7 +381,7 @@ module Citrine
           emitter.sw(T2, 56, SP)     # save aligned_size at 56(SP)
 
           # Stream S4 bytes from file offset 48 into SPU2 at S3 in 4096B chunks!
-          emitter.sw(S7, 52, SP) # save loop_flag
+          emitter.sw(S7, 52, SP)    # save loop_flag
           emitter.ori(S7, ZERO, 48) # file_off = 48
           emitter.sw(S3, 48, SP)    # save base spu_addr
 
@@ -464,7 +460,6 @@ module Citrine
           emitter.lw(RA, 92, SP)
           emitter.jr(RA)
           emitter.addiu(SP, SP, 96)
-
         when "Citrine_UnloadSound"
           # A0 = handle (0x4001..0x4040) -> V0 = 1/0
           emitter.addiu(SP, SP, -32)
@@ -540,7 +535,6 @@ module Citrine
           emitter.lw(RA, 28, SP)
           emitter.jr(RA)
           emitter.addiu(SP, SP, 32)
-
         when "Citrine_AudioGetFreeMemory"
           emitter.lui(T0, PERIPH_UPPER)
           emitter.lw(T1, 0x0130, T0)
@@ -552,7 +546,6 @@ module Citrine
           emitter.subu(V0, V0, T1)
           emitter.jr(RA)
           emitter.nop
-
         when "Citrine_PlaySound", "Citrine_PlayCDDA"
           emitter.addiu(SP, SP, -64)
           emitter.sw(RA, 60, SP)
@@ -646,7 +639,7 @@ module Citrine
           emitter.label("psnd_cas_sz_ok")
           emitter.li(T2, 32767)
           emitter.addu(T1, T1, T2)
-          emitter.srl(A1, T1, 15) # num_banks = ceil(adpcm_bytes / 32768)
+          emitter.srl(A1, T1, 15)  # num_banks = ceil(adpcm_bytes / 32768)
           emitter.addiu(A0, S1, 1) # ADPCM starts at disc_lba + 1!
           emitter.call("Citrine_AudioPlayLbaStream")
           emitter.j("psnd_ret")
@@ -677,7 +670,6 @@ module Citrine
           emitter.lw(RA, 60, SP)
           emitter.jr(RA)
           emitter.addiu(SP, SP, 64)
-
         when "Citrine_StopSound"
           emitter.addiu(SP, SP, -32)
           emitter.sw(RA, 28, SP)
@@ -713,7 +705,6 @@ module Citrine
           emitter.lw(RA, 28, SP)
           emitter.jr(RA)
           emitter.addiu(SP, SP, 32)
-
         when "Citrine_StopCDDA"
           emitter.addiu(SP, SP, -32)
           emitter.sw(RA, 28, SP)
@@ -723,7 +714,6 @@ module Citrine
           emitter.lw(RA, 28, SP)
           emitter.jr(RA)
           emitter.addiu(SP, SP, 32)
-
         when "Citrine_GetCDDAStatus"
           emitter.ori(V0, ZERO, 1)
           emitter.jr(RA)

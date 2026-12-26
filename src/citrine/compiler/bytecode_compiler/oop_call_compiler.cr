@@ -636,8 +636,16 @@ module Citrine
       end
 
       # User function or module function call: func(args...) / Mod.func(args...)
-      target_func_name = if !obj_str.empty?
-                           "#{obj_str}.#{node.name}"
+      recv_mod_t = node.obj ? infer_expr_type(node.obj) : nil
+      eff_mod_str = if recv_mod_t && @modules.has_key?(recv_mod_t)
+                      recv_mod_t
+                    elsif recv_mod_t && @modules.has_key?("Citrine::#{recv_mod_t}")
+                      "Citrine::#{recv_mod_t}"
+                    else
+                      obj_str
+                    end
+      target_func_name = if !eff_mod_str.empty?
+                           "#{eff_mod_str}.#{node.name}"
                          else
                            node.name
                          end
@@ -645,8 +653,8 @@ module Citrine
       exp_free_probe = node.args.any?(&.is_a?(Crystal::Splat)) ? expand_splat_args(node.args) : node.args
       named_free_cnt = node.named_args.try(&.size) || 0
       func_idx = nil
-      if !obj_str.empty?
-        parts = obj_str.split("::")
+      if !eff_mod_str.empty?
+        parts = eff_mod_str.split("::")
         parts.size.times do |i|
           cand_prefix = parts[i..-1].join("::")
           [".", "::"].each do |sep|
@@ -693,11 +701,12 @@ module Citrine
                    @program_defs["#{obj_str}::#{node.name}"]?
 
         effective_args = bind_call_arguments(node, def_node)
+        scratch_text_idx = non_escaping_sdk_text_arg_index(func_name)
 
         call_base = allocator.alloc_call_frame(effective_args.size + 1)
         dest_call = call_base
         effective_args.each_with_index do |arg, i|
-          arg_reg = compile_node(arg, allocator, instructions, fn)
+          arg_reg = (scratch_text_idx == i) ? compile_non_escaping_text_arg(arg, allocator, instructions, fn) : compile_node(arg, allocator, instructions, fn)
           target_reg = (dest_call + 1_u8 + i.to_u8).to_u8
           instructions << Instruction.encode_abc(Opcode::Move, target_reg, arg_reg, 0_u8)
           allocator.free_temp(arg_reg)
@@ -711,6 +720,27 @@ module Citrine
 
       instructions << Instruction.encode_load_nil(dest)
       dest
+    end
+
+    private def non_escaping_sdk_text_arg_index(func_name : String) : Int32?
+      base_fn = func_name.split('$').first
+      case base_fn
+      when "Citrine::Draw2D.text", "Draw2D.text",
+           "Citrine.draw_text_rotated",
+           "Citrine::UI.label", "UI.label",
+           "Citrine::UI.button", "UI.button",
+           "Citrine::UI.slider_float", "UI.slider_float",
+           "Citrine::UI.slider_int", "UI.slider_int",
+           "Citrine::UI.checkbox", "UI.checkbox"
+        0
+      when "Citrine::Draw2D.font_text", "Draw2D.font_text",
+           "Citrine.draw_text_ex"
+        1
+      when "Citrine::UI.panel", "UI.panel"
+        4
+      else
+        nil
+      end
     end
 
     private def is_builtin_non_class_type?(t : String?) : Bool

@@ -110,7 +110,7 @@ module Citrine
           button_msg_addrs[name] = emit_c_string(out_mem, msg)
         end
 
-        # 4. Bytecode String Constants (4-byte aligned with [byte_len : UInt32] at addr - 4)
+        # 4. Bytecode String Constants (4-byte aligned with [0x8000F005 : UInt32] at addr - 8 and [byte_len : UInt32] at addr - 4)
         const_str_addrs = Hash(Int32, UInt32).new
         dedup_strs = Hash(String, UInt32).new
 
@@ -121,6 +121,7 @@ module Citrine
           else
             align4(out_mem)
             bytes = cm.str_val.to_slice
+            out_mem.write_bytes(0x8000F005_u32, IO::ByteFormat::LittleEndian)
             out_mem.write_bytes(bytes.size.to_u32, IO::ByteFormat::LittleEndian)
             str_addr = RODATA_VADDR + out_mem.size.to_u32
             out_mem.write(bytes)
@@ -171,6 +172,7 @@ module Citrine
       private def emit_c_string(io : IO::Memory, str : String) : UInt32
         align4(io)
         bytes = str.to_slice
+        io.write_bytes(0x8000F005_u32, IO::ByteFormat::LittleEndian)
         io.write_bytes(bytes.size.to_u32, IO::ByteFormat::LittleEndian)
         addr = RODATA_VADDR + io.size.to_u32
         io.write(bytes)

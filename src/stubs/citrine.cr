@@ -159,19 +159,27 @@ struct Color
   end
 
   # Standard predefined colors.
-  White     = Color.new(255, 255, 255, 255)
-  Black     = Color.new(0, 0, 0, 255)
-  Red       = Color.new(255, 0, 0, 255)
-  Green     = Color.new(0, 255, 0, 255)
-  Blue      = Color.new(0, 0, 255, 255)
-  Yellow    = Color.new(255, 255, 0, 255)
-  Cyan      = Color.new(0, 255, 255, 255)
-  Magenta   = Color.new(255, 0, 255, 255)
-  Gray      = Color.new(128, 128, 128, 255)
-  DarkGray  = Color.new(80, 80, 80, 255)
-  LightGray = Color.new(200, 200, 200, 255)
-  Orange    = Color.new(255, 165, 0, 255)
-  Purple    = Color.new(128, 0, 128, 255)
+  White       = Color.new(255, 255, 255, 255)
+  Black       = Color.new(0, 0, 0, 255)
+  Red         = Color.new(255, 0, 0, 255)
+  Green       = Color.new(0, 255, 0, 255)
+  Blue        = Color.new(0, 0, 255, 255)
+  Yellow      = Color.new(255, 255, 0, 255)
+  Cyan        = Color.new(0, 255, 255, 255)
+  Magenta     = Color.new(255, 0, 255, 255)
+  Gray        = Color.new(128, 128, 128, 255)
+  DarkGray    = Color.new(80, 80, 80, 255)
+  LightGray   = Color.new(200, 200, 200, 255)
+  Orange      = Color.new(255, 165, 0, 255)
+  Purple      = Color.new(128, 0, 128, 255)
+  Gold        = Color.new(255, 203, 0, 255)
+  SkyBlue     = Color.new(102, 191, 255, 255)
+  RayWhite    = Color.new(245, 245, 245, 255)
+  Pink        = Color.new(255, 109, 194, 255)
+  Lime        = Color.new(0, 158, 47, 255)
+  DarkBlue    = Color.new(0, 82, 172, 255)
+  DarkGreen   = Color.new(0, 117, 44, 255)
+  Transparent = Color.new(0, 0, 0, 0)
 end
 
 # Physical DualShock 2 controller button enumeration on PlayStation 2.
@@ -570,11 +578,11 @@ module Citrine
   # Scoped 2D rendering frame block. Prepares Graphics Synthesizer frame,
   # yields the Citrine::Draw2D context, and finalizes DMA GIF packet dispatch.
   def self.draw_2d(&block : Citrine::Draw2D.class -> Nil)
-    begin_drawing
+    Citrine.begin_drawing
     begin
       yield Citrine::Draw2D
     ensure
-      end_drawing
+      Citrine.end_drawing
     end
   end
 
@@ -1369,23 +1377,34 @@ module Citrine
 
   class DiscZoneBuilder
     def place(*paths : String); end
+
     def include_files(*paths : String); end
+
     def replicate(*paths : String); end
+
     def duplicate(*paths : String); end
+
     def side_by_side(*paths : String); end
+
     def stream(*paths : String); end
   end
 
   class DiscLayoutBuilder
     def pack_by_default(enabled : Bool = true); end
+
     def default_pack(name : String); end
+
     def loose(*paths : String); end
+
     def side_by_side(*paths : String); end
+
     def replicate(path : String, across : Array(Symbol) | Array(String) = [] of Symbol); end
+
     def zone(name : Symbol | String, pack : String? = nil, &block : DiscZoneBuilder -> Nil)
       b = DiscZoneBuilder.new
       with b yield b
     end
+
     def zone(name : Symbol | String, pack : String? = nil); end
   end
 

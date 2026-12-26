@@ -277,15 +277,15 @@ module Citrine
         emitter.sw(T2, 20, SP)
         emitter.call("cio_sif_call")
         emitter.addiu(T1, S0, 0x0600)
-        emitter.lw(T2, 0, T1);  emitter.sw(T2, 0x10, S0)
-        emitter.lw(T2, 4, T1);  emitter.sw(T2, 0x14, S0)
-        emitter.lw(T2, 8, T1);  emitter.sw(T2, 0x18, S0)
+        emitter.lw(T2, 0, T1); emitter.sw(T2, 0x10, S0)
+        emitter.lw(T2, 4, T1); emitter.sw(T2, 0x14, S0)
+        emitter.lw(T2, 8, T1); emitter.sw(T2, 0x18, S0)
         emitter.lw(T2, 12, T1); emitter.sw(T2, 0x1C, S0)
         emitter.lw(T2, 16, T1); emitter.sw(T2, 0x20, S0)
         emitter.lw(T2, 20, T1); emitter.sw(T2, 0x24, S0)
         emitter.lw(T2, 24, T1); emitter.sw(T2, 0x28, S0)
         # Copy MAC bytes into Net config at 0xB0..0xB5 as well
-        emitter.lw(T2, 8, T1);  emitter.sw(T2, 0xB0, S0)
+        emitter.lw(T2, 8, T1); emitter.sw(T2, 0xB0, S0)
         emitter.lhu(T2, 12, T1); emitter.sh(T2, 0xB4, S0)
         emitter.ori(T0, ZERO, 1)
         emitter.sw(T0, 0x0C, S0)
@@ -369,7 +369,7 @@ module Citrine
         emitter.addiu(T1, T0, 0x0600) # rpc_buf
         emitter.sw(S1, 0, T1)         # lba
         emitter.ori(T2, ZERO, 1)
-        emitter.sw(T2, 4, T1)         # count = 1
+        emitter.sw(T2, 4, T1) # count = 1
 
         emitter.beqz(S3, "ssio_cmd_rd")
         emitter.nop
@@ -407,7 +407,7 @@ module Citrine
         emitter.label("ssio_do_rpc")
         emitter.addiu(A0, T0, 0x0280) # cd_cio
         emitter.move(A2, T1)
-        emitter.ori(A3, ZERO, 576)    # 64 + 512
+        emitter.ori(A3, ZERO, 576) # 64 + 512
         emitter.sw(T1, 16, SP)
         emitter.sw(A3, 20, SP)
         emitter.call("cio_sif_call")
@@ -868,8 +868,8 @@ module Citrine
         emitter.blez(A3, "cdrb_zero")
         emitter.nop
         emitter.srl(T0, A1, 11)
-        emitter.addu(S0, A0, T0)    # cur_lba = base_lba + (byte_offset >> 11)
-        emitter.andi(S1, A1, 2047)  # off_in_sec = byte_offset & 2047
+        emitter.addu(S0, A0, T0)   # cur_lba = base_lba + (byte_offset >> 11)
+        emitter.andi(S1, A1, 2047) # off_in_sec = byte_offset & 2047
         emitter.move(S2, A2)
         emitter.move(S3, A3)
         emitter.move(S4, ZERO)
@@ -1017,10 +1017,10 @@ module Citrine
         emitter.beqz(T2, "edtoc_next_sec")
         emitter.nop
         emitter.addu(T3, T0, T1)
-        emitter.lbu(T4, 0, T3)        # rec_len
+        emitter.lbu(T4, 0, T3) # rec_len
         emitter.beqz(T4, "edtoc_next_sec")
         emitter.nop
-        emitter.lbu(T5, 32, T3)       # name_len
+        emitter.lbu(T5, 32, T3) # name_len
         emitter.sltiu(T6, T5, 8)
         emitter.bnez(T6, "edtoc_rec_adv")
         emitter.nop
@@ -1036,12 +1036,12 @@ module Citrine
 
         # Found DISC.TOC! Extract unaligned LE32 extent_lba (+2..+5) and data_len (+10..+13)
         emitter.lbu(S3, 2, T3)
-        emitter.lbu(T6, 3, T3); emitter.sll(T6, T6, 8);  emitter.or_(S3, S3, T6)
+        emitter.lbu(T6, 3, T3); emitter.sll(T6, T6, 8); emitter.or_(S3, S3, T6)
         emitter.lbu(T6, 4, T3); emitter.sll(T6, T6, 16); emitter.or_(S3, S3, T6)
         emitter.lbu(T6, 5, T3); emitter.sll(T6, T6, 24); emitter.or_(S3, S3, T6)
 
         emitter.lbu(S4, 10, T3)
-        emitter.lbu(T6, 11, T3); emitter.sll(T6, T6, 8);  emitter.or_(S4, S4, T6)
+        emitter.lbu(T6, 11, T3); emitter.sll(T6, T6, 8); emitter.or_(S4, S4, T6)
         emitter.lbu(T6, 12, T3); emitter.sll(T6, T6, 16); emitter.or_(S4, S4, T6)
         emitter.lbu(T6, 13, T3); emitter.sll(T6, T6, 24); emitter.or_(S4, S4, T6)
         emitter.blez(S4, "edtoc_mark_none")
@@ -1050,7 +1050,7 @@ module Citrine
         # Allocate atomic non-GC-scanned buffer on global EE heap so DISC.TOC persists across frames/arenas
         emitter.move(A0, S4)
         emitter.call("Citrine_PointerMallocAtomic")
-        emitter.move(S2, V0)     # toc_ptr
+        emitter.move(S2, V0) # toc_ptr
 
         emitter.move(A0, S3)
         emitter.move(A1, ZERO)
@@ -1235,12 +1235,12 @@ module Citrine
         emitter.nop
 
         emitter.lui(S0, PERIPH_UPPER)
-        emitter.lw(T0, 0x0104, S0) # toc_ptr
-        emitter.lw(T1, 0x0108, S0) # entry_count
-        emitter.lw(T2, 0x010C, S0) # head_lba (last_optical_lba)
-        emitter.addiu(T3, T0, 16)  # current entry ptr
-        emitter.move(S3, ZERO)     # best_lba = 0
-        emitter.move(S4, ZERO)     # best_size = 0
+        emitter.lw(T0, 0x0104, S0)     # toc_ptr
+        emitter.lw(T1, 0x0108, S0)     # entry_count
+        emitter.lw(T2, 0x010C, S0)     # head_lba (last_optical_lba)
+        emitter.addiu(T3, T0, 16)      # current entry ptr
+        emitter.move(S3, ZERO)         # best_lba = 0
+        emitter.move(S4, ZERO)         # best_size = 0
         emitter.li(S5, 0xFFFFFFFF_u32) # best_dist = UINT32_MAX
 
         emitter.label("vfsr_scan")
@@ -1488,7 +1488,6 @@ module Citrine
         emitter.jr(RA)
         emitter.addiu(SP, SP, 48)
       end
-
     end
   end
 end

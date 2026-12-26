@@ -14,8 +14,8 @@ module Citrine
       CD_MAX_SECTORS  =   333_000_u64 # ~681 MB PS2 CD-ROM
 
       struct PlannedItem
-        property iso_path : String       # Relative ISO9660 path (e.g. "DOWNTOWN.PAK" or "SUB/CONFIG.INI")
-        property logical_path : String?  # Virtual VFS path for loose files
+        property iso_path : String      # Relative ISO9660 path (e.g. "DOWNTOWN.PAK" or "SUB/CONFIG.INI")
+        property logical_path : String? # Virtual VFS path for loose files
         property data : Bytes
         property zone_id : UInt16
         property zone_name : String

@@ -7,11 +7,8 @@ describe "PS2 Hardware Execution: Memory Card (mc0:), Optical Disc (cdrom0:), an
     host_probe_name = "tmp_hostfs_probe_#{Process.pid}_#{Random.rand(1000..9999)}.txt"
     host_probe_full = File.expand_path(host_probe_name)
 
-    # Create a blank unformatted 8 MB PS2 Memory Card image (16,384 pages x 528 bytes with ECC = 8,650,752 bytes of 0xFF)
-    File.open(mc_path, "wb") do |f|
-      chunk = Bytes.new(65536, 0xFF_u8)
-      (8_650_752 // 65536).times { f.write(chunk) }
-    end
+    # Create a blank unformatted 8 MB PS2 Memory Card image (16,384 pages x 528 bytes with valid spare ECC)
+    Citrine::Debugger::Pcsx2Bridge.create_blank_memcard_8mb(mc_path)
 
     begin
       tc = Citrine::Spec::Ps2TestCase.new("memcard_cdrom_hostfs")
@@ -104,6 +101,158 @@ describe "PS2 Hardware Execution: Memory Card (mc0:), Optical Disc (cdrom0:), an
           rescue
             sleep 0.05.seconds
           end
+        end
+      end
+    end
+  end
+
+  it "persists serialized RPG profiles and binary IEEE CRC-32 saves with embedded NUL bytes across two cold PCSX2 power cycles" do
+    mc_path = File.join(Dir.tempdir, "citrine_mc0_coldboot_spec_#{Process.pid}_#{Random.rand(1000..9999)}.ps2")
+    Citrine::Debugger::Pcsx2Bridge.create_blank_memcard_8mb(mc_path)
+
+    begin
+      # Session 1: Format blank card, write & overwrite SaveProfile slots + binary CRC-32 save
+      tc1 = Citrine::Spec::Ps2TestCase.new("mc0_coldboot_crc_s1")
+      tc1.auto_test_harness = true
+      tc1.with_memcard(mc_path)
+      tc1.source <<-CR
+        require "citrine/io"
+        require "citrine/hardware/memcard"
+
+        def crc32_bytes(buf : Bytes, len : Int32) : UInt32
+          crc = 0xFFFFFFFF_u32
+          i = 0
+          while i < len
+            crc = crc ^ buf[i].to_u32
+            bit = 0
+            while bit < 8
+              crc = ((crc & 1_u32) != 0_u32) ? ((crc >> 1) ^ 0xEDB88320_u32) : (crc >> 1)
+              bit += 1
+            end
+            i += 1
+          end
+          crc ^ 0xFFFFFFFF_u32
+        end
+
+        def profile_checksum(slot : Int32, level : Int32, gold : Int32, job : Int32, name : String) : Int32
+          ((slot * 733) + (level * 97) + (gold * 13) + (job * 251) + (name.bytesize * 199)) & 0x7FFFFF
+        end
+
+        Test.assert(MemoryCard.format(0), "s1_format_mc0")
+
+        cs1 = profile_checksum(1, 42, 99999, 1, "LYRA")
+        cs2 = profile_checksum(2, 88, 543210, 3, "SERAPH") # > 0x00500000 (.rodata range regression guard!)
+        Test.assert(MemoryCard.save("BASLUS-20900", "slot1.sav", "SLOT=1;NAME=VALEN;JOB=0;LVL=12;GOLD=1500;CS=25360", "Citrine Chronicles", 0), "s1_initial_save")
+        Test.assert(MemoryCard.save("BASLUS-20900", "slot1.sav", "SLOT=1;NAME=LYRA;JOB=1;LVL=42;GOLD=99999;CS=\#{cs1}", "Citrine Chronicles", 0), "s1_overwrite_save")
+        Test.assert(MemoryCard.save("BASLUS-20900", "slot2.sav", "SLOT=2;NAME=SERAPH;JOB=3;LVL=88;GOLD=543210;CS=\#{cs2}", "Citrine Chronicles", 0), "s1_save_high_gold_slot2")
+
+        # Binary save containing embedded 0x00 NUL bytes + 4-byte IEEE 802.3 CRC-32 trailer
+        bin = Bytes.new(68, 0_u8)
+        bin[0] = 0x43_u8
+        bin[1] = 0x00_u8
+        bin[2] = 0x53_u8
+        bin[3] = 0xFF_u8
+        k = 4
+        while k < 64
+          bin[k] = ((k * 37) & 0xFF).to_u8
+          k += 1
+        end
+        c32 = crc32_bytes(bin, 64)
+        bin[64] = (c32 & 0xFF_u32).to_u8
+        bin[65] = ((c32 >> 8) & 0xFF_u32).to_u8
+        bin[66] = ((c32 >> 16) & 0xFF_u32).to_u8
+        bin[67] = ((c32 >> 24) & 0xFF_u32).to_u8
+        Test.assert(MemoryCard.save("BASLUS-20900", "binary.dat", bin, "Citrine Chronicles", 0), "s1_save_binary_crc32")
+      CR
+      tc1.run_and_verify(timeout: 20.seconds)
+
+      # Session 2: Full PCSX2 reboot on the SAME .ps2 file — verify deserialized fields & IEEE CRC-32!
+      tc2 = Citrine::Spec::Ps2TestCase.new("mc0_coldboot_crc_s2")
+      tc2.auto_test_harness = true
+      tc2.with_memcard(mc_path)
+      tc2.source <<-CR
+        require "citrine/io"
+        require "citrine/hardware/memcard"
+
+        def crc32_bytes(buf : Bytes, len : Int32) : UInt32
+          crc = 0xFFFFFFFF_u32
+          i = 0
+          while i < len
+            crc = crc ^ buf[i].to_u32
+            bit = 0
+            while bit < 8
+              crc = ((crc & 1_u32) != 0_u32) ? ((crc >> 1) ^ 0xEDB88320_u32) : (crc >> 1)
+              bit += 1
+            end
+            i += 1
+          end
+          crc ^ 0xFFFFFFFF_u32
+        end
+
+        def profile_checksum(slot : Int32, level : Int32, gold : Int32, job : Int32, name : String) : Int32
+          ((slot * 733) + (level * 97) + (gold * 13) + (job * 251) + (name.bytesize * 199)) & 0x7FFFFF
+        end
+
+        def parse_dynamic(x) : Int32
+          x.to_i
+        end
+
+        Test.assert(MemoryCard.present?(0), "s2_mc0_present")
+        Test.assert(MemoryCard.formatted?(0), "s2_mc0_formatted")
+
+        raw = MemoryCard.load("BASLUS-20900", "slot1.sav", 0) || ""
+        fields = Hash(String, String).new
+        raw.split(";").each do |kv|
+          pair = kv.split("=")
+          fields[pair[0]] = pair[1] if pair.size == 2
+        end
+        nm = fields["NAME"]? || "VALEN"
+        jb = (fields["JOB"]? || "0").to_i
+        lvl = (fields["LVL"]? || "1").to_i
+        gld = (fields["GOLD"]? || "100").to_i
+        saved_cs = parse_dynamic(fields["CS"]? || "0")
+        expected_cs = profile_checksum(1, lvl, gld, jb, nm)
+
+        Test.assert_equal("LYRA", nm, "s2_profile_name")
+        Test.assert_equal(1, jb, "s2_profile_job")
+        Test.assert_equal(42, lvl, "s2_profile_level")
+        Test.assert_equal(99999, gld, "s2_profile_gold")
+        Test.assert_equal(expected_cs, saved_cs, "s2_profile_crc_matches")
+
+        raw2 = MemoryCard.load("BASLUS-20900", "slot2.sav", 0) || ""
+        fields2 = Hash(String, String).new
+        raw2.split(";").each do |kv|
+          pair = kv.split("=")
+          fields2[pair[0]] = pair[1] if pair.size == 2
+        end
+        nm2 = fields2["NAME"]? || "VALEN"
+        jb2 = (fields2["JOB"]? || "0").to_i
+        lvl2 = (fields2["LVL"]? || "1").to_i
+        gld2 = (fields2["GOLD"]? || "100").to_i
+        saved_cs2 = (fields2["CS"]? || "0").to_i
+        Test.assert_equal(543210, gld2, "s2_slot2_high_gold")
+        Test.assert_equal(profile_checksum(2, lvl2, gld2, jb2, nm2), saved_cs2, "s2_slot2_rodata_range_crc_matches")
+
+        if rbin = MemoryCard.load_bytes("BASLUS-20900", "binary.dat", 0)
+          Test.assert_equal(68, rbin.size, "s2_load_bytes_size_68")
+          Test.assert_equal(0x00_u8, rbin[1], "s2_embedded_nul_preserved")
+          stored_crc = rbin[64].to_u32 | (rbin[65].to_u32 << 8) | (rbin[66].to_u32 << 16) | (rbin[67].to_u32 << 24)
+          Test.assert_equal(stored_crc, crc32_bytes(rbin, 64), "s2_binary_ieee_crc32_matches")
+        else
+          Test.fail("s2_load_bytes_returned_nil")
+        end
+
+        Test.assert(MemoryCard.load_bytes("BASLUS-20900", "missing.dat", 0).nil?, "s2_load_bytes_missing_nil")
+      CR
+      tc2.run_and_verify(timeout: 20.seconds)
+    ensure
+      15.times do
+        break unless File.exists?(mc_path)
+        begin
+          File.delete(mc_path)
+          break
+        rescue
+          sleep 0.05.seconds
         end
       end
     end

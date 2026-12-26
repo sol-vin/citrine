@@ -804,13 +804,43 @@ module Citrine
       # Number & String conversions: .to_i, .to_i32, .to_i64, .to_u8, .to_u16, .to_u32, .to_u64, .to_f, .to_f32, .to_f64
       if ["to_i", "to_i8", "to_i16", "to_i32", "to_i64", "to_u8", "to_u16", "to_u32", "to_u64", "to_f", "to_f32", "to_f64"].includes?(node.name) && node.obj && node.args.empty? && !user_type_defines_method?(node.obj, node.name)
         obj_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
-        if is_string_type?(recv_inferred)
-          conv_op = ["to_f", "to_f32", "to_f64"].includes?(node.name) ? NativeId::StringToF : NativeId::StringToI
+        want_float = ["to_f", "to_f32", "to_f64"].includes?(node.name)
+        conv_op = want_float ? NativeId::StringToF : NativeId::StringToI
+        if is_string_type?(recv_inferred) || recv_inferred == "String?"
           seq_base = allocator.alloc_contiguous(1)
           instructions << Instruction.encode_abc(Opcode::Move, seq_base, obj_reg, 0_u8)
           instructions << Instruction.new(Instruction.call_native_raw(dest, seq_base, conv_op))
           allocator.free_temp(seq_base)
-        elsif ["to_f", "to_f32", "to_f64"].includes?(node.name)
+        elsif recv_inferred.nil? || recv_inferred == "Object" || recv_inferred == "Value"
+          # Polymorphic runtime check: if receiver is a String pointer (.rodata / Heap / Scratch / SPRAM),
+          # parse via StringToI / StringToF; otherwise perform numeric conversion!
+          is_str_r = allocator.alloc_temp
+          seq_chk = allocator.alloc_contiguous(2)
+          instructions << Instruction.encode_abc(Opcode::Move, seq_chk, obj_reg, 0_u8)
+          instructions << Instruction.encode_load_int((seq_chk + 1).to_u8, TypeKind::String.value)
+          instructions << Instruction.new(Instruction.call_native_raw(is_str_r, seq_chk, NativeId::TypeIsA))
+          allocator.free_temp(seq_chk)
+          allocator.free_temp((seq_chk + 1).to_u8)
+
+          j_not_str = instructions.size
+          instructions << Instruction.encode_jump_if_false(is_str_r, 0_i16)
+          allocator.free_temp(is_str_r)
+
+          seq_s = allocator.alloc_contiguous(1)
+          instructions << Instruction.encode_abc(Opcode::Move, seq_s, obj_reg, 0_u8)
+          instructions << Instruction.new(Instruction.call_native_raw(dest, seq_s, conv_op))
+          allocator.free_temp(seq_s)
+          j_done = instructions.size
+          instructions << Instruction.encode_branch(Opcode::Jump, 0_u8, 0_i16)
+
+          instructions[j_not_str] = Instruction.encode_jump_if_false(is_str_r, (instructions.size - j_not_str - 1).to_i16)
+          if want_float
+            emit_number_to_float32(dest, obj_reg, allocator, instructions)
+          else
+            emit_number_to_int32(dest, obj_reg, allocator, instructions)
+          end
+          instructions[j_done] = Instruction.encode_branch(Opcode::Jump, 0_u8, (instructions.size - j_done - 1).to_i16)
+        elsif want_float
           if is_float_type?(recv_inferred)
             instructions << Instruction.encode_abc(Opcode::Move, dest, obj_reg, 0_u8)
           elsif is_ambiguous_number_type?(recv_inferred)
@@ -839,6 +869,67 @@ module Citrine
         return dest
       end
 
+      # Scoped 2D Frame Block DSL: Citrine.draw_2d do |d| ... end / Citrine.draw do |d| ... end
+      if (node.name == "draw_2d" || node.name == "draw") && (obj_str.empty? || obj_str == "Citrine") && (d_blk = node.block)
+        cit_path = Crystal::Path.new(["Citrine"])
+        d2d_path = Crystal::Path.new(["Citrine", "Draw2D"])
+        bbody = d_blk.body.clone
+        if b_arg = d_blk.args.first?
+          bbody = bbody.transform(ModuleAliasSubstituter.new(b_arg.name, d2d_path))
+        end
+        begin_call = Crystal::Call.new(cit_path.clone, "begin_drawing")
+        end_call = Crystal::Call.new(cit_path.clone, "end_drawing")
+        guarded = Crystal::ExceptionHandler.new(bbody, nil, nil, end_call)
+        seq_expr = Crystal::Expressions.new([begin_call.as(Crystal::ASTNode), guarded.as(Crystal::ASTNode)])
+        res_r = compile_node(seq_expr, allocator, instructions, fn)
+        instructions << Instruction.encode_abc(Opcode::Move, dest, res_r, 0_u8)
+        allocator.free_temp(res_r)
+        return dest
+      end
+
+      # Scoped Immediate-Mode GL Block DSL: Citrine.gl(mode) do |gl| ... end
+      if node.name == "gl" && (obj_str.empty? || obj_str == "Citrine") && (g_blk = node.block)
+        gl_path = Crystal::Path.new(["Citrine", "GL"])
+        mode_arg = node.args.first? || Crystal::NumberLiteral.new(4)
+        bbody = g_blk.body.clone
+        if b_arg = g_blk.args.first?
+          bbody = bbody.transform(ModuleAliasSubstituter.new(b_arg.name, gl_path))
+        end
+        begin_gl = Crystal::Call.new(gl_path.clone, "begin", [mode_arg.clone])
+        end_gl = Crystal::Call.new(gl_path.clone, "end")
+        guarded = Crystal::ExceptionHandler.new(bbody, nil, nil, end_gl)
+        seq_expr = Crystal::Expressions.new([begin_gl.as(Crystal::ASTNode), guarded.as(Crystal::ASTNode)])
+        res_r = compile_node(seq_expr, allocator, instructions, fn)
+        instructions << Instruction.encode_abc(Opcode::Move, dest, res_r, 0_u8)
+        allocator.free_temp(res_r)
+        return dest
+      end
+
+      # 2D Wireframe Outline Rectangle: Citrine.draw_rectangle_lines(x, y, w, h, color)
+      if node.name == "draw_rectangle_lines" && (obj_str.empty? || obj_str == "Citrine") && node.args.size == 5
+        rx = compile_node(node.args[0], allocator, instructions, fn)
+        ry = compile_node(node.args[1], allocator, instructions, fn)
+        rw = compile_node(node.args[2], allocator, instructions, fn)
+        rh = compile_node(node.args[3], allocator, instructions, fn)
+        rc = compile_node(node.args[4], allocator, instructions, fn)
+        rx2 = allocator.alloc_temp
+        ry2 = allocator.alloc_temp
+        instructions << Instruction.encode_abc(Opcode::Add, rx2, rx, rw)
+        instructions << Instruction.encode_abc(Opcode::Add, ry2, ry, rh)
+        seq = allocator.alloc_contiguous(5)
+        [{rx, ry, rx2, ry}, {rx2, ry, rx2, ry2}, {rx2, ry2, rx, ry2}, {rx, ry2, rx, ry}].each do |(x1, y1, x2, y2)|
+          instructions << Instruction.encode_abc(Opcode::Move, seq, x1, 0_u8)
+          instructions << Instruction.encode_abc(Opcode::Move, (seq + 1).to_u8, y1, 0_u8)
+          instructions << Instruction.encode_abc(Opcode::Move, (seq + 2).to_u8, x2, 0_u8)
+          instructions << Instruction.encode_abc(Opcode::Move, (seq + 3).to_u8, y2, 0_u8)
+          instructions << Instruction.encode_abc(Opcode::Move, (seq + 4).to_u8, rc, 0_u8)
+          instructions << Instruction.new(Instruction.call_native_raw(dest, seq, NativeId::DrawLine))
+        end
+        5.times { |k| allocator.free_temp((seq + k).to_u8) }
+        [rx, ry, rw, rh, rc, rx2, ry2].each { |r| allocator.free_temp(r) }
+        return dest
+      end
+
       # Concurrency: spawn
       if (node.name == "spawn" || ((obj_str == "Citrine" || obj_str == "Fiber") && node.name == "spawn")) && node.block
         return compile_spawn(node, allocator, instructions, fn)
@@ -863,7 +954,10 @@ module Citrine
       # Native API Calls (Citrine.draw_rectangle, GL.begin, etc.)
       is_gl_obj = obj_str == "Citrine::GL" || obj_str == "GL"
       is_audio_mod = obj_str == "Audio" || obj_str == "Citrine::Audio"
-      ns_has_crystal_def = obj_str.empty? && @current_method_name != node.name && (cur_ns = @current_namespace) && @function_indices.has_key?("#{cur_ns}.#{node.name}")
+      cur_ns = @current_namespace
+      cand_ns_def = cur_ns ? @program_defs["#{cur_ns}.#{node.name}"]? : nil
+      is_empty_citrine_stub = (cur_ns == "Citrine") && (cand_ns_def.try { |d| d.body.is_a?(Crystal::Nop) } == true)
+      ns_has_crystal_def = obj_str.empty? && @current_method_name != node.name && !cur_ns.nil? && !is_empty_citrine_stub && @function_indices.has_key?("#{cur_ns}.#{node.name}")
       audio_has_crystal_def = is_audio_mod && (@function_indices.has_key?("Citrine::Audio.#{node.name}") || @function_indices.has_key?("Audio.#{node.name}"))
       is_pad_obj = obj_str == "Citrine" || (obj_str.empty? && !ns_has_crystal_def) || is_gl_obj ||
                    obj_str.ends_with?("VirtualPad") || obj_str.ends_with?("VU0") ||
@@ -898,8 +992,17 @@ module Citrine
             return dest
           end
 
-          # Compile args into sequential registers (normalizing optional tint / flip defaults for DrawTexture*)
-          arg_regs = node.args.map { |a| compile_node(a, allocator, instructions, fn) }
+          # Compile args into sequential registers (using Tier-1 Scratch fast-path for non-escaping DrawText/Log strings!)
+          non_escaping_str_arg0 = (native_id == NativeId::DrawText || native_id == NativeId::DrawTextRotated ||
+                                   native_id == NativeId::Log || native_id == NativeId::DebugLog)
+          arg_regs = [] of UInt8
+          node.args.each_with_index do |a, idx|
+            if idx == 0 && non_escaping_str_arg0
+              arg_regs << compile_non_escaping_text_arg(a, allocator, instructions, fn)
+            else
+              arg_regs << compile_node(a, allocator, instructions, fn)
+            end
+          end
           if native_id == NativeId::DrawTexture && arg_regs.size == 3
             arg_regs << emit_int32_const_reg(-1, allocator, instructions) # 0xFFFFFFFF Color::White
           elsif native_id == NativeId::DrawTextureRec && arg_regs.size == 7
@@ -923,6 +1026,13 @@ module Citrine
                        end
                        seq_base
                      end
+
+          if native_id == NativeId::EndDrawing
+            allocator.dead_temp_registers.each do |dead_r|
+              next if dead_r == dest
+              instructions << Instruction.encode_load_int(dead_r, 0_u16)
+            end
+          end
 
           # Instruction: OP_CALL_NATIVE dest, base_reg, argc | imm16: native_id
           instr_val = Instruction.call_native_raw(dest, base_reg, native_id)
