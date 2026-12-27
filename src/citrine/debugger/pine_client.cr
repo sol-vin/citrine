@@ -135,6 +135,25 @@ module Citrine
         end
       end
 
+      struct DumpBundle
+        getter label : String
+        getter rdram_path : String
+        getter spram_path : String
+        getter telemetry_before : TelemetrySnapshot
+        getter telemetry_after : TelemetrySnapshot
+        getter elapsed_seconds : Float64
+
+        def initialize(
+          @label : String,
+          @rdram_path : String,
+          @spram_path : String,
+          @telemetry_before : TelemetrySnapshot,
+          @telemetry_after : TelemetrySnapshot,
+          @elapsed_seconds : Float64,
+        )
+        end
+      end
+
       getter host : String
       getter slot : Int32
       property connect_timeout : Time::Span
@@ -148,35 +167,135 @@ module Citrine
       )
       end
 
+      private def transact_on(sock : TCPSocket, payload : Bytes) : Bytes?
+        total_req = (4 + payload.size).to_u32
+        req = Bytes.new(total_req.to_i)
+        IO::ByteFormat::LittleEndian.encode(total_req, req[0, 4])
+        req[4, payload.size].copy_from(payload)
+        sock.write(req)
+        sock.flush
+
+        hdr = Bytes.new(4)
+        sock.read_fully(hdr)
+        reply_len = IO::ByteFormat::LittleEndian.decode(UInt32, hdr)
+        return nil if reply_len < 5_u32 || reply_len > 4_194_304_u32
+
+        body_len = (reply_len - 4_u32).to_i
+        body = Bytes.new(body_len)
+        sock.read_fully(body)
+        return nil unless body[0] == IPC_OK
+        body[1, body_len - 1]
+      rescue
+        nil
+      end
+
       private def transact(payload : Bytes) : Bytes?
         sock = TCPSocket.new(@host, @slot, connect_timeout: @connect_timeout)
         begin
           sock.read_timeout = @io_timeout
           sock.write_timeout = @io_timeout
           sock.tcp_nodelay = true
-
-          total_req = (4 + payload.size).to_u32
-          req = Bytes.new(total_req.to_i)
-          IO::ByteFormat::LittleEndian.encode(total_req, req[0, 4])
-          req[4, payload.size].copy_from(payload)
-          sock.write(req)
-          sock.flush
-
-          hdr = Bytes.new(4)
-          sock.read_fully(hdr)
-          reply_len = IO::ByteFormat::LittleEndian.decode(UInt32, hdr)
-          return nil if reply_len < 5_u32 || reply_len > 4_194_304_u32
-
-          body_len = (reply_len - 4_u32).to_i
-          body = Bytes.new(body_len)
-          sock.read_fully(body)
-          return nil unless body[0] == IPC_OK
-          body[1, body_len - 1]
+          transact_on(sock, payload)
         ensure
           sock.close rescue nil
         end
       rescue
         nil
+      end
+
+      # High-throughput persistent-socket memory dump over PINE IPC.
+      # Uses packed OP_READ64 (or OP_READ32 for SPRAM) batches up to `chunk_bytes` (default 64 KB)
+      # over a single TCP connection so dumping all 32 MB of EE RDRAM completes in ~1-3 seconds.
+      def read_region_fast(
+        address : UInt32,
+        length : Int32,
+        chunk_bytes : Int32 = 65_536,
+        use_read64 : Bool = true,
+      ) : Bytes?
+        return Bytes.empty if length <= 0
+
+        sock = TCPSocket.new(@host, @slot, connect_timeout: @connect_timeout)
+        begin
+          sock.read_timeout = 8.seconds
+          sock.write_timeout = 8.seconds
+          sock.tcp_nodelay = true
+
+          out = Bytes.new(length)
+          pos = 0
+
+          while pos < length
+            chunk_len = ::Math.min(length - pos, chunk_bytes)
+            cur_addr = address &+ pos.to_u32
+            step = (use_read64 && (cur_addr & 7_u32) == 0_u32 && (chunk_len & 7) == 0) ? 8 : 4
+            op = step == 8 ? OP_READ64 : OP_READ32
+
+            if (cur_addr & 3_u32) != 0_u32 || (chunk_len & 3) != 0
+              # Fallback for unaligned tail
+              sub = read_bytes(cur_addr, chunk_len)
+              return nil unless sub
+              out[pos, chunk_len].copy_from(sub)
+              pos += chunk_len
+              next
+            end
+
+            cmd_count = chunk_len // step
+            req = Bytes.new(cmd_count * 5)
+            k = 0
+            while k < cmd_count
+              off = k * 5
+              req[off] = op
+              IO::ByteFormat::LittleEndian.encode(cur_addr &+ (k * step).to_u32, req[off + 1, 4])
+              k += 1
+            end
+
+            rep = transact_on(sock, req)
+            if rep.nil? && use_read64
+              # Retry this chunk with OP_READ32 if emulator rejects OP_READ64 on region
+              use_read64 = false
+              next
+            end
+            return nil unless rep && rep.size >= chunk_len
+            out[pos, chunk_len].copy_from(rep[0, chunk_len])
+            pos += chunk_len
+          end
+
+          out
+        ensure
+          sock.close rescue nil
+        end
+      rescue
+        nil
+      end
+
+      # Captures a complete 32 MB EE RDRAM + 16 KB SPRAM snapshot pair to `out_dir`.
+      def dump_ps2_memory(out_dir : String, label : String = "snap") : DumpBundle?
+        Dir.mkdir_p(out_dir)
+        t0 = Time.instant
+        snap_before = read_telemetry
+        return nil unless snap_before
+
+        rdram = read_region_fast(0x00000000_u32, MM::RDRAM_LIMIT.to_i32, chunk_bytes: 65_536, use_read64: true)
+        return nil unless rdram && rdram.size == MM::RDRAM_LIMIT.to_i32
+
+        spram = read_region_fast(MM::SPRAM_BASE, MM::SPRAM_SIZE.to_i32, chunk_bytes: 16_384, use_read64: false)
+        return nil unless spram && spram.size == MM::SPRAM_SIZE.to_i32
+
+        snap_after = read_telemetry || snap_before
+        elapsed = (Time.instant - t0).total_seconds
+
+        rdram_path = File.join(out_dir, "rdram_#{label}.bin")
+        spram_path = File.join(out_dir, "spram_#{label}.bin")
+        File.write(rdram_path, rdram)
+        File.write(spram_path, spram)
+
+        DumpBundle.new(
+          label: label,
+          rdram_path: rdram_path,
+          spram_path: spram_path,
+          telemetry_before: snap_before,
+          telemetry_after: snap_after,
+          elapsed_seconds: elapsed
+        )
       end
 
       def available? : Bool

@@ -15,6 +15,11 @@ require "./sound_importer"
 require "./image_importer"
 require "./cas_encoder"
 require "./cvf_encoder"
+require "./audio_dsp"
+require "./texture_conditioner"
+require "./fbx_importer"
+require "./collision_baker"
+require "./tscn_importer"
 
 module Fluorite
   module Probe

@@ -192,6 +192,13 @@ module Citrine
       when Crystal::BinaryOp
         uses_self_or_ivar?(node.left) || uses_self_or_ivar?(node.right)
       when Crystal::Call
+        if node.obj.nil? && @current_self_reg != nil && @current_class != nil
+          cname = @current_class.not_nil!.name
+          mname = node.name
+          if @program_defs.keys.any? { |k| k.starts_with?("#{cname}##{mname}$") || k == "#{cname}##{mname}" }
+            return true
+          end
+        end
         uses_self_or_ivar?(node.obj) || node.args.any? { |a| uses_self_or_ivar?(a) } || uses_self_or_ivar?(node.block.try(&.body))
       else
         false
@@ -418,7 +425,7 @@ module Citrine
         scope = raw_scope.split("::").last
         prop_key = "#{scope}::#{exp.name}"
         prop_offset = @class_prop_offsets[prop_key] ||= @class_prop_offsets.size
-        addr_val = Runtime::MemoryMap::CLASS_PROP_BASE + (prop_offset.to_u32 * 4)
+        addr_val = @class_prop_base + (prop_offset.to_u32 * 4)
         c_idx = add_constant(ConstValue.new(ConstType::Int32, int_val: addr_val.to_i32))
         instructions << Instruction.encode_ab_imm(Opcode::LoadConst, dest, c_idx.to_u16)
         dest

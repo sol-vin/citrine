@@ -177,7 +177,8 @@ module Citrine
         pine_port : Int32 = 28011,
         static_only : Bool = false,
       ) : TargetProfile
-        name = if source_path.gsub('\\', '/').includes?("examples/")
+        norm_path = source_path.gsub('\\', '/')
+        name = if norm_path.includes?("examples/") || norm_path.includes?("adv_examples/")
                  File.basename(File.dirname(source_path))
                else
                  File.basename(source_path, ".cr")

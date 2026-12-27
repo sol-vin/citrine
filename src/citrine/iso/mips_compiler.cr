@@ -27,6 +27,8 @@ module Citrine
       getter raw_instructions = [] of UInt32
       getter func_table_addr : UInt32 = 0_u32
       getter main_fn_idx : Int32? = nil
+      property overlay_mode : Bool = false
+      property extra_root_names : Array(String) = [] of String
 
       # Basic-block write-through virtual register cache in R5900 caller-saved $t5..$t7.
       # Every store still writes through to SPRAM ($fp) so GC root scanning and GDB inspection
@@ -304,6 +306,11 @@ module Citrine
         reachable = Set(Int32).new
         worklist = [m_idx]
         fin_entries.each { |(_, fidx)| worklist << fidx if fidx >= 0 && fidx < @fns.size }
+        unless @extra_root_names.empty?
+          @fns.each_with_index do |fn_m, idx|
+            worklist << idx if @extra_root_names.includes?(fn_m.name)
+          end
+        end
 
         while fn_idx = worklist.pop?
           next unless reachable.add?(fn_idx)
@@ -1150,7 +1157,8 @@ module Citrine
           when 0 # Spawn
             fib_fn = instr.imm16.to_i32
             fib_argc = (fib_fn >= 0 && fib_fn < @fns.size) ? @fns[fib_fn].argc.to_i32 : 1
-            emitter.li(A0, fib_fn)
+            tagged_fib_fn = @overlay_mode ? (fib_fn | MemoryMap::OVERLAY_FN_TAG_BIT.to_i32) : fib_fn
+            emitter.li(A0, tagged_fib_fn)
             if fib_argc <= 1
               emitter.lw(A1, ((dst.to_i32 + 1) * 4), FP)
             else

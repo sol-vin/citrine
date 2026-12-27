@@ -659,15 +659,18 @@ module Citrine
         Dir.mkdir_p(File.dirname(abs_output))
 
         {% if flag?(:windows) %}
-          # Check PCSX2 snaps directory
+          # Check PCSX2 snaps directories (both Documents/PCSX2 and portable install)
           home = Path.home
+          doc_pcsx2 = home.join("Documents", "PCSX2").to_s
+          if Dir.exists?(doc_pcsx2)
+            Dir.mkdir_p(File.join(doc_pcsx2, "snaps")) rescue nil
+          end
           snap_dirs = [
+            File.join(doc_pcsx2, "snaps"),
             "C:\\SolVinCache\\tools\\pcsx2\\snaps",
-            home.join("Documents", "PCSX2", "snaps").to_s,
             "C:\\Program Files\\PCSX2\\snaps",
-          ]
-          active_snap_dir = snap_dirs.find { |d| Dir.exists?(d) } || snap_dirs.first
-          before_snaps = Dir.glob(File.join(active_snap_dir, "*.png").gsub('\\', '/')) rescue [] of String
+          ].select { |d| Dir.exists?(d) }
+          before_snaps = snap_dirs.flat_map { |d| Dir.glob(File.join(d, "*.png").gsub('\\', '/')) rescue [] of String }
 
           script = <<-POWERSHELL
         $ErrorActionPreference = 'SilentlyContinue'
@@ -677,51 +680,97 @@ module Citrine
         using System;
         using System.Runtime.InteropServices;
         public class WinSnap {
+            public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+            [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+            [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+            [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+            [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+            [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
             [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+            [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
             [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+            [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
+            [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hWnd, ref POINT lpPoint);
             [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
-            [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, int dwExtraInfo);
+            [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
             [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+
+            public static IntPtr FindRenderWindow(uint targetPid) {
+                IntPtr best = IntPtr.Zero;
+                long bestArea = 0;
+                EnumWindows((hWnd, lParam) => {
+                    uint pid = 0;
+                    GetWindowThreadProcessId(hWnd, out pid);
+                    if (pid == targetPid && IsWindowVisible(hWnd)) {
+                        if (IsIconic(hWnd)) {
+                            ShowWindow(hWnd, 9);
+                        }
+                        RECT r;
+                        if (GetClientRect(hWnd, out r)) {
+                            long w = r.Right - r.Left;
+                            long h = r.Bottom - r.Top;
+                            long area = w * h;
+                            if (w >= 200 && h >= 200 && area > bestArea) {
+                                bestArea = area;
+                                best = hWnd;
+                            }
+                        }
+                    }
+                    return true;
+                }, IntPtr.Zero);
+                return best;
+            }
         }
         "@
-        $proc = Get-Process -Name "pcsx2-qt" -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($proc -and $proc.MainWindowHandle -ne [IntPtr]::Zero) {
-            [WinSnap]::SetForegroundWindow($proc.MainWindowHandle)
-            Start-Sleep -Milliseconds 150
-            # Send F8 via hardware keybd_event, PostMessage, and WScript.Shell
-            [WinSnap]::keybd_event(0x77, 0, 0, 0)
-            [WinSnap]::keybd_event(0x77, 0, 2, 0)
-            [WinSnap]::PostMessage($proc.MainWindowHandle, 0x0100, [IntPtr]0x77, [IntPtr]0)
-            [WinSnap]::PostMessage($proc.MainWindowHandle, 0x0101, [IntPtr]0x77, [IntPtr]0)
-            $ws = New-Object -ComObject WScript.Shell
-            $ws.AppActivate($proc.Id)
-            $ws.SendKeys('{F8}')
-            Start-Sleep -Milliseconds 800
+        [WinSnap]::SetProcessDPIAware() | Out-Null
+        $procs = Get-Process -Name "pcsx2-qt" -ErrorAction SilentlyContinue
+        $hwnd = [IntPtr]::Zero
+        foreach ($p in $procs) {
+            $cand = [WinSnap]::FindRenderWindow([uint32]$p.Id)
+            if ($cand -ne [IntPtr]::Zero) {
+                $hwnd = $cand
+                break
+            }
+        }
+        if ($hwnd -ne [IntPtr]::Zero) {
+            [WinSnap]::SetForegroundWindow($hwnd) | Out-Null
+            Start-Sleep -Milliseconds 60
+            [WinSnap]::PostMessage($hwnd, 0x0100, [IntPtr]0x77, [IntPtr]0) | Out-Null
+            [WinSnap]::PostMessage($hwnd, 0x0101, [IntPtr]0x77, [IntPtr]0) | Out-Null
+            Start-Sleep -Milliseconds 160
 
-            # GDI Capture fallback
+            # DPI-aware GDI Client-Area Capture fallback
             $rect = New-Object WinSnap+RECT
-            [WinSnap]::GetWindowRect($proc.MainWindowHandle, [ref]$rect)
-            $w = [Math]::Max(100, $rect.Right - $rect.Left)
-            $h = [Math]::Max(100, $rect.Bottom - $rect.Top)
-            $bmp = New-Object System.Drawing.Bitmap($w, $h)
-            $g = [System.Drawing.Graphics]::FromImage($bmp)
-            $g.CopyFromScreen($rect.Left, $rect.Top, 0, 0, (New-Object System.Drawing.Size($w, $h)))
-            $g.Dispose()
-            $bmp.Save($outputPath, [System.Drawing.Imaging.ImageFormat]::Png)
-            $bmp.Dispose()
+            $pt = New-Object WinSnap+POINT
+            [WinSnap]::GetClientRect($hwnd, [ref]$rect) | Out-Null
+            [WinSnap]::ClientToScreen($hwnd, [ref]$pt) | Out-Null
+            $w = $rect.Right - $rect.Left
+            $rawH = $rect.Bottom - $rect.Top
+            if ($w -ge 200 -and $rawH -ge 200) {
+                $topTrim = if ($rawH -gt 520) { 30 } else { 0 }
+                $botTrim = if ($rawH -gt 520) { 28 } else { 0 }
+                $h = [Math]::Max(100, $rawH - $topTrim - $botTrim)
+                $bmp = New-Object System.Drawing.Bitmap($w, $h)
+                $g = [System.Drawing.Graphics]::FromImage($bmp)
+                $g.CopyFromScreen($pt.X, $pt.Y + $topTrim, 0, 0, (New-Object System.Drawing.Size($w, $h)))
+                $g.Dispose()
+                $bmp.Save($outputPath, [System.Drawing.Imaging.ImageFormat]::Png)
+                $bmp.Dispose()
+            }
         }
         POWERSHELL
 
           Process.run("powershell", ["-NoProfile", "-Command", "$outputPath = '#{abs_output.gsub('\'', "''")}'; " + script], env: {"LIB" => ""}) rescue nil
 
-          # If F8 produced a native GS framebuffer snapshot in snaps/, use that high-res file!
-          8.times do
-            after_snaps = (Dir.glob(File.join(active_snap_dir, "*.png").gsub('\\', '/')) rescue [] of String) - before_snaps
+          # If F8 produced a native GS framebuffer snapshot in snaps/, prefer that file!
+          2.times do
+            current_snaps = snap_dirs.flat_map { |d| Dir.glob(File.join(d, "*.png").gsub('\\', '/')) rescue [] of String }
+            after_snaps = current_snaps - before_snaps
             if newest = after_snaps.last?
               FileUtils.cp(newest, abs_output) rescue nil
               break
             end
-            sleep 0.25.seconds
+            sleep 0.10.seconds
           end
         {% end %}
 

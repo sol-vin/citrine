@@ -437,6 +437,86 @@ module Citrine
           emit_usb_key_query_body(emitter)
         when "Citrine_UsbMouseQuery"
           emit_usb_mouse_query_body(emitter)
+        when "Citrine_RtcSeed"
+          # A0 = force_refresh (0=use cached Mechacon RTC + live EE timers, !=0=re-query CIO.IRX CMD_READ_RTC) -> V0 = non-zero UInt32 seed
+          emitter.addiu(SP, SP, -48)
+          emitter.sw(RA, 44, SP)
+          emitter.sw(S0, 40, SP)
+          emitter.sw(S1, 36, SP)
+          emitter.lui(S0, PERIPH_UPPER)
+          emitter.lw(S1, 0x003C, S0) # cached IOP RTC base seed
+          emitter.bnez(A0, "rtcs_do_query")
+          emitter.nop
+          emitter.bnez(S1, "rtcs_mix_ee")
+          emitter.nop
+
+          emitter.label("rtcs_do_query")
+          emitter.call("cio_ensure_cio")
+          emitter.beqz(V0, "rtcs_fallback_init")
+          emitter.nop
+          emitter.addiu(T0, S0, 0x0600)
+          emitter.sw(ZERO, 0, T0)
+          emitter.sw(ZERO, 4, T0)
+          emitter.addiu(A0, S0, 0x0280) # cd_cio
+          emitter.ori(A1, ZERO, CitrineIoIrxBuilder::CMD_READ_RTC)
+          emitter.move(A2, T0)
+          emitter.ori(A3, ZERO, 32)
+          emitter.sw(T0, 16, SP)
+          emitter.ori(T1, ZERO, 32)
+          emitter.sw(T1, 20, SP)
+          emitter.call("cio_sif_call")
+          emitter.lw(S1, 0x0604, S0)
+          emitter.bnez(S1, "rtcs_store_base")
+          emitter.nop
+
+          emitter.label("rtcs_fallback_init")
+          emitter.li(S1, 0x9E3779B9_u32)
+
+          emitter.label("rtcs_store_base")
+          emitter.sw(S1, 0x003C, S0)
+
+          emitter.label("rtcs_mix_ee")
+          # Mix Mechacon RTC seed (S1) with EE COP0 Count ($9), H-Blank Timer1 (0x10000800),
+          # GS_CSR (0x12001000), SPRAM_FRAME_COUNTER (0x70000004), and SPRAM_ENTROPY_POOL (0x700000E0)
+          emitter.emit((0x10_u32 << 26) | (2_u32 << 16) | (9_u32 << 11)) # mfc0 V0, $9
+          emitter.xor_(V0, V0, S1)
+          emitter.lui(T1, 0x1000)
+          emitter.lw(T2, 0x0800, T1) # T1_COUNT (H-Blank)
+          emitter.sll(T3, T2, 11)
+          emitter.xor_(V0, V0, T3)
+          emitter.xor_(V0, V0, T2)
+          emitter.lui(T1, 0x1200)
+          emitter.lw(T2, 0x1000, T1) # GS_CSR
+          emitter.xor_(V0, V0, T2)
+          emitter.lui(T0, 0x7000)
+          emitter.lw(T2, 0x0004, T0) # SPRAM_FRAME_COUNTER
+          emitter.lw(T3, 0x00E0, T0) # SPRAM_ENTROPY_POOL
+          emitter.addu(T3, T3, V0)
+          emitter.addu(T3, T3, T2)
+          emitter.li(T4, 0x9E3779B9_u32)
+          emitter.addu(T3, T3, T4)
+          emitter.srl(T5, T3, 16)
+          emitter.xor_(T5, T3, T5)
+          emitter.li(T4, 0x85EBCA6B_u32)
+          emitter.multu(T5, T4)
+          emitter.mflo(T5)
+          emitter.srl(T6, T5, 13)
+          emitter.xor_(T5, T5, T6)
+          emitter.li(T4, 0xC2B2AE35_u32)
+          emitter.multu(T5, T4)
+          emitter.mflo(T5)
+          emitter.srl(T6, T5, 16)
+          emitter.xor_(V0, T5, T6)
+          emitter.bnez(V0, "rtcs_ret_ok")
+          emitter.nop
+          emitter.li(V0, 0x748FEA9B_u32)
+          emitter.label("rtcs_ret_ok")
+          emitter.sw(V0, 0x00E0, T0)
+          emitter.lw(S1, 36, SP)
+          emitter.lw(S0, 40, SP)
+          emitter.lw(RA, 44, SP)
+          emitter.jr(RA)
+          emitter.addiu(SP, SP, 48)
         else
           return emit_network_stub(sname, emitter, profile)
         end

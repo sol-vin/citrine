@@ -641,14 +641,14 @@ module Citrine
           emitter.label("sbfs_fallback_heap")
           emitter.jump("Citrine_StrBufFinishHeap")
           emitter.nop
-        when "Citrine_StringSplit" # A0 = str, A1 = delim -> V0 = Array(String)
-          emitter.addiu(SP, SP, -48)
-          emitter.sw(RA, 44, SP)
-          emitter.sw(S0, 40, SP) # cur_str
-          emitter.sw(S1, 36, SP) # delim
-          emitter.sw(S2, 32, SP) # result_arr
-          emitter.sw(S3, 28, SP) # delim_len
-          emitter.sw(S4, 24, SP) # seg_end
+        when "Citrine_StringSplit" # A0 = str, A1 = delim (String ptr, ASCII Char 1..255, or 0 for ' ') -> V0 = Array(String)
+          emitter.addiu(SP, SP, -64)
+          emitter.sw(RA, 60, SP)
+          emitter.sw(S0, 56, SP) # cur_str
+          emitter.sw(S1, 52, SP) # delim
+          emitter.sw(S2, 48, SP) # result_arr
+          emitter.sw(S3, 44, SP) # delim_len
+          emitter.sw(S4, 40, SP) # seg_end
           emitter.sw(A0, 16, SP) # keep 16B-aligned base str rooted across Citrine_StringAlloc
 
           emitter.move(S0, A0)
@@ -662,11 +662,24 @@ module Citrine
           emitter.bnez(T1, "split_ret")
           emitter.nop
 
-          # Measure delim_len in S3 (default 1 space if S1 < 0x00100000)
+          # Measure delim_len in S3 (if S1 < 0x00100000, treat 0 as ' ' and 1..255 as 1-byte Char delimiter!)
           emitter.move(S3, ZERO)
           emitter.sltu(T1, S1, T0)
-          emitter.bnez(T1, "split_ret")
+          emitter.beqz(T1, "split_measure_ptr")
           emitter.nop
+          emitter.andi(T2, S1, 0xFF)
+          emitter.bnez(T2, "split_char_ready")
+          emitter.nop
+          emitter.ori(T2, ZERO, 0x20) # default ' '
+          emitter.label("split_char_ready")
+          emitter.sb(T2, 24, SP)
+          emitter.sb(ZERO, 25, SP)
+          emitter.addiu(S1, SP, 24)
+          emitter.ori(S3, ZERO, 1)
+          emitter.jump("split_seg_loop")
+          emitter.nop
+
+          emitter.label("split_measure_ptr")
           emitter.move(T2, S1)
           emitter.label("split_dlen_loop")
           emitter.lbu(T3, 0, T2)
@@ -769,14 +782,14 @@ module Citrine
 
           emitter.label("split_ret")
           emitter.move(V0, S2)
-          emitter.lw(S4, 24, SP)
-          emitter.lw(S3, 28, SP)
-          emitter.lw(S2, 32, SP)
-          emitter.lw(S1, 36, SP)
-          emitter.lw(S0, 40, SP)
-          emitter.lw(RA, 44, SP)
+          emitter.lw(S4, 40, SP)
+          emitter.lw(S3, 44, SP)
+          emitter.lw(S2, 48, SP)
+          emitter.lw(S1, 52, SP)
+          emitter.lw(S0, 56, SP)
+          emitter.lw(RA, 60, SP)
           emitter.jr(RA)
-          emitter.addiu(SP, SP, 48)
+          emitter.addiu(SP, SP, 64)
         when "Citrine_StringByteAt" # A0 = str, A1 = idx -> V0 = byte (0 if out of bounds)
           emitter.lui(T0, 0x0010)
           emitter.sltu(T1, A0, T0)

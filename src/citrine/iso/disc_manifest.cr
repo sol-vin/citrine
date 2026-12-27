@@ -29,19 +29,26 @@ module Citrine
       property name : String
       property zone_id : UInt16
       property pack_name : String?
+      property contiguous : Bool = false
+      property overlay_target : String? = nil
       property place_patterns : Array(String) = [] of String
       property replicate_patterns : Array(String) = [] of String
+      property stream_patterns : Array(String) = [] of String
       property side_by_side_items : Array(String) = [] of String
 
-      def initialize(@name : String, @zone_id : UInt16, @pack_name : String? = nil)
+      def initialize(@name : String, @zone_id : UInt16, @pack_name : String? = nil, @contiguous : Bool = false)
       end
     end
 
+    record OverlaySpec, id : UInt16, target_name : String, source_path : String
+
     class DiscManifest
       property assets : Array(DiscAsset) = [] of DiscAsset
+      property overlays : Array(OverlaySpec) = [] of OverlaySpec
       property media_type : Symbol = :dvd # :cd (700 MB) or :dvd (4.70 GB)
       property pack_by_default : Bool = true
       property default_pack_name : String = "ASSETS.PAK"
+      property require_contiguous_zones : Bool = false
       property zones : Array(DiscZoneSpec) = [] of DiscZoneSpec
       property side_by_side_groups : Array(Array(String)) = [] of Array(String)
       property loose_patterns : Array(String) = [] of String
@@ -59,11 +66,13 @@ module Citrine
 
       def clear
         @assets.clear
+        @overlays.clear
         @zones.clear
         @side_by_side_groups.clear
         @loose_patterns.clear
         @pack_by_default = true
         @default_pack_name = "ASSETS.PAK"
+        @require_contiguous_zones = false
       end
 
       def ensure_zone(name : String, pack_name : String? = nil) : DiscZoneSpec
@@ -93,6 +102,18 @@ module Citrine
       def add_loose_pattern(pattern : String)
         p = pattern.strip
         @loose_patterns << p unless p.empty? || @loose_patterns.includes?(p)
+      end
+
+      def add_overlay(id : Int32 | UInt16, target_name : String, source_path : String) : OverlaySpec
+        uid = id.to_u16
+        clean_target = target_name.gsub('\\', '/').lstrip('/')
+        spec = OverlaySpec.new(uid, clean_target, source_path)
+        if idx = @overlays.index { |o| o.id == uid || o.target_name.downcase == clean_target.downcase }
+          @overlays[idx] = spec
+        else
+          @overlays << spec
+        end
+        spec
       end
 
       def has_file?(name : String) : Bool

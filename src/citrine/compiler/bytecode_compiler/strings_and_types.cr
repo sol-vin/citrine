@@ -241,6 +241,7 @@ module Citrine
         when "rotate"                         then return NativeId::GLRotate
         when "scale"                          then return NativeId::GLScale
         when "load_identity"                  then return NativeId::GLLoadIdentity
+        when "state_control"                  then return NativeId::GLStateControl
         end
       end
 
@@ -273,6 +274,7 @@ module Citrine
       when "gl_rotate"                                                                                                    then NativeId::GLRotate
       when "gl_scale"                                                                                                     then NativeId::GLScale
       when "gl_load_identity"                                                                                             then NativeId::GLLoadIdentity
+      when "gl_state_control"                                                                                             then NativeId::GLStateControl
       when "draw_text"                                                                                                    then NativeId::DrawText
       when "load_texture"                                                                                                 then NativeId::LoadTexture
       when "unload_texture"                                                                                               then NativeId::UnloadTexture
@@ -314,6 +316,7 @@ module Citrine
       when "play_lba_stream"                                                                                              then NativeId::AudioPlayLbaStream
       when "vfs_control"                                                                                                  then NativeId::VfsControl
       when "cdvd_read_sectors"                                                                                            then NativeId::CdvdReadSectors
+      when "fs_size"                                                                                                      then NativeId::FsSize
       when "fs_read_chunk"                                                                                                then NativeId::FsReadChunk
       when "free_memory", "get_free_memory"                                                                               then NativeId::AudioGetFreeMemory
       when "compute_dispatch", "dispatch"                                                                                 then NativeId::ComputeDispatch
@@ -339,6 +342,19 @@ module Citrine
       when "panic"                                                                                                        then NativeId::Panic
       when "batch_transform_points", "vu0_batch_transform"                                                                then NativeId::VU0BatchTransform
       when "batch_dot_product", "vu0_batch_dot"                                                                           then NativeId::VU0BatchDot
+      when "verlet_integrate_soa", "vu0_verlet_integrate"                                                                 then NativeId::VU0VerletIntegrate
+      when "spatial_grid_step", "vu0_spatial_grid_step"                                                                   then NativeId::SpatialGridStep
+      when "verlet_3d_integrate", "vu0_verlet_3d_integrate"                                                               then NativeId::VU0Verlet3DIntegrate
+      when "verlet_3d_solve_constraints", "vu0_verlet_3d_constraints"                                                     then NativeId::Verlet3DSolveConstraints
+      when "particle_step_3d", "vu0_particle_step_3d"                                                                     then NativeId::VU0ParticleStep3D
+      when "flush_particles_3d", "gs_flush_particles_3d"                                                                  then NativeId::GSFlushParticles3D
+      when "set_blend_mode"                                                                                               then NativeId::SetBlendMode
+      when "clear_depth_buffer"                                                                                           then NativeId::ClearDepthBuffer
+      when "draw_batch_3d", "gs_draw_batch_3d"                                                                            then NativeId::GSDrawBatch3D
+      when "draw_tex_batch_3d", "gs_draw_tex_batch_3d"                                                                    then NativeId::GSDrawTexBatch3D
+      when "overlay_load"                                                                                                 then NativeId::OverlayLoad
+      when "overlay_unload"                                                                                               then NativeId::OverlayUnload
+      when "overlay_call"                                                                                                 then NativeId::OverlayCall
       when "play_cdda_track", "play_cdda", "play_stream", "play_music"                                                    then NativeId::AudioPlayCDDA
       when "stop_cdda", "stop_stream", "stop_music"                                                                       then NativeId::AudioStopCDDA
       when "pause_stream", "pause_music"                                                                                  then NativeId::AudioPauseStream
@@ -347,6 +363,7 @@ module Citrine
       when "set_volume", "set_audio_volume", "set_cdda_volume", "set_stream_volume", "set_music_volume", "master_volume=" then NativeId::AudioSetVolume
       when "seek_stream", "stream_seek", "seek_music"                                                                     then NativeId::AudioSeekStream
       when "cpu_cycles", "cycles", "get_cycles", "cpu_cycle_count"                                                        then NativeId::CpuCycleCount
+      when "rtc_seed"                                                                                                     then NativeId::RtcSeed
       when "cdvd_seek_entropy", "seek_entropy"                                                                            then NativeId::CdvdSeekEntropy
       else                                                                                                                     nil
       end
@@ -404,6 +421,124 @@ module Citrine
       end
     end
 
+    # Recursively evaluates compile-time constant AST expressions (literals, nested paths,
+    # parenthesized expressions, unary/binary arithmetic & bitwise ops, and Color.new).
+    private def eval_constant_ast(ast_node : Crystal::ASTNode, depth : Int32 = 0) : ConstValue?
+      return nil if depth > 16
+      case ast_node
+      when Crystal::NumberLiteral
+        clean_str = ast_node.value.gsub("_", "")
+        if clean_str.includes?(".") || ast_node.kind == :f32 || ast_node.kind == :f64
+          ConstValue.new(ConstType::Float32, float_val: clean_str.to_f32)
+        elsif clean_str.starts_with?("0x") || clean_str.starts_with?("0X")
+          val_u64 = clean_str[2..-1].to_u64?(16) || 0_u64
+          ConstValue.new(ConstType::Int32, int_val: val_u64.to_i32!, uint_val: val_u64.to_u32!)
+        elsif clean_str.starts_with?("-")
+          val_i64 = clean_str.to_i64? || 0_i64
+          ConstValue.new(ConstType::Int32, int_val: val_i64.to_i32!, uint_val: val_i64.to_u32!)
+        else
+          val_u64 = clean_str.to_u64? || 0_u64
+          ConstValue.new(ConstType::Int32, int_val: val_u64.to_i32!, uint_val: val_u64.to_u32!)
+        end
+      when Crystal::StringLiteral
+        ConstValue.new(ConstType::String, str_val: ast_node.value)
+      when Crystal::BoolLiteral
+        ConstValue.new(ConstType::Bool, int_val: ast_node.value ? 1 : 0)
+      when Crystal::Path
+        resolve_constant_path(ast_node)
+      when Crystal::Expressions
+        return eval_constant_ast(ast_node.expressions.first, depth + 1) if ast_node.expressions.size == 1
+        nil
+      when Crystal::Call
+        if ast_node.name == "new" && ast_node.obj.to_s.ends_with?("Color")
+          parse_u8 = ->(n : Crystal::ASTNode?) : UInt8 {
+            if n && (cv = eval_constant_ast(n, depth + 1)) && cv.type == ConstType::Int32
+              (cv.int_val & 0xFF).to_u8
+            else
+              0_u8
+            end
+          }
+          r = parse_u8.call(ast_node.args[0]?)
+          g = parse_u8.call(ast_node.args[1]?)
+          b = parse_u8.call(ast_node.args[2]?)
+          a = ast_node.args.size >= 4 ? parse_u8.call(ast_node.args[3]?) : 255_u8
+          return ConstValue.new(ConstType::Color, uint_val: ColorVal.new(r, g, b, a).to_u32)
+        end
+
+        obj = ast_node.obj
+        return nil unless obj
+        lhs = eval_constant_ast(obj, depth + 1)
+        return nil unless lhs
+
+        # Unary operators: -x, +x, ~x
+        if ast_node.args.empty?
+          case ast_node.name
+          when "-"
+            if lhs.type == ConstType::Float32
+              return ConstValue.new(ConstType::Float32, float_val: -lhs.float_val)
+            elsif lhs.type == ConstType::Int32
+              nv = -lhs.int_val
+              return ConstValue.new(ConstType::Int32, int_val: nv, uint_val: nv.to_u32!)
+            end
+          when "+"
+            return lhs
+          when "~"
+            if lhs.type == ConstType::Int32
+              nv = ~lhs.int_val
+              return ConstValue.new(ConstType::Int32, int_val: nv, uint_val: nv.to_u32!)
+            end
+          when "to_f32", "to_f"
+            fv = lhs.type == ConstType::Float32 ? lhs.float_val : lhs.int_val.to_f32
+            return ConstValue.new(ConstType::Float32, float_val: fv)
+          when "to_i32", "to_i"
+            iv = lhs.type == ConstType::Float32 ? lhs.float_val.to_i32 : lhs.int_val
+            return ConstValue.new(ConstType::Int32, int_val: iv, uint_val: iv.to_u32!)
+          end
+          return nil
+        end
+
+        # Binary arithmetic & bitwise operators
+        return nil unless ast_node.args.size == 1
+        rhs = eval_constant_ast(ast_node.args[0], depth + 1)
+        return nil unless rhs
+
+        is_flt = (lhs.type == ConstType::Float32 || rhs.type == ConstType::Float32)
+        if is_flt
+          lf = lhs.type == ConstType::Float32 ? lhs.float_val : lhs.int_val.to_f32
+          rf = rhs.type == ConstType::Float32 ? rhs.float_val : rhs.int_val.to_f32
+          res_f = case ast_node.name
+                  when "+" then lf + rf
+                  when "-" then lf - rf
+                  when "*" then lf * rf
+                  when "/" then rf != 0.0_f32 ? (lf / rf) : 0.0_f32
+                  else          return nil
+                  end
+          return ConstValue.new(ConstType::Float32, float_val: res_f)
+        elsif lhs.type == ConstType::Int32 && rhs.type == ConstType::Int32
+          li = lhs.int_val
+          ri = rhs.int_val
+          res_i = case ast_node.name
+                  when "+"  then li &+ ri
+                  when "-"  then li &- ri
+                  when "*"  then li &* ri
+                  when "//" then ri != 0 ? (li // ri) : 0
+                  when "/"  then return ConstValue.new(ConstType::Float32, float_val: ri != 0 ? (li.to_f32 / ri.to_f32) : 0.0_f32)
+                  when "%"  then ri != 0 ? (li % ri) : 0
+                  when "<<" then li << ri
+                  when ">>" then li >> ri
+                  when "&"  then li & ri
+                  when "|"  then li | ri
+                  when "^"  then li ^ ri
+                  else           return nil
+                  end
+          return ConstValue.new(ConstType::Int32, int_val: res_i, uint_val: res_i.to_u32!)
+        end
+        nil
+      else
+        nil
+      end
+    end
+
     private def resolve_constant_path(node : Crystal::Path) : ConstValue
       if node.names.size >= 2
         ename = node.names[0...-1].join("::")
@@ -448,54 +583,52 @@ module Citrine
 
       lookup_candidates.each do |cand|
         if ast_node = @program_constants[cand]?
-          if ast_node.is_a?(Crystal::NumberLiteral)
-            clean_str = ast_node.value.gsub("_", "")
-            if clean_str.includes?(".")
-              return ConstValue.new(ConstType::Float32, float_val: clean_str.to_f32)
-            elsif clean_str.starts_with?("0x") || clean_str.starts_with?("0X")
-              val_u64 = clean_str[2..-1].to_u64?(16) || 0_u64
-              return ConstValue.new(ConstType::Int32, int_val: val_u64.to_i32!, uint_val: val_u64.to_u32!)
-            elsif clean_str.starts_with?("-")
-              val_i64 = clean_str.to_i64? || 0_i64
-              return ConstValue.new(ConstType::Int32, int_val: val_i64.to_i32!, uint_val: val_i64.to_u32!)
-            else
-              val_u64 = clean_str.to_u64? || 0_u64
-              return ConstValue.new(ConstType::Int32, int_val: val_u64.to_i32!, uint_val: val_u64.to_u32!)
-            end
-          elsif ast_node.is_a?(Crystal::StringLiteral)
-            return ConstValue.new(ConstType::String, str_val: ast_node.value)
-          elsif ast_node.is_a?(Crystal::BoolLiteral)
-            return ConstValue.new(ConstType::Bool, int_val: ast_node.value ? 1 : 0)
-          elsif ast_node.is_a?(Crystal::Path)
-            return resolve_constant_path(ast_node)
+          if evaluated = eval_constant_ast(ast_node)
+            return evaluated
           end
         end
       end
       case str
-      when "GL::POINTS", "GLMode::Points", "Citrine::GL::POINTS", "Citrine::GL::Mode::Points"                               then ConstValue.new(ConstType::Int32, int_val: 0)
-      when "GL::LINES", "GLMode::Lines", "Citrine::GL::LINES", "Citrine::GL::Mode::Lines"                                   then ConstValue.new(ConstType::Int32, int_val: 1)
-      when "GL::LINE_STRIP", "GLMode::LineStrip", "Citrine::GL::LINE_STRIP", "Citrine::GL::Mode::LineStrip"                 then ConstValue.new(ConstType::Int32, int_val: 2)
-      when "GL::LINE_LOOP", "GLMode::LineLoop", "Citrine::GL::LINE_LOOP", "Citrine::GL::Mode::LineLoop"                     then ConstValue.new(ConstType::Int32, int_val: 3)
-      when "GL::TRIANGLES", "GLMode::Triangles", "Citrine::GL::TRIANGLES", "Citrine::GL::Mode::Triangles"                   then ConstValue.new(ConstType::Int32, int_val: 4)
-      when "GL::TRIANGLE_STRIP", "GLMode::TriangleStrip", "Citrine::GL::TRIANGLE_STRIP", "Citrine::GL::Mode::TriangleStrip" then ConstValue.new(ConstType::Int32, int_val: 5)
-      when "GL::TRIANGLE_FAN", "GLMode::TriangleFan", "Citrine::GL::TRIANGLE_FAN", "Citrine::GL::Mode::TriangleFan"         then ConstValue.new(ConstType::Int32, int_val: 6)
-      when "GL::QUADS", "GLMode::Quads", "Citrine::GL::QUADS", "Citrine::GL::Mode::Quads"                                   then ConstValue.new(ConstType::Int32, int_val: 7)
-      when "Button::Cross", "Citrine::Button::Cross"                                                                        then ConstValue.new(ConstType::Int32, int_val: Button::Cross.value.to_i32)
-      when "Button::Circle", "Citrine::Button::Circle"                                                                      then ConstValue.new(ConstType::Int32, int_val: Button::Circle.value.to_i32)
-      when "Button::Square", "Citrine::Button::Square"                                                                      then ConstValue.new(ConstType::Int32, int_val: Button::Square.value.to_i32)
-      when "Button::Triangle", "Citrine::Button::Triangle"                                                                  then ConstValue.new(ConstType::Int32, int_val: Button::Triangle.value.to_i32)
-      when "Button::Up", "Citrine::Button::Up"                                                                              then ConstValue.new(ConstType::Int32, int_val: Button::Up.value.to_i32)
-      when "Button::Down", "Citrine::Button::Down"                                                                          then ConstValue.new(ConstType::Int32, int_val: Button::Down.value.to_i32)
-      when "Button::Left", "Citrine::Button::Left"                                                                          then ConstValue.new(ConstType::Int32, int_val: Button::Left.value.to_i32)
-      when "Button::Right", "Citrine::Button::Right"                                                                        then ConstValue.new(ConstType::Int32, int_val: Button::Right.value.to_i32)
-      when "Button::L1", "Citrine::Button::L1"                                                                              then ConstValue.new(ConstType::Int32, int_val: Button::L1.value.to_i32)
-      when "Button::R1", "Citrine::Button::R1"                                                                              then ConstValue.new(ConstType::Int32, int_val: Button::R1.value.to_i32)
-      when "Button::L2", "Citrine::Button::L2"                                                                              then ConstValue.new(ConstType::Int32, int_val: Button::L2.value.to_i32)
-      when "Button::R2", "Citrine::Button::R2"                                                                              then ConstValue.new(ConstType::Int32, int_val: Button::R2.value.to_i32)
-      when "Button::L3", "Citrine::Button::L3"                                                                              then ConstValue.new(ConstType::Int32, int_val: Button::L3.value.to_i32)
-      when "Button::R3", "Citrine::Button::R3"                                                                              then ConstValue.new(ConstType::Int32, int_val: Button::R3.value.to_i32)
-      when "Button::Start", "Citrine::Button::Start"                                                                        then ConstValue.new(ConstType::Int32, int_val: Button::Start.value.to_i32)
-      when "Button::Select", "Citrine::Button::Select"                                                                      then ConstValue.new(ConstType::Int32, int_val: Button::Select.value.to_i32)
+      when "GL::POINTS", "GLMode::Points", "Citrine::GL::POINTS", "Citrine::GL::Mode::Points"                                 then ConstValue.new(ConstType::Int32, int_val: 0)
+      when "GL::LINES", "GLMode::Lines", "Citrine::GL::LINES", "Citrine::GL::Mode::Lines"                                     then ConstValue.new(ConstType::Int32, int_val: 1)
+      when "GL::LINE_STRIP", "GLMode::LineStrip", "Citrine::GL::LINE_STRIP", "Citrine::GL::Mode::LineStrip"                   then ConstValue.new(ConstType::Int32, int_val: 2)
+      when "GL::LINE_LOOP", "GLMode::LineLoop", "Citrine::GL::LINE_LOOP", "Citrine::GL::Mode::LineLoop"                       then ConstValue.new(ConstType::Int32, int_val: 3)
+      when "GL::TRIANGLES", "GLMode::Triangles", "Citrine::GL::TRIANGLES", "Citrine::GL::Mode::Triangles"                     then ConstValue.new(ConstType::Int32, int_val: 4)
+      when "GL::TRIANGLE_STRIP", "GLMode::TriangleStrip", "Citrine::GL::TRIANGLE_STRIP", "Citrine::GL::Mode::TriangleStrip"   then ConstValue.new(ConstType::Int32, int_val: 5)
+      when "GL::TRIANGLE_FAN", "GLMode::TriangleFan", "Citrine::GL::TRIANGLE_FAN", "Citrine::GL::Mode::TriangleFan"           then ConstValue.new(ConstType::Int32, int_val: 6)
+      when "GL::QUADS", "GLMode::Quads", "Citrine::GL::QUADS", "Citrine::GL::Mode::Quads"                                     then ConstValue.new(ConstType::Int32, int_val: 7)
+      when "GL::CULL_NONE", "Citrine::GL::CULL_NONE", "CullMode::None", "Citrine::CullMode::None"                             then ConstValue.new(ConstType::Int32, int_val: 0)
+      when "GL::CULL_BACK", "Citrine::GL::CULL_BACK", "CullMode::Back", "Citrine::CullMode::Back"                             then ConstValue.new(ConstType::Int32, int_val: 1)
+      when "GL::CULL_FRONT", "Citrine::GL::CULL_FRONT", "CullMode::Front", "Citrine::CullMode::Front"                         then ConstValue.new(ConstType::Int32, int_val: 2)
+      when "BlendMode::Opaque", "Citrine::BlendMode::Opaque", "GL::BLEND_NONE", "Citrine::GL::BLEND_NONE"                     then ConstValue.new(ConstType::Int32, int_val: 0)
+      when "BlendMode::Alpha", "Citrine::BlendMode::Alpha", "GL::BLEND_ALPHA", "Citrine::GL::BLEND_ALPHA"                     then ConstValue.new(ConstType::Int32, int_val: 1)
+      when "BlendMode::Additive", "Citrine::BlendMode::Additive", "GL::BLEND_ADD", "Citrine::GL::BLEND_ADD"                   then ConstValue.new(ConstType::Int32, int_val: 2)
+      when "BlendMode::Subtractive", "Citrine::BlendMode::Subtractive", "GL::BLEND_SUBTRACT", "Citrine::GL::BLEND_SUBTRACT"   then ConstValue.new(ConstType::Int32, int_val: 3)
+      when "BlendMode::FixedMix", "Citrine::BlendMode::FixedMix", "GL::BLEND_FIXED", "Citrine::GL::BLEND_FIXED"               then ConstValue.new(ConstType::Int32, int_val: 4)
+      when "BlendMode::DestAlpha", "Citrine::BlendMode::DestAlpha", "GL::BLEND_DEST_ALPHA", "Citrine::GL::BLEND_DEST_ALPHA"   then ConstValue.new(ConstType::Int32, int_val: 5)
+      when "BlendMode::PureAdd", "Citrine::BlendMode::PureAdd", "GL::BLEND_PURE_ADD", "Citrine::GL::BLEND_PURE_ADD"           then ConstValue.new(ConstType::Int32, int_val: 6)
+      when "BlendMode::Difference", "Citrine::BlendMode::Difference", "GL::BLEND_DIFFERENCE", "Citrine::GL::BLEND_DIFFERENCE" then ConstValue.new(ConstType::Int32, int_val: 7)
+      when "GL::GS_CS", "Citrine::GL::GS_CS", "GL::GS_AS", "Citrine::GL::GS_AS",
+           "GL::GS_SRC_COLOR", "Citrine::GL::GS_SRC_COLOR", "GL::GS_SRC_ALPHA", "Citrine::GL::GS_SRC_ALPHA" then ConstValue.new(ConstType::Int32, int_val: 0)
+      when "GL::GS_CD", "Citrine::GL::GS_CD", "GL::GS_AD", "Citrine::GL::GS_AD",
+           "GL::GS_DST_COLOR", "Citrine::GL::GS_DST_COLOR", "GL::GS_DST_ALPHA", "Citrine::GL::GS_DST_ALPHA" then ConstValue.new(ConstType::Int32, int_val: 1)
+      when "GL::GS_ZERO", "Citrine::GL::GS_ZERO", "GL::GS_FIX", "Citrine::GL::GS_FIX" then ConstValue.new(ConstType::Int32, int_val: 2)
+      when "Button::Cross", "Citrine::Button::Cross"                                  then ConstValue.new(ConstType::Int32, int_val: Button::Cross.value.to_i32)
+      when "Button::Circle", "Citrine::Button::Circle"                                then ConstValue.new(ConstType::Int32, int_val: Button::Circle.value.to_i32)
+      when "Button::Square", "Citrine::Button::Square"                                then ConstValue.new(ConstType::Int32, int_val: Button::Square.value.to_i32)
+      when "Button::Triangle", "Citrine::Button::Triangle"                            then ConstValue.new(ConstType::Int32, int_val: Button::Triangle.value.to_i32)
+      when "Button::Up", "Citrine::Button::Up"                                        then ConstValue.new(ConstType::Int32, int_val: Button::Up.value.to_i32)
+      when "Button::Down", "Citrine::Button::Down"                                    then ConstValue.new(ConstType::Int32, int_val: Button::Down.value.to_i32)
+      when "Button::Left", "Citrine::Button::Left"                                    then ConstValue.new(ConstType::Int32, int_val: Button::Left.value.to_i32)
+      when "Button::Right", "Citrine::Button::Right"                                  then ConstValue.new(ConstType::Int32, int_val: Button::Right.value.to_i32)
+      when "Button::L1", "Citrine::Button::L1"                                        then ConstValue.new(ConstType::Int32, int_val: Button::L1.value.to_i32)
+      when "Button::R1", "Citrine::Button::R1"                                        then ConstValue.new(ConstType::Int32, int_val: Button::R1.value.to_i32)
+      when "Button::L2", "Citrine::Button::L2"                                        then ConstValue.new(ConstType::Int32, int_val: Button::L2.value.to_i32)
+      when "Button::R2", "Citrine::Button::R2"                                        then ConstValue.new(ConstType::Int32, int_val: Button::R2.value.to_i32)
+      when "Button::L3", "Citrine::Button::L3"                                        then ConstValue.new(ConstType::Int32, int_val: Button::L3.value.to_i32)
+      when "Button::R3", "Citrine::Button::R3"                                        then ConstValue.new(ConstType::Int32, int_val: Button::R3.value.to_i32)
+      when "Button::Start", "Citrine::Button::Start"                                  then ConstValue.new(ConstType::Int32, int_val: Button::Start.value.to_i32)
+      when "Button::Select", "Citrine::Button::Select"                                then ConstValue.new(ConstType::Int32, int_val: Button::Select.value.to_i32)
       when "Port::Port1", "Port::Player1", "Citrine::Port::Port1", "Citrine::Port::Player1",
            "MemoryCard::Port::Slot1", "Citrine::MemoryCard::Port::Slot1", "MemoryCard::SLOT1", "Citrine::MemoryCard::SLOT1" then ConstValue.new(ConstType::Int32, int_val: 0)
       when "Port::Port2", "Port::Player2", "Citrine::Port::Port2", "Citrine::Port::Player2",
@@ -548,43 +681,10 @@ module Citrine
         end
 
         if ast_node = @program_constants[str]? || @program_constants[node.names.last]?
-          if ast_node.is_a?(Crystal::NumberLiteral)
-            clean_str = ast_node.value.gsub("_", "")
-            if clean_str.includes?(".")
-              return ConstValue.new(ConstType::Float32, float_val: clean_str.to_f32)
-            elsif clean_str.starts_with?("0x") || clean_str.starts_with?("0X")
-              val_u64 = clean_str[2..-1].to_u64?(16) || 0_u64
-              return ConstValue.new(ConstType::Int32, int_val: val_u64.to_i32!, uint_val: val_u64.to_u32!)
-            elsif clean_str.starts_with?("-")
-              val_i64 = clean_str.to_i64? || 0_i64
-              return ConstValue.new(ConstType::Int32, int_val: val_i64.to_i32!, uint_val: val_i64.to_u32!)
-            else
-              val_u64 = clean_str.to_u64? || 0_u64
-              return ConstValue.new(ConstType::Int32, int_val: val_u64.to_i32!, uint_val: val_u64.to_u32!)
-            end
-          elsif ast_node.is_a?(Crystal::StringLiteral)
-            return ConstValue.new(ConstType::String, str_val: ast_node.value)
-          elsif ast_node.is_a?(Crystal::BoolLiteral)
-            return ConstValue.new(ConstType::Bool, int_val: ast_node.value ? 1 : 0)
-          elsif ast_node.is_a?(Crystal::Path)
-            return resolve_constant_path(ast_node)
-          elsif ast_node.is_a?(Crystal::Call) && ast_node.name == "new" && (ast_node.obj.to_s.ends_with?("Color"))
-            parse_u8 = ->(n : Crystal::ASTNode?) : UInt8 {
-              if n.is_a?(Crystal::NumberLiteral)
-                clean = n.value.gsub(/[^0-9]/, "")
-                clean.to_u8? || 0_u8
-              else
-                0_u8
-              end
-            }
-            r = parse_u8.call(ast_node.args[0]?)
-            g = parse_u8.call(ast_node.args[1]?)
-            b = parse_u8.call(ast_node.args[2]?)
-            a = ast_node.args.size >= 4 ? parse_u8.call(ast_node.args[3]?) : 255_u8
-            return ConstValue.new(ConstType::Color, uint_val: ColorVal.new(r, g, b, a).to_u32)
-          else
-            return ConstValue.new(ConstType::Int32, int_val: 0)
+          if evaluated = eval_constant_ast(ast_node)
+            return evaluated
           end
+          return ConstValue.new(ConstType::Int32, int_val: 0)
         end
 
         if str.starts_with?("Button::") || str.starts_with?("Citrine::Button::")

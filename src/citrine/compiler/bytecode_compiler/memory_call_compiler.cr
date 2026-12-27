@@ -139,8 +139,8 @@ module Citrine
         return dest
       end
 
-      # Pointer(T).malloc(size, [fill_val]) or Pointer(T).malloc(size) { |i| ... }
-      if obj_str.starts_with?("Pointer") && node.name == "malloc"
+      # Pointer(T).malloc(size, [fill_val]) or Pointer(T).malloc_atomic(size)
+      if obj_str.starts_with?("Pointer") && (node.name == "malloc" || node.name == "malloc_atomic")
         count_reg = if node.args.size > 0
                       compile_node(node.args[0], allocator, instructions, fn)
                     else

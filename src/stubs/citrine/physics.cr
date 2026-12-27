@@ -176,18 +176,41 @@ module Citrine
     end
 
     # Advances particle simulation by `dt` seconds under gravitational force `gravity`.
-    def update(dt : Float32, gravity : Float32)
-      vx = (@x - @old_x) * 0.98_f32
-      vy = (@y - @old_y) * 0.98_f32
+    def update(dt : Float32, gravity : Float32, damping : Float32 = 0.98_f32)
+      vx = (@x - @old_x) * damping
+      vy = (@y - @old_y) * damping
 
       @old_x = @x
       @old_y = @y
 
-      @x += vx + @ax * dt * dt
-      @y += vy + (@ay + gravity) * dt * dt
+      dt_sq = dt * dt
+      @x += vx + @ax * dt_sq
+      @y += vy + (@ay + gravity) * dt_sq
 
       @ax = 0.0_f32
       @ay = 0.0_f32
+    end
+
+    # Returns implicit horizontal Verlet velocity (`x - old_x`).
+    def vx : Float32
+      @x - @old_x
+    end
+
+    # Returns implicit vertical Verlet velocity (`y - old_y`).
+    def vy : Float32
+      @y - @old_y
+    end
+
+    # Sets implicit velocity by adjusting `(old_x, old_y)` relative to current position.
+    def set_velocity(nvx : Float32, nvy : Float32)
+      @old_x = @x - nvx
+      @old_y = @y - nvy
+    end
+
+    # Accumulates acceleration `(fx, fy)` for the next Verlet integration step.
+    def add_force(fx : Float32, fy : Float32)
+      @ax += fx
+      @ay += fy
     end
 
     # Constrains particle within bounding rectangle and handles elastic collision restitution.

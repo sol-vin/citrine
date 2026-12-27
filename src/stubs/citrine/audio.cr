@@ -419,6 +419,7 @@ module Citrine
     # Music Engine State
     @@music_playing : Bool = false
     @@music_paused : Bool = false
+    @@music_loop : Bool = true
     @@music_time : Float32 = 0.0_f32
     @@music_duration : Float32 = 0.0_f32
     @@current_music_track : Int32 = 0
@@ -722,6 +723,7 @@ module Citrine
 
     def self.play_music(track_or_path : Track | String | Int32, loop : Bool = true, volume : Number = 1.0) : Bool
       update_hardware_stream_volume
+      @@music_loop = loop
       if track_or_path.is_a?(Track)
         @@current_music_track = track_or_path.index
         @@music_duration = track_or_path.duration
@@ -730,6 +732,7 @@ module Citrine
         @@music_paused = false
         Citrine.play_stream(track_or_path.index)
       elsif track_or_path.is_a?(String)
+        @@music_duration = probe_cas_duration(track_or_path)
         @@music_time = 0.0_f32
         @@music_playing = true
         @@music_paused = false
@@ -742,6 +745,43 @@ module Citrine
         @@music_paused = false
         Citrine.play_stream(track_or_path)
       end
+    end
+
+    # Advances the active optical `.cas` stream clock by `dt` seconds while unpaused.
+    # Automatically wraps around `music_duration` for looping tracks or stops at `music_duration` for one-shot sequences.
+    def self.update_stream_clock(dt : Float32) : Float32
+      if @@music_playing && !@@music_paused
+        @@music_time += dt
+        if @@music_duration > 0.01_f32 && @@music_time >= @@music_duration
+          if @@music_loop
+            while @@music_time >= @@music_duration
+              @@music_time -= @@music_duration
+            end
+          else
+            @@music_time = @@music_duration
+            @@music_playing = false
+          end
+        end
+      end
+      @@music_time
+    end
+
+    def self.stream_elapsed_seconds : Float32
+      @@music_time
+    end
+
+    private def self.probe_cas_duration(path : String) : Float32
+      hdr = Pointer(UInt8).malloc(32)
+      got = Citrine.fs_read_chunk(path, 0, hdr, 32)
+      dur_sec = 0.0_f32
+      if got >= 28 && hdr[0] == 0x43_u8 && hdr[1] == 0x41_u8 && hdr[2] == 0x53_u8
+        dur_ms = hdr[24].to_u32 | (hdr[25].to_u32 << 8) | (hdr[26].to_u32 << 16) | (hdr[27].to_u32 << 24)
+        dur_sec = dur_ms.to_f32 * 0.001_f32
+        flags = hdr[6].to_u32 | (hdr[7].to_u32 << 8)
+        @@music_loop = (flags & 1_u32) != 0_u32
+      end
+      GC.free(hdr.as(Void*))
+      dur_sec
     end
 
     def self.pause_music : Bool

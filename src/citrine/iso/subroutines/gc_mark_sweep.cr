@@ -257,6 +257,29 @@ module Citrine
           emitter.addiu(A1, A0, 4)
           emitter.call("gc_mark_range")
 
+          # Root active overlay .ovl_bss (0x003C0000..+bss_bytes) ONLY while an overlay is mounted
+          emitter.lui(T0, (MM::OVERLAY_META_ADDR >> 16).to_i32)
+          emitter.lw(T1, 0x00, T0)
+          emitter.li(T2, MM::OVERLAY_HDR_MAGIC)
+          emitter.bne(T1, T2, "gc_skip_ovl_bss")
+          emitter.nop
+          emitter.lw(T1, 0x04, T0)
+          emitter.beqz(T1, "gc_skip_ovl_bss")
+          emitter.nop
+          emitter.lw(T3, 0x18, T0) # bss_clear_bytes
+          emitter.blez(T3, "gc_skip_ovl_bss")
+          emitter.nop
+          emitter.lui(A0, (MM::OVERLAY_BSS_BASE >> 16).to_i32)
+          emitter.addu(A1, A0, T3)
+          emitter.li(T4, MM::OVERLAY_BSS_SAFE_LIMIT)
+          emitter.sltu(T5, T4, A1)
+          emitter.beqz(T5, "gc_ovl_bss_do")
+          emitter.nop
+          emitter.move(A1, T4)
+          emitter.label("gc_ovl_bss_do")
+          emitter.call("gc_mark_range")
+          emitter.label("gc_skip_ovl_bss")
+
           # --- 1g. Scan Persistent & Live In-Frame Tier-1 Scratch Structs (0x00400000 .. max(watermark, scratch_ptr)) ---
           # At V-Blank (EndDrawing), scratch_ptr (0xA0) is already rewound to watermark (0xF4), avoiding false retention.
           # During mid-frame auto-GC (Citrine_HeapAlloc), scratch_ptr >= watermark so live in-frame structs stay rooted!
@@ -634,6 +657,12 @@ module Citrine
           emitter.lw(T9, 0xB4, T0)
           emitter.addu(T9, T9, T8)
           emitter.sw(T9, 0xB4, T0)
+          # Poison S4's absorbed 16B header so the entire merged payload is uniformly 0xDEADDEAD
+          emitter.li(T9, MM::DEAD_PAYLOAD_POISON)
+          emitter.sw(T9, -16, S4)
+          emitter.sw(T9, -12, S4)
+          emitter.sw(T9, -8, S4)
+          emitter.sw(T9, -4, S4)
           emitter.jump("gc_sweep_advance")
           emitter.nop
 
@@ -680,8 +709,24 @@ module Citrine
           emitter.move(T9, ZERO)
           emitter.label("gc_trim_fb_ok")
           emitter.sw(T9, 0xB4, T0)
-          emitter.addiu(T8, S5, -16) # new heap_top = S5 - 16
+          emitter.addiu(T8, S5, -16)             # new heap_top = S5 - 16
+          emitter.lw(T4, MM::SPRAM_HEAP_TOP, T0) # old heap_top
           emitter.sw(T8, MM::SPRAM_HEAP_TOP, T0)
+          # Zero rewound unmapped tail [T8 .. T4) (16B aligned) so unmapped tail remains 100% zero
+          emitter.addiu(T5, T8, 15)
+          emitter.addiu(T6, ZERO, -16)
+          emitter.and_(T5, T5, T6)
+          emitter.addiu(T4, T4, 15)
+          emitter.and_(T4, T4, T6)
+          emitter.label("gc_trim_zero_loop")
+          emitter.sltu(T7, T5, T4)
+          emitter.beqz(T7, "gc_trim_zero_done")
+          emitter.nop
+          emitter.sq(ZERO, 0, T5)
+          emitter.addiu(T5, T5, 16)
+          emitter.j("gc_trim_zero_loop")
+          emitter.nop
+          emitter.label("gc_trim_zero_done")
           # Clamp any active VM context watermarks > new heap_top so ContextClear never moves heap_top upward
           emitter.lw(T7, MM::SPRAM_CONTEXT_DEPTH, T0)
           emitter.blez(T7, "gc_update_watermark")

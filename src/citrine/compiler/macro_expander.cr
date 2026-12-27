@@ -955,7 +955,7 @@ module Citrine
 
       full_src = resolve_asset_path(src_rel)
       base_dir = @filename ? File.dirname(@filename.not_nil!) : "."
-      out_target = target_rel || File.basename(src_rel).sub(/\.(glb|gltf|obj)$/i, ".cbm")
+      out_target = target_rel || File.basename(src_rel).sub(/\.(glb|gltf|obj|fbx)$/i, ".cbm")
       out_full = File.join(base_dir, out_target)
 
       if File.exists?(full_src)
@@ -970,6 +970,8 @@ module Citrine
                       Importers::MeshImporter.import_gltf_model(File.read(full_src), nil, File.basename(src_rel, ext))
                     when ".obj"
                       Importers::MeshImporter.import_obj_model(File.read(full_src), File.basename(src_rel, ext))
+                    when ".fbx"
+                      Importers::FbxImporter.import(File.read(full_src).to_slice, File.basename(src_rel, ext))
                     else
                       nil
                     end
@@ -1534,11 +1536,23 @@ module Citrine
     # end
     private def expand_disc_layout(call : Crystal::Call) : Crystal::ASTNode
       manifest = Citrine::ISO::DiscManifest.current
+      emitted_calls = [] of Crystal::ASTNode
       if blk = call.block
         stmts = blk.body.is_a?(Crystal::Expressions) ? blk.body.as(Crystal::Expressions).expressions : [blk.body]
         stmts.each do |stmt|
           next unless stmt.is_a?(Crystal::Call)
           case stmt.name
+          when "media"
+            if a0 = stmt.args.first?
+              mstr = extract_macro_str(a0).downcase
+              manifest.media_type = (mstr == "cd" || mstr == "cdrom") ? :cd : :dvd
+            end
+          when "contiguous_zones!", "contiguous_zones"
+            if a0 = stmt.args.first?
+              manifest.require_contiguous_zones = (a0.to_s != "false")
+            else
+              manifest.require_contiguous_zones = true
+            end
           when "pack_by_default"
             if a0 = stmt.args.first?
               manifest.pack_by_default = (a0.to_s != "false")
@@ -1563,24 +1577,61 @@ module Citrine
                 end
               end
             end)
-          when "zone"
+          when "zone", "room"
             next if stmt.args.empty?
             zname = extract_macro_str(stmt.args[0])
             pack_name : String? = nil
+            is_contig = (stmt.name == "room") || manifest.require_contiguous_zones
             if stmt.args.size > 1 && stmt.args[1].is_a?(Crystal::StringLiteral)
               pack_name = stmt.args[1].as(Crystal::StringLiteral).value
             end
             stmt.named_args.try(&.each do |na|
               if na.name == "pack"
                 pack_name = extract_macro_str(na.value)
+              elsif na.name == "contiguous"
+                is_contig = (na.value.to_s != "false")
               end
             end)
             zspec = manifest.ensure_zone(zname, pack_name)
+            zspec.contiguous = true if is_contig
             if zblk = stmt.block
               zstmts = zblk.body.is_a?(Crystal::Expressions) ? zblk.body.as(Crystal::Expressions).expressions : [zblk.body]
               zstmts.each do |zs|
                 next unless zs.is_a?(Crystal::Call)
                 case zs.name
+                when "contiguous!", "contiguous"
+                  zspec.contiguous = zs.args.empty? ? true : (zs.args[0].to_s != "false")
+                when "overlay"
+                  if zs.args.size >= 2
+                    oid = zs.args[0].to_s.to_i? || zspec.zone_id.to_i
+                    src_rel = extract_macro_str(zs.args[1])
+                    tgt_rel = if zs.args.size >= 3
+                                extract_macro_str(zs.args[2])
+                              else
+                                named_tgt : String? = nil
+                                zs.named_args.try(&.each do |na|
+                                  named_tgt = extract_macro_str(na.value) if na.name == "target"
+                                end)
+                                named_tgt || "ovl/#{zspec.name}.ovl"
+                              end
+                    full_ov_src = resolve_asset_path(src_rel).gsub('\\', '/')
+                    clean_ov_tgt = tgt_rel.gsub('\\', '/').lstrip('/')
+                    manifest.add_overlay(oid, clean_ov_tgt, full_ov_src)
+                    zspec.overlay_target = clean_ov_tgt
+                    zspec.contiguous = true
+                    emitted_calls << Crystal::Call.new(
+                      Crystal::Path.new(["Citrine"]),
+                      "register_overlay",
+                      [
+                        Crystal::NumberLiteral.new(oid),
+                        Crystal::StringLiteral.new(clean_ov_tgt),
+                        Crystal::StringLiteral.new(full_ov_src),
+                      ] of Crystal::ASTNode
+                    )
+                  elsif zs.args.size == 1
+                    zspec.overlay_target = extract_macro_str(zs.args[0]).gsub('\\', '/').lstrip('/')
+                    zspec.contiguous = true
+                  end
                 when "place", "include_files"
                   zs.args.each { |a| zspec.place_patterns << extract_macro_str(a) }
                 when "replicate", "duplicate"
@@ -1588,16 +1639,21 @@ module Citrine
                 when "side_by_side"
                   zs.args.each { |a| zspec.side_by_side_items << extract_macro_str(a) }
                 when "stream"
-                  p_label = zspec.pack_name || "#{zspec.name.upcase}.PAK"
-                  zspec.side_by_side_items << p_label unless zspec.side_by_side_items.includes?(p_label)
-                  zs.args.each { |a| zspec.side_by_side_items << extract_macro_str(a) }
+                  if zspec.contiguous
+                    zs.args.each { |a| zspec.stream_patterns << extract_macro_str(a) }
+                  else
+                    p_label = zspec.pack_name || "#{zspec.name.upcase}.PAK"
+                    zspec.side_by_side_items << p_label unless zspec.side_by_side_items.includes?(p_label)
+                    zs.args.each { |a| zspec.side_by_side_items << extract_macro_str(a) }
+                  end
                 end
               end
             end
           end
         end
       end
-      Crystal::NilLiteral.new
+      emitted_calls << Crystal::NilLiteral.new
+      Crystal::Expressions.new(emitted_calls)
     end
 
     private def expand_bake_pack(call : Crystal::Call) : Crystal::ASTNode

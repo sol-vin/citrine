@@ -1,4 +1,5 @@
 require "base64"
+require "../runtime/memory_map"
 
 module Citrine
   module ISO
@@ -60,6 +61,15 @@ module Citrine
         decoded[0x3c, 4].copy_from(Bytes[0x21, 0x38, 0x00, 0x00])
         # Patch 0x345c: move a2, a3 (passes cmd to SIF packet [a0 + 0xc])
         decoded[0x345c, 4].copy_from(Bytes[0x21, 0x30, 0xe0, 0x00])
+        # Relocate DualShock 2 padPortOpen DMA buffers from 0x00210000/0x00210100 (which overlapped .text!)
+        # to 0x004F0000/0x004F0100 (safely isolated inside .pad's 0x00480000..0x00500000 reserved band).
+        pad_buf_hi = (Citrine::Runtime::MemoryMap::PAD_DMA_BUF_BASE >> 16).to_u32
+        [0x33f8, 0x340c].each do |lui_off|
+          w = IO::ByteFormat::LittleEndian.decode(UInt32, decoded[lui_off, 4])
+          if (w >> 16) == 0x3C06_u32 && (w & 0xFFFF_u32) == 0x0021_u32
+            IO::ByteFormat::LittleEndian.encode(0x3C060000_u32 | pad_buf_hi, decoded[lui_off, 4])
+          end
+        end
         @@cached_bytes = decoded
       end
     end

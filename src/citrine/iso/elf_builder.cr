@@ -30,6 +30,13 @@ module Citrine
     getter has_button_checks : Bool = false
     getter is_inline_assembly : Bool = false
     getter inline_asm_words : Array(UInt32) = [] of UInt32
+    getter host_labels : Hash(String, UInt32) = Hash(String, UInt32).new
+
+    @@last_host_labels : Hash(String, UInt32) = Hash(String, UInt32).new
+
+    def self.last_host_labels : Hash(String, UInt32)
+      @@last_host_labels
+    end
 
     def self.build_default_runner_elf(
       cbc_bytes : Bytes? = nil,
@@ -67,8 +74,11 @@ module Citrine
       # 1. Build .rodata Segment
       rodata = RodataSegmentBuilder.build(profile, input_schedule)
 
-      # 2. Build .text Segment
-      text_data, emitter, compiler = TextSegmentBuilder.build(profile, rodata, cbc_bytes)
+      # 2. Build .text Segment (link full RuntimeSubroutines table if host dynamically mounts COV1 code overlays)
+      keep_stubs = (profile.has_overlays || !DiscManifest.current.overlays.empty?) ? true : nil
+      text_data, emitter, compiler = TextSegmentBuilder.build(profile, rodata, cbc_bytes, keep_all_stubs: keep_stubs)
+      @host_labels = emitter.labels.dup
+      @@last_host_labels = @host_labels
 
       # 3. Build .data Segment
       data_bytes = IO::Memory.new
@@ -89,7 +99,7 @@ module Citrine
       # 4. Symbol Table Layout (sorted by emitted virtual address with exact MIPS byte spans)
       text_end_addr = 0x00100000_u32 + (emitter.words.size.to_u32 * 4)
       raw_text_syms = [] of Tuple(String, UInt32)
-      ["_start", "main", "dma02_wait", "dma_reset", "debug_puts", "Citrine_CheckCanary"].each do |core_sym|
+      ["_start", "main", "frame_loop", "dma02_wait", "dma_reset", "debug_puts", "Citrine_CheckCanary", "Citrine_FrameRetreat", "Citrine_HeapAlloc"].each do |core_sym|
         if addr = emitter.labels[core_sym]?
           raw_text_syms << {core_sym, addr}
         end

@@ -608,14 +608,20 @@ module Citrine
         return normalize_type_name(node.args[0].to_s)
       elsif (obj_s == "VideoStream" || obj_s == "Citrine::VideoStream") && (node.name == "open" || node.name == "load")
         return @classes.has_key?("Citrine::VideoStream") ? "Citrine::VideoStream" : "VideoStream"
-      elsif (obj_s == "Font" || obj_s == "Citrine::Font") && node.name == "load"
+      elsif (obj_s == "Font" || obj_s == "Citrine::Font") && (node.name == "load" || node.name == "default" || node.name == "new")
         return @classes.has_key?("Citrine::Font") ? "Citrine::Font" : "Font"
       elsif obj_s == "Texture" || obj_s == "Citrine::Texture"
         case node.name
-        when "load"                                               then return "Texture"
+        when "load", "create_rgba32"                              then return "Texture"
         when "vram_free_blocks", "tbp0", "cbp", "width", "height" then return "Int32"
         when "valid?"                                             then return "Bool"
         end
+      elsif (obj_s.empty? || obj_s == "Citrine") && ["rtc_seed", "cpu_cycles", "cdvd_seek_entropy"].includes?(node.name)
+        return "UInt32"
+      elsif (obj_s.empty? || obj_s == "Citrine") && ["draw_tex_batch_3d", "overlay_load", "overlay_unload", "overlay_call", "overlay_step", "overlay_draw", "overlay_active_id", "overlay_code_bytes", "overlay_rodata_bytes", "register_overlay", "fs_size", "fs_read_chunk"].includes?(node.name)
+        return "Int32"
+      elsif (obj_s.empty? || obj_s == "Citrine") && node.name == "overlay_loaded?"
+        return "Bool"
       elsif (obj_s == "Model" || obj_s == "Citrine::Model") && node.name == "load"
         return @classes.has_key?("Citrine::Model") ? "Citrine::Model" : "Model"
       elsif (obj_s.empty? || obj_s == "Citrine") && node.name == "load_model"
@@ -942,8 +948,14 @@ module Citrine
                else
                  nil
                end
-      if recv_t
-        base_cls = recv_t.split("(").first
+      if clean_rt = strip_nilable_type(recv_t)
+        if (clean_rt == "Color" || clean_rt == "Citrine::Color") && node.args.empty?
+          case node.name
+          when "r", "g", "b", "a" then return "UInt8"
+          when "to_u32"           then return "UInt32"
+          end
+        end
+        base_cls = clean_rt.split("(").first
         curr : String? = base_cls
         seen_cls = Set(String).new
         while curr && !seen_cls.includes?(curr)

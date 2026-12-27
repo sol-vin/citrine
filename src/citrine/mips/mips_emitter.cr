@@ -11,9 +11,11 @@ module Citrine
     K0 = 26; K1 = 27
     GP = 28; SP = 29; FP = 30; RA = 31
 
-    # COP1 Single-Precision FPU Registers ($f0..$f15)
+    # COP1 Single-Precision FPU Registers ($f0..$f31)
     F0 = 0; F1 = 1; F2 = 2; F3 = 3; F4 = 4; F5 = 5; F6 = 6; F7 = 7
     F8 = 8; F9 = 9; F10 = 10; F11 = 11; F12 = 12; F13 = 13; F14 = 14; F15 = 15
+    F16 = 16; F17 = 17; F18 = 18; F19 = 19; F20 = 20; F21 = 21; F22 = 22; F23 = 23
+    F24 = 24; F25 = 25; F26 = 26; F27 = 27; F28 = 28; F29 = 29; F30 = 30; F31 = 31
 
     # Emotion Engine MIPS R5900 Instruction Emitter
     class MipsEmitter
@@ -125,6 +127,168 @@ module Citrine
       # Store Quadword (128-bit) - EE MIPS R5900
       def sq(rt : Int32, offset : Int32, base : Int32)
         emit((0x1F_u32 << 26) | (base.to_u32 << 21) | (rt.to_u32 << 16) | ((offset & 0xFFFF).to_u32))
+      end
+
+      # --- EE R5900 128-bit MMI SIMD Instructions (Opcode 0x1C) ---
+
+      # Parallel Copy Lower Doubleword: rd[127:64] = rs[63:0], rd[63:0] = rt[63:0]
+      def pcpyld(rd : Int32, rs : Int32, rt : Int32)
+        emit((0x1C_u32 << 26) | (rs.to_u32 << 21) | (rt.to_u32 << 16) | (rd.to_u32 << 11) | (0x0E_u32 << 6) | 0x09_u32)
+      end
+
+      # Parallel Copy Upper Doubleword: rd[127:64] = rs[127:64], rd[63:0] = rt[127:64]
+      def pcpyud(rd : Int32, rs : Int32, rt : Int32)
+        emit((0x1C_u32 << 26) | (rs.to_u32 << 21) | (rt.to_u32 << 16) | (rd.to_u32 << 11) | (0x0E_u32 << 6) | 0x29_u32)
+      end
+
+      # Parallel 128-bit OR: rd = rs | rt
+      def por(rd : Int32, rs : Int32, rt : Int32)
+        emit((0x1C_u32 << 26) | (rs.to_u32 << 21) | (rt.to_u32 << 16) | (rd.to_u32 << 11) | (0x12_u32 << 6) | 0x29_u32)
+      end
+
+      # Parallel 128-bit NOR: rd = ~(rs | rt) (pnor rd, ZERO, ZERO sets all 128 bits to 1)
+      def pnor(rd : Int32, rs : Int32, rt : Int32)
+        emit((0x1C_u32 << 26) | (rs.to_u32 << 21) | (rt.to_u32 << 16) | (rd.to_u32 << 11) | (0x13_u32 << 6) | 0x29_u32)
+      end
+
+      # --- EE R5900 COP2 / VU0 Macro Mode Instructions (4x Float32 SIMD) ---
+
+      # Load 128-bit Quadword (4x Float32) directly into VU0 vector register vf[ft]
+      def lqc2(ft : Int32, offset : Int32, base : Int32)
+        emit((0x36_u32 << 26) | (base.to_u32 << 21) | (ft.to_u32 << 16) | ((offset & 0xFFFF).to_u32))
+      end
+
+      # Store 128-bit Quadword (4x Float32) directly from VU0 vector register vf[ft]
+      def sqc2(ft : Int32, offset : Int32, base : Int32)
+        emit((0x3E_u32 << 26) | (base.to_u32 << 21) | (ft.to_u32 << 16) | ((offset & 0xFFFF).to_u32))
+      end
+
+      # Move 128-bit quadword from VU0 vf[fs] to GPR rt
+      def qmfc2(rt : Int32, fs : Int32, interlock : Bool = false)
+        emit((0x12_u32 << 26) | (0x01_u32 << 21) | (rt.to_u32 << 16) | (fs.to_u32 << 11) | (interlock ? 1_u32 : 0_u32))
+      end
+
+      # Move 128-bit quadword from GPR rt to VU0 vf[fd]
+      def qmtc2(rt : Int32, fd : Int32, interlock : Bool = false)
+        emit((0x12_u32 << 26) | (0x05_u32 << 21) | (rt.to_u32 << 16) | (fd.to_u32 << 11) | (interlock ? 1_u32 : 0_u32))
+      end
+
+      # Copy VU0 control/integer register vi[id] (e.g., 16=Status, 17=MAC) to GPR rt
+      def cfc2(rt : Int32, id : Int32, interlock : Bool = false)
+        emit((0x12_u32 << 26) | (0x02_u32 << 21) | (rt.to_u32 << 16) | (id.to_u32 << 11) | (interlock ? 1_u32 : 0_u32))
+      end
+
+      # Copy GPR rt to VU0 control/integer register vi[id]
+      def ctc2(rt : Int32, id : Int32, interlock : Bool = false)
+        emit((0x12_u32 << 26) | (0x06_u32 << 21) | (rt.to_u32 << 16) | (id.to_u32 << 11) | (interlock ? 1_u32 : 0_u32))
+      end
+
+      # Encodes COP2 VU0 Macro Mode Special1 instruction (dest_mask: x=8, y=4, z=2, w=1; default 0xF = .xyzw)
+      private def emit_vu0_s1(func : UInt32, fd : Int32, fs : Int32, ft : Int32, dest : UInt32 = 0x0F_u32)
+        emit((0x12_u32 << 26) | (1_u32 << 25) | ((dest & 0x0F_u32) << 21) |
+             (ft.to_u32 << 16) | (fs.to_u32 << 11) | (fd.to_u32 << 6) | (func & 0x3F_u32))
+      end
+
+      # Encodes COP2 VU0 Macro Mode Special2 instruction (7-bit op split across [10:6] and [1:0])
+      private def emit_vu0_s2(op7 : UInt32, fs : Int32, ft : Int32, dest : UInt32 = 0x0F_u32)
+        fd_bits = (op7 >> 2) & 0x1F_u32
+        func_bits = 0x3C_u32 | (op7 & 0x03_u32)
+        emit((0x12_u32 << 26) | (1_u32 << 25) | ((dest & 0x0F_u32) << 21) |
+             (ft.to_u32 << 16) | (fs.to_u32 << 11) | (fd_bits << 6) | func_bits)
+      end
+
+      def vadd(fd : Int32, fs : Int32, ft : Int32, dest : UInt32 = 0x0F_u32)
+        emit_vu0_s1(0x28_u32, fd, fs, ft, dest)
+      end
+
+      def vsub(fd : Int32, fs : Int32, ft : Int32, dest : UInt32 = 0x0F_u32)
+        emit_vu0_s1(0x2C_u32, fd, fs, ft, dest)
+      end
+
+      def vmul(fd : Int32, fs : Int32, ft : Int32, dest : UInt32 = 0x0F_u32)
+        emit_vu0_s1(0x2A_u32, fd, fs, ft, dest)
+      end
+
+      def vmadd(fd : Int32, fs : Int32, ft : Int32, dest : UInt32 = 0x0F_u32)
+        emit_vu0_s1(0x29_u32, fd, fs, ft, dest)
+      end
+
+      def vmsub(fd : Int32, fs : Int32, ft : Int32, dest : UInt32 = 0x0F_u32)
+        emit_vu0_s1(0x2D_u32, fd, fs, ft, dest)
+      end
+
+      def vmax(fd : Int32, fs : Int32, ft : Int32, dest : UInt32 = 0x0F_u32)
+        emit_vu0_s1(0x2B_u32, fd, fs, ft, dest)
+      end
+
+      def vmini(fd : Int32, fs : Int32, ft : Int32, dest : UInt32 = 0x0F_u32)
+        emit_vu0_s1(0x2F_u32, fd, fs, ft, dest)
+      end
+
+      # Broadcast variants: bc = 0(x), 1(y), 2(z), 3(w)
+      def vadd_bc(fd : Int32, fs : Int32, ft : Int32, bc : Int32, dest : UInt32 = 0x0F_u32)
+        emit_vu0_s1((0x00_u32 | (bc & 3).to_u32), fd, fs, ft, dest)
+      end
+
+      def vsub_bc(fd : Int32, fs : Int32, ft : Int32, bc : Int32, dest : UInt32 = 0x0F_u32)
+        emit_vu0_s1((0x04_u32 | (bc & 3).to_u32), fd, fs, ft, dest)
+      end
+
+      def vmadd_bc(fd : Int32, fs : Int32, ft : Int32, bc : Int32, dest : UInt32 = 0x0F_u32)
+        emit_vu0_s1((0x08_u32 | (bc & 3).to_u32), fd, fs, ft, dest)
+      end
+
+      def vmul_bc(fd : Int32, fs : Int32, ft : Int32, bc : Int32, dest : UInt32 = 0x0F_u32)
+        emit_vu0_s1((0x18_u32 | (bc & 3).to_u32), fd, fs, ft, dest)
+      end
+
+      def vmulq(fd : Int32, fs : Int32, dest : UInt32 = 0x0F_u32)
+        emit_vu0_s1(0x1C_u32, fd, fs, 0, dest)
+      end
+
+      # Special2: ACC = fs * ft
+      def vmula(fs : Int32, ft : Int32, dest : UInt32 = 0x0F_u32)
+        emit_vu0_s2(0x2A_u32, fs, ft, dest)
+      end
+
+      # Special2: ACC = fs + ft
+      def vadda(fs : Int32, ft : Int32, dest : UInt32 = 0x0F_u32)
+        emit_vu0_s2(0x28_u32, fs, ft, dest)
+      end
+
+      # Special2: ACC = ACC + fs * ft
+      def vmadda(fs : Int32, ft : Int32, dest : UInt32 = 0x0F_u32)
+        emit_vu0_s2(0x29_u32, fs, ft, dest)
+      end
+
+      # Special2: ft = |fs|
+      def vabs(ft : Int32, fs : Int32, dest : UInt32 = 0x0F_u32)
+        emit_vu0_s2(0x1D_u32, fs, ft, dest)
+      end
+
+      # Special2: ft = fs
+      def vmove(ft : Int32, fs : Int32, dest : UInt32 = 0x0F_u32)
+        emit_vu0_s2(0x30_u32, fs, ft, dest)
+      end
+
+      # Special2: VU0 NOP
+      def vnop
+        emit_vu0_s2(0x2F_u32, 0, 0, 0_u32)
+      end
+
+      # Special2: Q = sqrt(|ft.ftf|) (ftf: 0=x, 1=y, 2=z, 3=w)
+      def vsqrt(ft : Int32, ftf : Int32 = 0)
+        emit_vu0_s2(0x39_u32, 0, ft, ((ftf & 3) << 2).to_u32)
+      end
+
+      # Special2: Q = fs.fsf / sqrt(|ft.ftf|)
+      def vrsqrt(fs : Int32, fsf : Int32, ft : Int32, ftf : Int32)
+        emit_vu0_s2(0x3A_u32, fs, ft, (((ftf & 3) << 2) | (fsf & 3)).to_u32)
+      end
+
+      # Special2: Wait for Q register (VSQRT/VRSQRT/VDIV)
+      def vwaitq
+        emit_vu0_s2(0x3B_u32, 0, 0, 0_u32)
       end
 
       def lb(rt : Int32, offset : Int32, base : Int32)

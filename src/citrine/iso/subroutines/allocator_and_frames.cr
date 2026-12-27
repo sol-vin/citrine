@@ -771,6 +771,7 @@ module Citrine
 
           emitter.lui(T0, MM::SPRAM_UPPER16)
           emitter.lw(S1, MM::SPRAM_HEAP_TOP, T0) # S1 = old_top
+          emitter.sw(S1, 4, SP)                  # preserve initial old_top at 4(SP)
           emitter.lw(T2, MM::SPRAM_CONTEXT_DEPTH, T0)
           emitter.blez(T2, "ctx_clr_empty")
           emitter.nop
@@ -814,6 +815,29 @@ module Citrine
           emitter.ori(A0, A0, ((MM::PERIPH_BSS_BASE & 0xFFFF) + 0x0104).to_i32)
           emitter.addiu(A1, A0, 4)
           emitter.call("gc_mark_range")
+
+          # Root active overlay .ovl_bss during inner make_vm_context blocks (already zeroed before outer OverlayUnload!)
+          emitter.lui(T0, (MM::OVERLAY_META_ADDR >> 16).to_i32)
+          emitter.lw(T1, 0x00, T0)
+          emitter.li(T2, MM::OVERLAY_HDR_MAGIC)
+          emitter.bne(T1, T2, "ctx_skip_ovl_bss")
+          emitter.nop
+          emitter.lw(T1, 0x04, T0)
+          emitter.beqz(T1, "ctx_skip_ovl_bss")
+          emitter.nop
+          emitter.lw(T3, 0x18, T0)
+          emitter.blez(T3, "ctx_skip_ovl_bss")
+          emitter.nop
+          emitter.lui(A0, (MM::OVERLAY_BSS_BASE >> 16).to_i32)
+          emitter.addu(A1, A0, T3)
+          emitter.li(T4, MM::OVERLAY_BSS_SAFE_LIMIT)
+          emitter.sltu(T5, T4, A1)
+          emitter.beqz(T5, "ctx_ovl_bss_do")
+          emitter.nop
+          emitter.move(A1, T4)
+          emitter.label("ctx_ovl_bss_do")
+          emitter.call("gc_mark_range")
+          emitter.label("ctx_skip_ovl_bss")
 
           # 1b. Persistent pre-init Tier-1 Scratch structs (0x00400000..[SPRAM_POST_INIT_MARK])
           emitter.lui(T0, MM::SPRAM_UPPER16)
@@ -935,6 +959,12 @@ module Citrine
           emitter.lw(T9, MM::SPRAM_FREE_BYTES, T0)
           emitter.addu(T9, T9, T8)
           emitter.sw(T9, MM::SPRAM_FREE_BYTES, T0)
+          # Poison S4's absorbed 16B header so the entire merged payload is uniformly 0xDEADDEAD
+          emitter.li(T9, MM::DEAD_PAYLOAD_POISON)
+          emitter.sw(T9, -16, S4)
+          emitter.sw(T9, -12, S4)
+          emitter.sw(T9, -8, S4)
+          emitter.sw(T9, -4, S4)
           emitter.jump("ctx_sweep_next")
           emitter.nop
 
@@ -1009,6 +1039,26 @@ module Citrine
           emitter.sw(T6, MM::SPRAM_FREE_BYTES, T0)
 
           emitter.label("ctx_clr_ret")
+          # Zero any rewound unmapped tail [new_heap_top .. initial_old_top) (16B aligned)
+          emitter.lui(T0, MM::SPRAM_UPPER16)
+          emitter.lw(T1, MM::SPRAM_HEAP_TOP, T0)
+          emitter.lw(T2, 4, SP)
+          emitter.beqz(T1, "ctx_clr_zdone")
+          emitter.nop
+          emitter.addiu(T3, ZERO, -16)
+          emitter.addiu(T1, T1, 15)
+          emitter.and_(T1, T1, T3)
+          emitter.addiu(T2, T2, 15)
+          emitter.and_(T2, T2, T3)
+          emitter.label("ctx_clr_zloop")
+          emitter.sltu(T4, T1, T2)
+          emitter.beqz(T4, "ctx_clr_zdone")
+          emitter.nop
+          emitter.sq(ZERO, 0, T1)
+          emitter.addiu(T1, T1, 16)
+          emitter.j("ctx_clr_zloop")
+          emitter.nop
+          emitter.label("ctx_clr_zdone")
           emitter.ori(V0, ZERO, 1)
           emitter.lw(S7, 12, SP)
           emitter.lw(S6, 16, SP)

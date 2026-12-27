@@ -67,7 +67,23 @@ module Citrine
           emitter.beqz(T9, "draw_rect_ret")
           emitter.nop
           emitter.lw(T4, 16, SP)
+          emitter.srl(T8, T4, 24)
+          emitter.beqz(T8, "draw_rect_ret")
           emitter.ori(T2, ZERO, 6)
+          emitter.ori(T7, ZERO, 0xFF)
+          emitter.beq(T8, T7, "draw_rect_prim")
+          emitter.nop
+          # Translucent 2D rectangle: emit ALPHA_1 = (0x44, 0x80), scale alpha 1..254 -> 1..0x80, set ABE=1
+          emitter.addiu(T8, T8, 1); emitter.srl(T8, T8, 1); emitter.sll(T8, T8, 24)
+          emitter.li(T7, 0x00FFFFFF_u32); emitter.and_(T4, T4, T7); emitter.or_(T4, T4, T8)
+          emitter.ori(T7, ZERO, 0x44); emitter.sw(T7, 0, T1)
+          emitter.ori(T7, ZERO, 0x80); emitter.sw(T7, 4, T1)
+          emitter.ori(T7, ZERO, 0x42); emitter.sw(T7, 8, T1)
+          emitter.sw(ZERO, 12, T1)
+          emitter.addiu(T1, T1, 16)
+          emitter.lw(T7, 0x94, T0); emitter.addiu(T7, T7, 1); emitter.sw(T7, 0x94, T0)
+          emitter.ori(T2, ZERO, 0x46)
+          emitter.label("draw_rect_prim")
           emitter.sw(T2, 0, T1)
           emitter.sw(ZERO, 4, T1)
           emitter.sw(ZERO, 8, T1)
@@ -118,7 +134,22 @@ module Citrine
           emitter.beqz(T9, "draw_line_ret")
           emitter.nop
           emitter.lw(T4, 16, SP)
+          emitter.srl(T8, T4, 24)
+          emitter.beqz(T8, "draw_line_ret")
           emitter.ori(T2, ZERO, 1)
+          emitter.ori(T7, ZERO, 0xFF)
+          emitter.beq(T8, T7, "draw_line_prim")
+          emitter.nop
+          emitter.addiu(T8, T8, 1); emitter.srl(T8, T8, 1); emitter.sll(T8, T8, 24)
+          emitter.li(T7, 0x00FFFFFF_u32); emitter.and_(T4, T4, T7); emitter.or_(T4, T4, T8)
+          emitter.ori(T7, ZERO, 0x44); emitter.sw(T7, 0, T1)
+          emitter.ori(T7, ZERO, 0x80); emitter.sw(T7, 4, T1)
+          emitter.ori(T7, ZERO, 0x42); emitter.sw(T7, 8, T1)
+          emitter.sw(ZERO, 12, T1)
+          emitter.addiu(T1, T1, 16)
+          emitter.lw(T7, 0x94, T0); emitter.addiu(T7, T7, 1); emitter.sw(T7, 0x94, T0)
+          emitter.ori(T2, ZERO, 0x41)
+          emitter.label("draw_line_prim")
           emitter.sw(T2, 0, T1)
           emitter.sw(ZERO, 4, T1)
           emitter.sw(ZERO, 8, T1)
@@ -183,7 +214,22 @@ module Citrine
           emitter.subu(T9, T9, T6)
           emitter.srav(A2, T8, T9)
           emitter.label("circ_rad_is_int")
+          emitter.srl(T8, A3, 24)
+          emitter.beqz(T8, "draw_circ_ret")
           emitter.ori(T2, ZERO, 6)
+          emitter.ori(T7, ZERO, 0xFF)
+          emitter.beq(T8, T7, "draw_circ_prim")
+          emitter.nop
+          emitter.addiu(T8, T8, 1); emitter.srl(T8, T8, 1); emitter.sll(T8, T8, 24)
+          emitter.li(T7, 0x00FFFFFF_u32); emitter.and_(A3, A3, T7); emitter.or_(A3, A3, T8)
+          emitter.ori(T7, ZERO, 0x44); emitter.sw(T7, 0, T1)
+          emitter.ori(T7, ZERO, 0x80); emitter.sw(T7, 4, T1)
+          emitter.ori(T7, ZERO, 0x42); emitter.sw(T7, 8, T1)
+          emitter.sw(ZERO, 12, T1)
+          emitter.addiu(T1, T1, 16)
+          emitter.lw(T7, 0x94, T0); emitter.addiu(T7, T7, 1); emitter.sw(T7, 0x94, T0)
+          emitter.ori(T2, ZERO, 0x46)
+          emitter.label("draw_circ_prim")
           emitter.sw(T2, 0, T1)
           emitter.sw(ZERO, 4, T1)
           emitter.sw(ZERO, 8, T1)
@@ -238,8 +284,23 @@ module Citrine
           emitter.lw(T5, 16, SP) # x3
           emitter.lw(T6, 20, SP) # y3
           emitter.lw(T4, 24, SP) # color
-          # 5 QWs: PRIM(3=Triangle), RGBAQ, XYZ3(v1), XYZ3(v2), XYZ2(v3)
+          emitter.srl(T8, T4, 24)
+          emitter.beqz(T8, "draw_tri_ret")
           emitter.ori(T2, ZERO, 3)
+          emitter.ori(T7, ZERO, 0xFF)
+          emitter.beq(T8, T7, "draw_tri_prim")
+          emitter.nop
+          emitter.addiu(T8, T8, 1); emitter.srl(T8, T8, 1); emitter.sll(T8, T8, 24)
+          emitter.li(T7, 0x00FFFFFF_u32); emitter.and_(T4, T4, T7); emitter.or_(T4, T4, T8)
+          emitter.ori(T7, ZERO, 0x44); emitter.sw(T7, 0, T1)
+          emitter.ori(T7, ZERO, 0x80); emitter.sw(T7, 4, T1)
+          emitter.ori(T7, ZERO, 0x42); emitter.sw(T7, 8, T1)
+          emitter.sw(ZERO, 12, T1)
+          emitter.addiu(T1, T1, 16)
+          emitter.lw(T7, 0x94, T0); emitter.addiu(T7, T7, 1); emitter.sw(T7, 0x94, T0)
+          emitter.ori(T2, ZERO, 0x43)
+          emitter.label("draw_tri_prim")
+          # 5 QWs: PRIM(3=Triangle), RGBAQ, XYZ3(v1), XYZ3(v2), XYZ2(v3)
           emitter.sw(T2, 0, T1)
           emitter.sw(ZERO, 4, T1)
           emitter.sw(ZERO, 8, T1)
@@ -336,7 +397,8 @@ module Citrine
           emitter.sw(S2, 32, SP)
 
           emitter.lui(T0, 0x7000)
-          emitter.lw(S0, 0x94, T0) # S0 = remaining QWC
+          emitter.lw(S0, 0x94, T0)  # S0 = remaining QWC
+          emitter.sw(S0, 0x14C, T0) # SPRAM_LAST_GIF_QWC
           emitter.blez(S0, "end_draw_vsync")
           emitter.nop
 
@@ -448,8 +510,40 @@ module Citrine
           # Hardware SPRAM Canary Check every V-Blank!
           emitter.call("Citrine_CheckCanary")
 
+          # Sample pre-VSync EE COP0 Count ($9, 294.912 MHz = 295 ticks/us) -> SPRAM_LAST_WORK_US (0x70000144)
+          emitter.emit((0x10_u32 << 26) | (10_u32 << 16) | (9_u32 << 11)) # mfc0 T2, $9
+          emitter.lui(T0, 0x7000)
+          emitter.lw(T1, 0x140, T0)
+          emitter.beqz(T1, "ed_skip_work_us")
+          emitter.nop
+          emitter.subu(T3, T2, T1)
+          emitter.ori(T4, ZERO, 295)
+          emitter.divu(T3, T4)
+          emitter.mflo(T3)
+          emitter.sw(T3, 0x144, T0)
+          emitter.label("ed_skip_work_us")
+
           # Wait for GS VSync
           emitter.vsync_wait("ed")
+
+          # Sample post-VSync EE COP0 Count ($9, 295 ticks/us) -> SPRAM_LAST_FRAME_US (0x70000148) & SPRAM_PREV_VSYNC_CYCLES (0x70000140)
+          emitter.emit((0x10_u32 << 26) | (10_u32 << 16) | (9_u32 << 11)) # mfc0 T2, $9
+          emitter.lui(T0, 0x7000)
+          emitter.lw(T1, 0x140, T0)
+          emitter.bnez(T2, "ed_cnt_nz")
+          emitter.nop
+          emitter.ori(T2, ZERO, 1)
+          emitter.label("ed_cnt_nz")
+          emitter.sw(T2, 0x140, T0)
+          emitter.beqz(T1, "ed_skip_frame_us")
+          emitter.nop
+          emitter.subu(T3, T2, T1)
+          emitter.ori(T4, ZERO, 295)
+          emitter.divu(T3, T4)
+          emitter.mflo(T3)
+          emitter.sw(T3, 0x148, T0)
+          emitter.label("ed_skip_frame_us")
+
           # Increment hardware frame counter at 0x70000004
           emitter.lui(T0, 0x7000)
           emitter.lw(T1, 4, T0)
@@ -885,6 +979,50 @@ module Citrine
           emitter.nop
 
           emitter.label("dt_ret_early")
+          emitter.jr(RA)
+          emitter.nop
+        when "Citrine_SetBlendMode" # A0 = mode (0=opaque, 1=alpha, 2=add, 3=sub, 4=fixed, 5=dest_alpha, 6=pure_add, 7=diff)
+          emitter.addiu(A1, ZERO, -1)
+          emitter.jump("gl3d_set_preset_blend")
+          emitter.nop
+        when "Citrine_ClearDepthBuffer" # Clears 640x448 ZBUF_1 (ZBP=140, PSMZ32) to Z=0 and enables GEQUAL Z-test
+          emitter.lui(T0, 0x7000)
+          emitter.lw(T1, 0x90, T0)
+          emitter.beqz(T1, "cdb_ret")
+          emitter.nop
+          emitter.lui(T9, 0x309F)
+          emitter.sltu(T9, T1, T9)
+          emitter.beqz(T9, "cdb_ret")
+          emitter.nop
+          # 1. FRAME_1 (0x4C): mask all color writes (FBMSK = 0xFFFFFFFF), FBP=0, FBW=10
+          emitter.lui(T2, 0x000A)
+          emitter.addiu(T3, ZERO, -1)
+          emitter.sw(T2, 0, T1); emitter.sw(T3, 4, T1); emitter.ori(T4, ZERO, 0x4C); emitter.sw(T4, 8, T1); emitter.sw(ZERO, 12, T1)
+          # 2. ZBUF_1 (0x4E): ZBP=140 (0x8C), PSM=0 (PSMZ32), ZMSK=0 (writable)
+          emitter.ori(T2, ZERO, 140)
+          emitter.sw(T2, 16, T1); emitter.sw(ZERO, 20, T1); emitter.ori(T4, ZERO, 0x4E); emitter.sw(T4, 24, T1); emitter.sw(ZERO, 28, T1)
+          # 3. TEST_1 (0x47): ZTE=1, ZTST=1 (ALWAYS -> 0x00030000)
+          emitter.lui(T2, 0x0003)
+          emitter.sw(T2, 32, T1); emitter.sw(ZERO, 36, T1); emitter.ori(T4, ZERO, 0x47); emitter.sw(T4, 40, T1); emitter.sw(ZERO, 44, T1)
+          # 4. Fullscreen sprite clearing Z=0 (PRIM=6, RGBAQ=0, XYZ3=(0,0,0), XYZ2=(640<<4,448<<4,0))
+          emitter.ori(T2, ZERO, 6)
+          emitter.sw(T2, 48, T1); emitter.sw(ZERO, 52, T1); emitter.sw(ZERO, 56, T1); emitter.sw(ZERO, 60, T1)
+          emitter.sw(ZERO, 64, T1); emitter.lui(T2, 0x3F80); emitter.sw(T2, 68, T1); emitter.ori(T4, ZERO, 0x01); emitter.sw(T4, 72, T1); emitter.sw(ZERO, 76, T1)
+          emitter.sw(ZERO, 80, T1); emitter.sw(ZERO, 84, T1); emitter.ori(T4, ZERO, 0x0D); emitter.sw(T4, 88, T1); emitter.sw(ZERO, 92, T1)
+          emitter.lui(T2, 0x1C00); emitter.ori(T2, T2, 0x2800)
+          emitter.sw(T2, 96, T1); emitter.sw(ZERO, 100, T1); emitter.ori(T4, ZERO, 0x05); emitter.sw(T4, 104, T1); emitter.sw(ZERO, 108, T1)
+          # 5. Restore FRAME_1 (FBMSK=0) & enable reversed-Z TEST_1 (ZTE=1, ZTST=2 GEQUAL -> 0x00050000)
+          emitter.lui(T2, 0x000A)
+          emitter.sw(T2, 112, T1); emitter.sw(ZERO, 116, T1); emitter.ori(T4, ZERO, 0x4C); emitter.sw(T4, 120, T1); emitter.sw(ZERO, 124, T1)
+          emitter.lui(T2, 0x0005)
+          emitter.sw(T2, 128, T1); emitter.sw(ZERO, 132, T1); emitter.ori(T4, ZERO, 0x47); emitter.sw(T4, 136, T1); emitter.sw(ZERO, 140, T1)
+          emitter.addiu(T1, T1, 144)
+          emitter.sw(T1, 0x90, T0)
+          emitter.lw(T4, 0x94, T0)
+          emitter.addiu(T4, T4, 9)
+          emitter.sw(T4, 0x94, T0)
+          emitter.label("cdb_ret")
+          emitter.move(V0, ZERO)
           emitter.jr(RA)
           emitter.nop
         else

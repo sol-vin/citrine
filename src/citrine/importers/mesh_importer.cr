@@ -128,8 +128,8 @@ module Citrine
     end
 
     class MeshImporter
-      # Parses Wavefront .obj files
-      def self.import_obj(content : String, name : String = "obj_mesh") : Mesh
+      # Parses Wavefront .obj files (`flip_v: true` converts bottom-left Wavefront `vt.y` to top-left `1.0 - vt.y`).
+      def self.import_obj(content : String, name : String = "obj_mesh", flip_v : Bool = false) : Mesh
         mesh = Mesh.new(name)
         raw_positions = [] of Float32
         raw_normals = [] of Float32
@@ -176,7 +176,9 @@ module Citrine
                 # Append UV
                 if indices.size > 1 && !indices[1].empty?
                   uv_idx = indices[1].to_i - 1
-                  mesh.texcoords << (raw_uvs[uv_idx * 2]? || 0.0_f32) << (raw_uvs[uv_idx * 2 + 1]? || 0.0_f32)
+                  ru = raw_uvs[uv_idx * 2]? || 0.0_f32
+                  rv = raw_uvs[uv_idx * 2 + 1]? || 0.0_f32
+                  mesh.texcoords << ru << (flip_v ? (1.0_f32 - rv) : rv)
                 else
                   mesh.texcoords << 0.0_f32 << 0.0_f32
                 end
@@ -618,12 +620,12 @@ module Citrine
         model.materials.each do |mat|
           # Name (32 bytes fixed)
           name_bytes = Bytes.new(32, 0_u8)
-          mat.name.to_slice[0, Math.min(31, mat.name.bytesize)].copy_to(name_bytes.to_unsafe, Math.min(31, mat.name.bytesize))
+          mat.name.to_slice[0, ::Math.min(31, mat.name.bytesize)].copy_to(name_bytes.to_unsafe, ::Math.min(31, mat.name.bytesize))
           io.write(name_bytes)
 
           # Texture path on disc (32 bytes fixed)
           tex_bytes = Bytes.new(32, 0_u8)
-          mat.texture_path.to_slice[0, Math.min(31, mat.texture_path.bytesize)].copy_to(tex_bytes.to_unsafe, Math.min(31, mat.texture_path.bytesize))
+          mat.texture_path.to_slice[0, ::Math.min(31, mat.texture_path.bytesize)].copy_to(tex_bytes.to_unsafe, ::Math.min(31, mat.texture_path.bytesize))
           io.write(tex_bytes)
 
           # Diffuse RGBA tint (4 bytes)
@@ -681,6 +683,673 @@ module Citrine
         end
 
         io.to_slice
+      end
+
+      # Subdivides triangles with any edge longer than `max_edge` recursively (up to `max_passes`),
+      # eliminating large-polygon clipping/precision issues on PS2 GS close-up room walls and floors.
+      def self.subdivide_large_triangles!(mesh : Mesh, max_edge : Float32 = 4.5_f32, max_passes : Int32 = 4) : Mesh
+        return mesh if max_edge <= 0.1_f32 || mesh.indices.size < 3
+        max_edge_sq = max_edge * max_edge
+
+        max_passes.times do
+          changed = false
+          new_indices = Array(UInt16).new(mesh.indices.size)
+          tri_cnt = mesh.indices.size // 3
+
+          tri_cnt.times do |ti|
+            i0 = mesh.indices[ti * 3].to_i
+            i1 = mesh.indices[ti * 3 + 1].to_i
+            i2 = mesh.indices[ti * 3 + 2].to_i
+
+            d01 = edge_len_sq(mesh, i0, i1)
+            d12 = edge_len_sq(mesh, i1, i2)
+            d20 = edge_len_sq(mesh, i2, i0)
+            longest = ::Math.max(d01, ::Math.max(d12, d20))
+
+            if longest > max_edge_sq && mesh.vertex_count + 1 < 65530
+              changed = true
+              if d01 >= d12 && d01 >= d20
+                mid = append_midpoint_vertex!(mesh, i0, i1)
+                new_indices << i0.to_u16 << mid << i2.to_u16
+                new_indices << mid << i1.to_u16 << i2.to_u16
+              elsif d12 >= d01 && d12 >= d20
+                mid = append_midpoint_vertex!(mesh, i1, i2)
+                new_indices << i0.to_u16 << i1.to_u16 << mid
+                new_indices << i0.to_u16 << mid << i2.to_u16
+              else
+                mid = append_midpoint_vertex!(mesh, i2, i0)
+                new_indices << i0.to_u16 << i1.to_u16 << mid
+                new_indices << mid << i1.to_u16 << i2.to_u16
+              end
+            else
+              new_indices << i0.to_u16 << i1.to_u16 << i2.to_u16
+            end
+          end
+
+          mesh.indices = new_indices
+          break unless changed
+        end
+        mesh
+      end
+
+      def self.subdivide_model!(model : Model, max_edge : Float32 = 4.5_f32, max_passes : Int32 = 4) : Model
+        model.meshes.each { |m| subdivide_large_triangles!(m, max_edge, max_passes) }
+        model.recalculate_bounds
+        model
+      end
+
+      # Replaces a dense micro-mesh (such as a tiny sub-centimeter knob, bolt, or handle) with a clean
+      # 12-triangle axis-aligned box matching `src.bounds`, `src.material_index`, and average UV coordinates.
+      def self.replace_with_bounds_box(src : Mesh) : Mesh
+        b = src.bounds
+        return src if b.max_x < b.min_x
+        sx = ::Math.max(0.0005_f32, b.max_x - b.min_x)
+        sy = ::Math.max(0.0005_f32, b.max_y - b.min_y)
+        sz = ::Math.max(0.0005_f32, b.max_z - b.min_z)
+        cx = (b.min_x + b.max_x) * 0.5_f32
+        cy = (b.min_y + b.max_y) * 0.5_f32
+        cz = (b.min_z + b.max_z) * 0.5_f32
+
+        avg_u = 0.5_f32
+        avg_v = 0.5_f32
+        uv_cnt = src.texcoords.size // 2
+        if uv_cnt > 0
+          su = 0.0_f64
+          sv = 0.0_f64
+          uv_cnt.times do |i|
+            su += src.texcoords[i * 2].to_f64
+            sv += src.texcoords[i * 2 + 1].to_f64
+          end
+          avg_u = (su / uv_cnt.to_f64).to_f32
+          avg_v = (sv / uv_cnt.to_f64).to_f32
+        end
+
+        box = create_box(sx, sy, sz, src.material_index, inward: false, subdiv: 1)
+        box.name = src.name
+        box.bounds = BoundingBox.new
+        v_cnt = box.vertex_count
+        v_cnt.times do |vi|
+          px = box.vertices[vi * 3] + cx
+          py = box.vertices[vi * 3 + 1] + cy
+          pz = box.vertices[vi * 3 + 2] + cz
+          box.vertices[vi * 3] = px
+          box.vertices[vi * 3 + 1] = py
+          box.vertices[vi * 3 + 2] = pz
+          box.texcoords[vi * 2] = avg_u + (box.texcoords[vi * 2] - 0.5_f32) * 0.1_f32
+          box.texcoords[vi * 2 + 1] = avg_v + (box.texcoords[vi * 2 + 1] - 0.5_f32) * 0.1_f32
+          box.bounds.update(px, py, pz)
+        end
+        box
+      end
+
+      # Fast, UV-island & normal-octant preserving 3D vertex-clustering mesh simplifier.
+      # Merges micro-bevel vertices that fall into the same `(gx, gy, gz, normal_octant, uv_bucket)` cell
+      # across `grid_divisions` per longest bounding-box axis and strips collapsed degenerate triangles.
+      def self.simplify_vertex_grid!(mesh : Mesh, grid_divisions : Int32 = 16) : Mesh
+        t_cnt = mesh.triangle_count
+        v_cnt = mesh.vertex_count
+        return mesh if t_cnt <= 16 || v_cnt <= 12
+
+        b = mesh.bounds
+        return mesh if b.max_x < b.min_x
+        span_x = b.max_x - b.min_x
+        span_y = b.max_y - b.min_y
+        span_z = b.max_z - b.min_z
+        max_span = ::Math.max(span_x, ::Math.max(span_y, span_z))
+        return mesh if max_span <= 0.00001_f32
+
+        divs = grid_divisions.clamp(4, 128)
+        cell = max_span / divs.to_f32
+        inv_cell = 1.0_f32 / cell
+
+        cluster_map = Hash(UInt64, Int32).new
+        remap = Array(Int32).new(v_cnt, 0)
+        acc_pos = [] of StaticArray(Float64, 3)
+        acc_nrm = [] of StaticArray(Float64, 3)
+        acc_uv = [] of StaticArray(Float64, 2)
+        acc_cnt = [] of Int32
+
+        v_cnt.times do |vi|
+          vx = mesh.vertices[vi * 3]
+          vy = mesh.vertices[vi * 3 + 1]
+          vz = mesh.vertices[vi * 3 + 2]
+          nx = mesh.normals[vi * 3]? || 0.0_f32
+          ny = mesh.normals[vi * 3 + 1]? || 1.0_f32
+          nz = mesh.normals[vi * 3 + 2]? || 0.0_f32
+          tu = mesh.texcoords[vi * 2]? || 0.0_f32
+          tv = mesh.texcoords[vi * 2 + 1]? || 0.0_f32
+
+          qx = ((vx - b.min_x) * inv_cell).round.to_i.clamp(0, 511).to_u64
+          qy = ((vy - b.min_y) * inv_cell).round.to_i.clamp(0, 511).to_u64
+          qz = ((vz - b.min_z) * inv_cell).round.to_i.clamp(0, 511).to_u64
+          # Preserve hard shading creases by bucketing normal octant + dominant axis (24 buckets)
+          ax = nx.abs >= ny.abs && nx.abs >= nz.abs ? 0_u64 : (ny.abs >= nz.abs ? 1_u64 : 2_u64)
+          noct = ((nx >= 0.0_f32 ? 1_u64 : 0_u64) |
+                  (ny >= 0.0_f32 ? 2_u64 : 0_u64) |
+                  (nz >= 0.0_f32 ? 4_u64 : 0_u64) |
+                  (ax << 3))
+          qu = ((tu * 8.0_f32).round.to_i & 0x7F).to_u64
+          qv = ((tv * 8.0_f32).round.to_i & 0x7F).to_u64
+
+          key = qx | (qy << 9) | (qz << 18) | (noct << 27) | (qu << 33) | (qv << 40)
+          cid = cluster_map[key]?
+          if cid.nil?
+            cid = acc_cnt.size
+            break if cid >= 65_000
+            cluster_map[key] = cid
+            acc_pos << StaticArray[vx.to_f64, vy.to_f64, vz.to_f64]
+            acc_nrm << StaticArray[nx.to_f64, ny.to_f64, nz.to_f64]
+            acc_uv << StaticArray[tu.to_f64, tv.to_f64]
+            acc_cnt << 1
+          else
+            p = acc_pos[cid]
+            acc_pos[cid] = StaticArray[p[0] + vx.to_f64, p[1] + vy.to_f64, p[2] + vz.to_f64]
+            n = acc_nrm[cid]
+            acc_nrm[cid] = StaticArray[n[0] + nx.to_f64, n[1] + ny.to_f64, n[2] + nz.to_f64]
+            uv = acc_uv[cid]
+            acc_uv[cid] = StaticArray[uv[0] + tu.to_f64, uv[1] + tv.to_f64]
+            acc_cnt[cid] += 1
+          end
+          remap[vi] = cid
+        end
+
+        return mesh if acc_cnt.size >= v_cnt || acc_cnt.empty?
+
+        new_idx = [] of UInt16
+        t_cnt.times do |ti|
+          i0 = remap[mesh.indices[ti * 3].to_i]
+          i1 = remap[mesh.indices[ti * 3 + 1].to_i]
+          i2 = remap[mesh.indices[ti * 3 + 2].to_i]
+          next if i0 == i1 || i1 == i2 || i0 == i2
+          new_idx << i0.to_u16 << i1.to_u16 << i2.to_u16
+        end
+        return mesh if new_idx.empty?
+
+        new_v = Array(Float32).new(acc_cnt.size * 3)
+        new_n = Array(Float32).new(acc_cnt.size * 3)
+        new_uv = Array(Float32).new(acc_cnt.size * 2)
+        new_b = BoundingBox.new
+
+        acc_cnt.size.times do |ci|
+          inv_n = 1.0_f64 / acc_cnt[ci].to_f64
+          px = (acc_pos[ci][0] * inv_n).to_f32
+          py = (acc_pos[ci][1] * inv_n).to_f32
+          pz = (acc_pos[ci][2] * inv_n).to_f32
+          nx = (acc_nrm[ci][0] * inv_n).to_f32
+          ny = (acc_nrm[ci][1] * inv_n).to_f32
+          nz = (acc_nrm[ci][2] * inv_n).to_f32
+          nlen = ::Math.sqrt((nx * nx + ny * ny + nz * nz).to_f64).to_f32
+          if nlen > 0.0001_f32
+            nx /= nlen
+            ny /= nlen
+            nz /= nlen
+          end
+          new_v << px << py << pz
+          new_n << nx << ny << nz
+          new_uv << (acc_uv[ci][0] * inv_n).to_f32 << (acc_uv[ci][1] * inv_n).to_f32
+          new_b.update(px, py, pz)
+        end
+
+        mesh.vertices = new_v
+        mesh.normals = new_n
+        mesh.texcoords = new_uv
+        mesh.colors.clear
+        mesh.indices = new_idx
+        mesh.bounds = new_b
+        mesh
+      end
+
+      # Builds a subdivided XY quad centered at the origin facing +Z (`size_x` x `size_y`).
+      def self.create_subdivided_quad(
+        size_x : Float32,
+        size_y : Float32,
+        subdiv_x : Int32 = 4,
+        subdiv_y : Int32 = 4,
+        mat_idx : Int32 = 0,
+        uv_scale_x : Float32 = 1.0_f32,
+        uv_scale_y : Float32 = 1.0_f32,
+      ) : Mesh
+        sx = ::Math.max(1, subdiv_x)
+        sy = ::Math.max(1, subdiv_y)
+        mesh = Mesh.new("quad", mat_idx)
+        hx = size_x * 0.5_f32
+        hy = size_y * 0.5_f32
+
+        (0..sy).each do |iy|
+          fy = iy.to_f32 / sy.to_f32
+          py = hy - fy * size_y
+          (0..sx).each do |ix|
+            fx = ix.to_f32 / sx.to_f32
+            px = -hx + fx * size_x
+            mesh.vertices << px << py << 0.0_f32
+            mesh.normals << 0.0_f32 << 0.0_f32 << 1.0_f32
+            mesh.texcoords << (fx * uv_scale_x) << (fy * uv_scale_y)
+            mesh.bounds.update(px, py, 0.0_f32)
+          end
+        end
+
+        cols = sx + 1
+        sy.times do |iy|
+          sx.times do |ix|
+            tl = (iy * cols + ix).to_u16
+            tr = (tl + 1_u16)
+            bl = ((iy + 1) * cols + ix).to_u16
+            br = (bl + 1_u16)
+            mesh.indices << tl << bl << tr
+            mesh.indices << tr << bl << br
+          end
+        end
+        mesh
+      end
+
+      # Builds a subdivided 3D box centered at the origin (`sx` x `sy` x `sz`).
+      def self.create_box(
+        sx : Float32,
+        sy : Float32,
+        sz : Float32,
+        mat_idx : Int32 = 0,
+        inward : Bool = false,
+        subdiv : Int32 = 1,
+      ) : Mesh
+        mesh = Mesh.new("box", mat_idx)
+        hx = sx * 0.5_f32
+        hy = sy * 0.5_f32
+        hz = sz * 0.5_f32
+
+        faces = [
+          # +Z, -Z, +X, -X, +Y, -Y: {origin, right_vec, down_vec, normal}
+          { {-hx, hy, hz}, {sx, 0.0_f32, 0.0_f32}, {0.0_f32, -sy, 0.0_f32}, {0.0_f32, 0.0_f32, 1.0_f32} },
+          { {hx, hy, -hz}, {-sx, 0.0_f32, 0.0_f32}, {0.0_f32, -sy, 0.0_f32}, {0.0_f32, 0.0_f32, -1.0_f32} },
+          { {hx, hy, hz}, {0.0_f32, 0.0_f32, -sz}, {0.0_f32, -sy, 0.0_f32}, {1.0_f32, 0.0_f32, 0.0_f32} },
+          { {-hx, hy, -hz}, {0.0_f32, 0.0_f32, sz}, {0.0_f32, -sy, 0.0_f32}, {-1.0_f32, 0.0_f32, 0.0_f32} },
+          { {-hx, hy, -hz}, {sx, 0.0_f32, 0.0_f32}, {0.0_f32, 0.0_f32, sz}, {0.0_f32, 1.0_f32, 0.0_f32} },
+          { {-hx, -hy, hz}, {sx, 0.0_f32, 0.0_f32}, {0.0_f32, 0.0_f32, -sz}, {0.0_f32, -1.0_f32, 0.0_f32} },
+        ]
+
+        sd = ::Math.max(1, subdiv)
+        cols = sd + 1
+        faces.each do |(org, rvec, dvec, nrm)|
+          base_v = mesh.vertex_count.to_u16
+          (0..sd).each do |iy|
+            fy = iy.to_f32 / sd.to_f32
+            (0..sd).each do |ix|
+              fx = ix.to_f32 / sd.to_f32
+              px = org[0] + rvec[0] * fx + dvec[0] * fy
+              py = org[1] + rvec[1] * fx + dvec[1] * fy
+              pz = org[2] + rvec[2] * fx + dvec[2] * fy
+              mesh.vertices << px << py << pz
+              ns = inward ? -1.0_f32 : 1.0_f32
+              mesh.normals << (nrm[0] * ns) << (nrm[1] * ns) << (nrm[2] * ns)
+              mesh.texcoords << fx << fy
+              mesh.bounds.update(px, py, pz)
+            end
+          end
+
+          sd.times do |iy|
+            sd.times do |ix|
+              tl = base_v + (iy * cols + ix).to_u16
+              tr = tl + 1_u16
+              bl = base_v + ((iy + 1) * cols + ix).to_u16
+              br = bl + 1_u16
+              if inward
+                mesh.indices << tl << tr << bl
+                mesh.indices << tr << br << bl
+              else
+                mesh.indices << tl << bl << tr
+                mesh.indices << tr << bl << br
+              end
+            end
+          end
+        end
+        mesh
+      end
+
+      # Builds a UV sphere (also usable inverted as an equirectangular panorama sky-dome!).
+      def self.create_uv_sphere(
+        radius : Float32,
+        rings : Int32 = 12,
+        sectors : Int32 = 20,
+        mat_idx : Int32 = 0,
+        inward : Bool = false,
+      ) : Mesh
+        mesh = Mesh.new("sphere", mat_idx)
+        rn = ::Math.max(4, rings)
+        sc = ::Math.max(6, sectors)
+
+        (0..rn).each do |ir|
+          v = ir.to_f32 / rn.to_f32
+          phi = v * ::Math::PI.to_f32
+          sin_p = ::Math.sin(phi.to_f64).to_f32
+          cos_p = ::Math.cos(phi.to_f64).to_f32
+
+          (0..sc).each do |is|
+            u = is.to_f32 / sc.to_f32
+            theta = u * 2.0_f32 * ::Math::PI.to_f32
+            nx = sin_p * ::Math.cos(theta.to_f64).to_f32
+            ny = cos_p
+            nz = sin_p * ::Math.sin(theta.to_f64).to_f32
+            px = nx * radius
+            py = ny * radius
+            pz = nz * radius
+
+            ns = inward ? -1.0_f32 : 1.0_f32
+            mesh.vertices << px << py << pz
+            mesh.normals << (nx * ns) << (ny * ns) << (nz * ns)
+            mesh.texcoords << u << v
+            mesh.bounds.update(px, py, pz)
+          end
+        end
+
+        cols = sc + 1
+        rn.times do |ir|
+          sc.times do |is|
+            tl = (ir * cols + is).to_u16
+            tr = tl + 1_u16
+            bl = ((ir + 1) * cols + is).to_u16
+            br = bl + 1_u16
+            if inward
+              mesh.indices << tl << tr << bl
+              mesh.indices << tr << br << bl
+            else
+              mesh.indices << tl << bl << tr
+              mesh.indices << tr << bl << br
+            end
+          end
+        end
+        mesh
+      end
+
+      # Applies a 2D material UV scale + offset (`u' = u * sx + ox`, `v' = v * sy + oy`)
+      # and normalizes whole-mesh integer wrap offsets so mirrored scales like `(-1, 1)` stay in `[0..1]`.
+      def self.apply_uv_transform!(
+        mesh : Mesh,
+        scale_x : Float32,
+        scale_y : Float32,
+        offset_x : Float32 = 0.0_f32,
+        offset_y : Float32 = 0.0_f32,
+      ) : Mesh
+        vc = mesh.vertex_count
+        return mesh if vc <= 0 || mesh.texcoords.size < vc * 2
+
+        min_u = Float32::MAX
+        min_v = Float32::MAX
+        vc.times do |i|
+          u = mesh.texcoords[i * 2] * scale_x + offset_x
+          v = mesh.texcoords[i * 2 + 1] * scale_y + offset_y
+          mesh.texcoords[i * 2] = u
+          mesh.texcoords[i * 2 + 1] = v
+          min_u = u if u < min_u
+          min_v = v if v < min_v
+        end
+
+        shift_u = -min_u.floor
+        shift_v = -min_v.floor
+        if shift_u != 0.0_f32 || shift_v != 0.0_f32
+          vc.times do |i|
+            mesh.texcoords[i * 2] += shift_u
+            mesh.texcoords[i * 2 + 1] += shift_v
+          end
+        end
+        mesh
+      end
+
+      # Projects world-space (or local-space) triplanar UVs onto `mesh` matching Godot 4's
+      # `StandardMaterial3D` `uv1_triplanar` / `uv1_world_triplanar` shader, re-basing each
+      # triangle's integer UV cell into `[0..span]` for full PS2 GS STQ precision across large floors.
+      def self.apply_triplanar_uvs!(
+        mesh : Mesh,
+        world_mat : StaticArray(Float32, 16),
+        world_space : Bool = true,
+        scale : Tuple(Float32, Float32, Float32) = {1.0_f32, 1.0_f32, 1.0_f32},
+        offset : Tuple(Float32, Float32, Float32) = {0.0_f32, 0.0_f32, 0.0_f32},
+      ) : Mesh
+        tri_cnt = mesh.indices.size // 3
+        return mesh if tri_cnt <= 0
+
+        out_v = Array(Float32).new(tri_cnt * 9)
+        out_n = Array(Float32).new(tri_cnt * 9)
+        out_uv = Array(Float32).new(tri_cnt * 6)
+        out_idx = Array(UInt16).new(tri_cnt * 3)
+        sx, sy, sz = scale
+        ox, oy, oz = offset
+
+        tri_cnt.times do |ti|
+          break if (out_v.size // 3) + 3 > 65000
+          i0 = mesh.indices[ti * 3].to_i
+          i1 = mesh.indices[ti * 3 + 1].to_i
+          i2 = mesh.indices[ti * 3 + 2].to_i
+          idxs = StaticArray[i0, i1, i2]
+
+          # Determine dominant normal axis for this triangle
+          anx = 0.0_f32
+          any_v = 0.0_f32
+          anz = 0.0_f32
+          3.times do |k|
+            vi = idxs[k]
+            nx = mesh.normals[vi * 3]? || 0.0_f32
+            ny = mesh.normals[vi * 3 + 1]? || 1.0_f32
+            nz = mesh.normals[vi * 3 + 2]? || 0.0_f32
+            if world_space
+              wnx = world_mat[0] * nx + world_mat[4] * ny + world_mat[8] * nz
+              wny = world_mat[1] * nx + world_mat[5] * ny + world_mat[9] * nz
+              wnz = world_mat[2] * nx + world_mat[6] * ny + world_mat[10] * nz
+              anx += wnx.abs
+              any_v += wny.abs
+              anz += wnz.abs
+            else
+              anx += nx.abs
+              any_v += ny.abs
+              anz += nz.abs
+            end
+          end
+
+          axis = if any_v >= anx && any_v >= anz
+                   1 # Y-dominant (floor / ceiling): sample XZ
+                 elsif anz >= anx
+                   2 # Z-dominant: sample XY
+                 else
+                   0 # X-dominant: sample (-Z, Y)
+                 end
+
+          us = StaticArray[0.0_f32, 0.0_f32, 0.0_f32]
+          vs = StaticArray[0.0_f32, 0.0_f32, 0.0_f32]
+          3.times do |k|
+            vi = idxs[k]
+            vx = mesh.vertices[vi * 3]
+            vy = mesh.vertices[vi * 3 + 1]
+            vz = mesh.vertices[vi * 3 + 2]
+            px, py, pz = if world_space
+                           {
+                             world_mat[0] * vx + world_mat[4] * vy + world_mat[8] * vz + world_mat[12],
+                             world_mat[1] * vx + world_mat[5] * vy + world_mat[9] * vz + world_mat[13],
+                             world_mat[2] * vx + world_mat[6] * vy + world_mat[10] * vz + world_mat[14],
+                           }
+                         else
+                           {vx, vy, vz}
+                         end
+            tpx = px * sx + ox
+            tpy = -(py * sy + oy)
+            tpz = pz * sz + oz
+
+            case axis
+            when 1
+              us[k] = tpx
+              vs[k] = tpz
+            when 2
+              us[k] = tpx
+              vs[k] = tpy
+            else
+              us[k] = -tpz
+              vs[k] = tpy
+            end
+          end
+
+          min_u = ::Math.min(us[0], ::Math.min(us[1], us[2])).floor
+          min_v = ::Math.min(vs[0], ::Math.min(vs[1], vs[2])).floor
+
+          3.times do |k|
+            vi = idxs[k]
+            new_vi = (out_v.size // 3).to_u16
+            out_v << mesh.vertices[vi * 3] << mesh.vertices[vi * 3 + 1] << mesh.vertices[vi * 3 + 2]
+            out_n << (mesh.normals[vi * 3]? || 0.0_f32) << (mesh.normals[vi * 3 + 1]? || 1.0_f32) << (mesh.normals[vi * 3 + 2]? || 0.0_f32)
+            out_uv << (us[k] - min_u) << (vs[k] - min_v)
+            out_idx << new_vi
+          end
+        end
+
+        mesh.vertices = out_v
+        mesh.normals = out_n
+        mesh.texcoords = out_uv
+        mesh.indices = out_idx
+        mesh
+      end
+
+      # Builds 6 subdivided inward-facing cubemap skybox meshes (`0:-X, 1:+X, 2:+Z, 3:-Z, 4:+Y, 5:-Y`)
+      # with half-texel seam-inset UVs matching `TextureConditioner.bake_equirectangular_cubemap_cbts`.
+      def self.create_skybox_cubemap_meshes(
+        half_extent : Float32,
+        face_mat_indices : StaticArray(Int32, 6),
+        subdiv : Int32 = 6,
+        face_tex_dim : Int32 = 256,
+      ) : Array(Mesh)
+        sd = ::Math.max(2, subdiv)
+        cols = sd + 1
+        eps = 0.5_f32 / ::Math.max(16, face_tex_dim).to_f32
+        uv_span = 1.0_f32 - 2.0_f32 * eps
+        h = half_extent
+
+        out = Array(Mesh).new(6)
+        6.times do |face|
+          m = Mesh.new("sky_face_#{face}", face_mat_indices[face])
+          (0..sd).each do |iy|
+            fy = iy.to_f32 / sd.to_f32
+            t = 1.0_f32 - 2.0_f32 * fy
+            v = eps + fy * uv_span
+            (0..sd).each do |ix|
+              fx = ix.to_f32 / sd.to_f32
+              s = 2.0_f32 * fx - 1.0_f32
+              u = eps + fx * uv_span
+
+              dx, dy, dz, nx, ny, nz = case face
+                                       when 0 then {-1.0_f32, t, -s * 1.005_f32, 1.0_f32, 0.0_f32, 0.0_f32}                # Front (-X)
+                                       when 1 then {1.0_f32, t, s * 1.005_f32, -1.0_f32, 0.0_f32, 0.0_f32}                 # Back  (+X)
+                                       when 2 then {-s * 1.005_f32, t, 1.0_f32, 0.0_f32, 0.0_f32, -1.0_f32}                # Left  (+Z)
+                                       when 3 then {s * 1.005_f32, t, -1.0_f32, 0.0_f32, 0.0_f32, 1.0_f32}                 # Right (-Z)
+                                       when 4 then {t * 1.012_f32, 0.990_f32, -s * 1.012_f32, 0.0_f32, -1.0_f32, 0.0_f32}  # Top (+Y, tucked slightly lower with XZ overlap so roof seams never show)
+                                       else        {-t * 1.012_f32, -0.990_f32, -s * 1.012_f32, 0.0_f32, 1.0_f32, 0.0_f32} # Bottom(-Y)
+                                       end
+
+              px = dx * h
+              py = dy * h
+              pz = dz * h
+              m.vertices << px << py << pz
+              m.normals << nx << ny << nz
+              m.texcoords << u << v
+              m.bounds.update(px, py, pz)
+            end
+          end
+
+          sd.times do |iy|
+            sd.times do |ix|
+              tl = (iy * cols + ix).to_u16
+              tr = tl + 1_u16
+              bl = ((iy + 1) * cols + ix).to_u16
+              br = bl + 1_u16
+              m.indices << tl << bl << tr
+              m.indices << tr << bl << br
+            end
+          end
+          out << m
+        end
+        out
+      end
+
+      # Transforms `src` by column-major 4x4 `mat` and appends into `dst` (returns false if 16-bit vertex budget exceeded).
+      def self.transform_and_append!(
+        dst : Mesh,
+        src : Mesh,
+        mat : StaticArray(Float32, 16),
+      ) : Bool
+        v_cnt = src.vertex_count
+        return true if v_cnt == 0
+        return false if dst.vertex_count + v_cnt > 65000
+
+        # Check negative determinant (mirrored scale flips triangle winding)
+        det = mat[0] * (mat[5] * mat[10] - mat[6] * mat[9]) -
+              mat[4] * (mat[1] * mat[10] - mat[2] * mat[9]) +
+              mat[8] * (mat[1] * mat[6] - mat[2] * mat[5])
+        flip_winding = det < 0.0_f32
+
+        base_v = dst.vertex_count.to_u16
+        v_cnt.times do |i|
+          vx = src.vertices[i * 3]
+          vy = src.vertices[i * 3 + 1]
+          vz = src.vertices[i * 3 + 2]
+          wx = mat[0] * vx + mat[4] * vy + mat[8] * vz + mat[12]
+          wy = mat[1] * vx + mat[5] * vy + mat[9] * vz + mat[13]
+          wz = mat[2] * vx + mat[6] * vy + mat[10] * vz + mat[14]
+
+          nx = src.normals[i * 3]? || 0.0_f32
+          ny = src.normals[i * 3 + 1]? || 1.0_f32
+          nz = src.normals[i * 3 + 2]? || 0.0_f32
+          wnx = mat[0] * nx + mat[4] * ny + mat[8] * nz
+          wny = mat[1] * nx + mat[5] * ny + mat[9] * nz
+          wnz = mat[2] * nx + mat[6] * ny + mat[10] * nz
+          nlen = ::Math.sqrt(wnx * wnx + wny * wny + wnz * wnz).to_f32
+          if nlen > 0.0001_f32
+            wnx /= nlen
+            wny /= nlen
+            wnz /= nlen
+          end
+
+          u = src.texcoords[i * 2]? || 0.0_f32
+          v = src.texcoords[i * 2 + 1]? || 0.0_f32
+
+          dst.vertices << wx << wy << wz
+          dst.normals << wnx << wny << wnz
+          dst.texcoords << u << v
+          dst.bounds.update(wx, wy, wz)
+        end
+
+        tri_cnt = src.indices.size // 3
+        tri_cnt.times do |ti|
+          i0 = base_v + src.indices[ti * 3]
+          i1 = base_v + src.indices[ti * 3 + 1]
+          i2 = base_v + src.indices[ti * 3 + 2]
+          if flip_winding
+            dst.indices << i0 << i2 << i1
+          else
+            dst.indices << i0 << i1 << i2
+          end
+        end
+        true
+      end
+
+      private def self.edge_len_sq(mesh : Mesh, a : Int32, b : Int32) : Float32
+        dx = mesh.vertices[a * 3] - mesh.vertices[b * 3]
+        dy = mesh.vertices[a * 3 + 1] - mesh.vertices[b * 3 + 1]
+        dz = mesh.vertices[a * 3 + 2] - mesh.vertices[b * 3 + 2]
+        dx * dx + dy * dy + dz * dz
+      end
+
+      private def self.append_midpoint_vertex!(mesh : Mesh, a : Int32, b : Int32) : UInt16
+        mx = (mesh.vertices[a * 3] + mesh.vertices[b * 3]) * 0.5_f32
+        my = (mesh.vertices[a * 3 + 1] + mesh.vertices[b * 3 + 1]) * 0.5_f32
+        mz = (mesh.vertices[a * 3 + 2] + mesh.vertices[b * 3 + 2]) * 0.5_f32
+
+        nx = ((mesh.normals[a * 3]? || 0.0_f32) + (mesh.normals[b * 3]? || 0.0_f32)) * 0.5_f32
+        ny = ((mesh.normals[a * 3 + 1]? || 1.0_f32) + (mesh.normals[b * 3 + 1]? || 1.0_f32)) * 0.5_f32
+        nz = ((mesh.normals[a * 3 + 2]? || 0.0_f32) + (mesh.normals[b * 3 + 2]? || 0.0_f32)) * 0.5_f32
+
+        mu = ((mesh.texcoords[a * 2]? || 0.0_f32) + (mesh.texcoords[b * 2]? || 0.0_f32)) * 0.5_f32
+        mv = ((mesh.texcoords[a * 2 + 1]? || 0.0_f32) + (mesh.texcoords[b * 2 + 1]? || 0.0_f32)) * 0.5_f32
+
+        idx = mesh.vertex_count.to_u16
+        mesh.vertices << mx << my << mz
+        mesh.normals << nx << ny << nz
+        mesh.texcoords << mu << mv
+        mesh.bounds.update(mx, my, mz)
+        idx
       end
     end
   end

@@ -190,14 +190,48 @@ module Citrine
         compile_error("GL.end takes no arguments", node) if argc != 0
       when NativeId::GLTexCoord
         compile_error("GL.tex_coord requires 2 arguments: (u, v)", node) if argc != 2
+      when NativeId::GLVertex
+        compile_error("GL.#{name} requires 2 or 3 arguments: (x, y[, z])", node) if argc != 2 && argc != 3
+      when NativeId::GLColor
+        compile_error("GL.#{name} requires 1, 3, or 4 arguments: (color) or (r, g, b[, a])", node) if argc != 1 && argc != 3 && argc != 4
       when NativeId::GLTranslate, NativeId::GLScale
-        compile_error("GL.#{name} requires 3 arguments: (x, y, z)", node) if argc != 3
+        compile_error("GL.#{name} requires 2 or 3 arguments: (x, y[, z])", node) if argc != 2 && argc != 3
       when NativeId::GLRotate
         compile_error("GL.rotate requires 4 arguments: (angle, x, y, z)", node) if argc != 4
+      when NativeId::GLStateControl
+        compile_error("GL.state_control requires 3 arguments: (op, arg0, arg1)", node) if argc != 3
       when NativeId::VU0BatchTransform
         compile_error("VU0.batch_transform_points requires 2 arguments: (points, matrix)", node) if argc != 2
       when NativeId::VU0BatchDot
         compile_error("VU0.batch_dot_product requires 2 or 3 arguments: (vecs_a, vecs_b[, results])", node) if argc != 2 && argc != 3
+      when NativeId::VU0VerletIntegrate
+        compile_error("VU0.verlet_integrate_soa requires 6 arguments: (desc_ptr, dt_sq, gx, gy, damping, max_step)", node) if argc != 6
+      when NativeId::SpatialGridStep
+        compile_error("VU0.spatial_grid_step requires 3 arguments: (grid_desc_ptr, pool_desc_ptr, response)", node) if argc != 3
+      when NativeId::VU0Verlet3DIntegrate
+        compile_error("VU0.verlet_3d_integrate requires 6 arguments: (desc_ptr, dt_sq, gx, gy, gz, damping)", node) if argc != 6
+      when NativeId::Verlet3DSolveConstraints
+        compile_error("VU0.verlet_3d_solve_constraints requires 3 arguments: (pool_desc, cons_desc, iterations)", node) if argc != 3
+      when NativeId::VU0ParticleStep3D
+        compile_error("VU0.particle_step_3d requires 4 arguments: (desc_ptr, mode, dt, pulse)", node) if argc != 4
+      when NativeId::GSFlushParticles3D
+        compile_error("VU0.flush_particles_3d requires 3 arguments: (desc_ptr, size_scale, palette_mode)", node) if argc != 3
+      when NativeId::SetBlendMode
+        compile_error("Citrine.set_blend_mode requires 1 argument: (mode)", node) if argc != 1
+      when NativeId::ClearDepthBuffer
+        compile_error("Citrine.clear_depth_buffer takes no arguments", node) if argc != 0
+      when NativeId::GSDrawBatch3D
+        compile_error("Citrine.draw_batch_3d requires 1 argument: (batch_desc_ptr)", node) if argc != 1
+      when NativeId::GSDrawTexBatch3D
+        compile_error("Citrine.draw_tex_batch_3d requires 2 arguments: (tex_handle, batch_desc_ptr)", node) if argc != 2
+      when NativeId::OverlayLoad
+        compile_error("Citrine.overlay_load requires 2 arguments: (disc_path, seed)", node) if argc != 2
+      when NativeId::OverlayUnload
+        compile_error("Citrine.overlay_unload takes no arguments", node) if argc != 0
+      when NativeId::OverlayCall
+        compile_error("Citrine.overlay_call requires 1 argument: (op)", node) if argc != 1
+      when NativeId::RtcSeed
+        compile_error("Citrine.rtc_seed takes 0 or 1 argument: ([force_refresh])", node) if argc != 1
       when NativeId::AudioPlayCDDA
         compile_error("Audio.play_cdda_track requires 1 argument: (track_number)", node) if argc != 1
       when NativeId::AudioStopCDDA
@@ -208,6 +242,10 @@ module Citrine
         compile_error("Audio.set_volume requires 1 argument: (volume)", node) if argc != 1
       when NativeId::AudioSeekStream
         compile_error("Audio.seek_stream requires 1 argument: (time_sec)", node) if argc != 1
+      when NativeId::FsSize
+        compile_error("Citrine.fs_size requires 1 argument: (path)", node) if argc != 1
+      when NativeId::FsReadChunk
+        compile_error("Citrine.fs_read_chunk requires 4 arguments: (path, offset, dest_ptr, count)", node) if argc != 4
       else
         # no extra constraints
       end

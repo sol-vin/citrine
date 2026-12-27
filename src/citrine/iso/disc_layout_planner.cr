@@ -68,6 +68,56 @@ module Citrine
           (@total_sectors.to_f64 / DVD_MAX_SECTORS.to_f64) * 100.0
         end
 
+        # Asserts that every contiguous zone in `manifest` occupies a single unbroken physical LBA span
+        # with monotonic `[OVL -> Static Assets -> Stream (.CAS/.CVF)]` sector ordering.
+        def verify_contiguous_zones!(manifest : DiscManifest = DiscManifest.current) : Bool
+          manifest.zones.each do |zspec|
+            next unless zspec.contiguous || manifest.require_contiguous_zones
+            zone_items = @items.select { |it| !it.is_system && it.zone_id == zspec.zone_id }
+            next if zone_items.empty?
+
+            if zone_items.size != 1
+              raise "Contiguous zone '#{zspec.name}' fragmented across #{zone_items.size} separate disc extents!"
+            end
+
+            zitem = zone_items[0]
+            # Verify no foreign non-system item overlaps `[zitem.start_lba .. zitem.end_lba]`
+            @items.each do |other|
+              next if other.iso_path == zitem.iso_path && other.start_lba == zitem.start_lba
+              if other.start_lba <= zitem.end_lba && zitem.start_lba <= other.end_lba
+                raise "Contiguous zone '#{zspec.name}' LBA [#{zitem.start_lba}..#{zitem.end_lba}] overlaps '#{other.iso_path}'!"
+              end
+            end
+
+            if pak = zitem.pak_archive
+              max_ovl_sec = 0_u32
+              min_static_sec = UInt32::MAX
+              max_static_sec = 0_u32
+              min_stream_sec = UInt32::MAX
+
+              pak.entries.each do |pe|
+                case pe.asset_kind
+                when PakBuilder::KIND_OVL
+                  max_ovl_sec = pe.offset_sector if pe.offset_sector > max_ovl_sec
+                when PakBuilder::KIND_CAS, PakBuilder::KIND_CVF
+                  min_stream_sec = pe.offset_sector if pe.offset_sector < min_stream_sec
+                else
+                  min_static_sec = pe.offset_sector if pe.offset_sector < min_static_sec
+                  max_static_sec = pe.offset_sector if pe.offset_sector > max_static_sec
+                end
+              end
+
+              if max_ovl_sec > 0_u32 && min_static_sec != UInt32::MAX && max_ovl_sec >= min_static_sec
+                raise "Contiguous zone '#{zspec.name}' overlay sector (#{max_ovl_sec}) must precede static assets (#{min_static_sec})!"
+              end
+              if max_static_sec > 0_u32 && min_stream_sec != UInt32::MAX && max_static_sec >= min_stream_sec
+                raise "Contiguous zone '#{zspec.name}' static assets (#{max_static_sec}) must precede streams (#{min_stream_sec})!"
+              end
+            end
+          end
+          true
+        end
+
         def format_map : String
           String.build do |io|
             io.puts "=============================================================================="
@@ -178,17 +228,36 @@ module Citrine
 
         # 2. Explicit `DiscZoneSpec` zones (primary placed assets + GTA-style replicated assets!)
         manifest.zones.each do |zone|
+          is_contig = zone.contiguous || manifest.require_contiguous_zones
           pak_inputs = [] of Tuple(String, Bytes, UInt16)
+          deferred_streams = [] of Tuple(String, Bytes, UInt16)
           seen_in_zone = Set(String).new
 
-          # Primary zone assets
+          # Part 1 (Contiguous Zone Lead): Dynamic COV1 code overlay placed right at sector offset 1
+          if is_contig && (ov_tgt = zone.overlay_target)
+            norm_ov = PakBuilder.normalize_path(ov_tgt)
+            norm_map.each do |norm, (_orig, bytes)|
+              if norm == norm_ov || matches_pattern?(norm, norm_ov)
+                seen_in_zone << norm
+                claimed << norm
+                pak_inputs << {norm, bytes, 0_u16}
+              end
+            end
+          end
+
+          # Primary zone assets (defer `.cas`/`.cvf` streams to tail when contiguous!)
           zone.place_patterns.each do |pat|
             norm_map.each do |norm, (_orig, bytes)|
               next if norm.ends_with?(".pak")
               if matches_pattern?(norm, pat) && !seen_in_zone.includes?(norm)
                 seen_in_zone << norm
                 claimed << norm
-                pak_inputs << {norm, bytes, 0_u16}
+                kind = PakBuilder.detect_asset_kind(norm)
+                if is_contig && (kind == PakBuilder::KIND_CAS || kind == PakBuilder::KIND_CVF)
+                  deferred_streams << {norm, bytes, PakBuilder::FLAG_STREAM}
+                else
+                  pak_inputs << {norm, bytes, 0_u16}
+                end
               end
             end
           end
@@ -211,13 +280,28 @@ module Citrine
             end
           end
 
+          # Part 3 (Contiguous Zone Tail): Streaming `.cas` / `.cvf` tracks aligned at the end of the PAK
+          if is_contig
+            zone.stream_patterns.each do |spat|
+              norm_map.each do |norm, (_orig, bytes)|
+                next if norm.ends_with?(".pak")
+                if matches_pattern?(norm, spat) && !seen_in_zone.includes?(norm)
+                  seen_in_zone << norm
+                  claimed << norm
+                  deferred_streams << {norm, bytes, PakBuilder::FLAG_STREAM}
+                end
+              end
+            end
+            deferred_streams.each { |ds| pak_inputs << ds }
+          end
+
           if !pak_inputs.empty?
             pak_name = (zone.pack_name || "#{zone.name.upcase}.PAK").upcase
             pak = PakBuilder.build(pak_inputs, name: pak_name, zone_id: zone.zone_id)
             register_item.call(pak_name, PlannedItem.new(pak_name, pak.bytes, zone.zone_id, zone.name, pak_archive: pak))
           end
 
-          if zone.side_by_side_items.size >= 2
+          if !is_contig && zone.side_by_side_items.size >= 2
             manifest.add_side_by_side(zone.side_by_side_items)
           end
         end

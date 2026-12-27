@@ -17,6 +17,13 @@ module Citrine
         "Citrine_BeginDrawing",
         "Citrine_EndDrawing",
         "Citrine_ClearBackground",
+        "Citrine_SetBlendMode",
+        "Citrine_ClearDepthBuffer",
+        "Citrine_GSDrawBatch3D",
+        "Citrine_GSDrawTexBatch3D",
+        "Citrine_OverlayLoad",
+        "Citrine_OverlayUnload",
+        "Citrine_OverlayCall",
         "Citrine_DrawRectangle",
         "Citrine_DrawCircle",
         "Citrine_DrawLine",
@@ -39,11 +46,14 @@ module Citrine
         "Citrine_GLEnd",
         "Citrine_GLVertex",
         "Citrine_GLColor",
+        "Citrine_GLTexCoord",
         "Citrine_GLPushMatrix",
         "Citrine_GLPopMatrix",
         "Citrine_GLTranslate",
+        "Citrine_GLRotate",
         "Citrine_GLScale",
         "Citrine_GLLoadIdentity",
+        "Citrine_GLStateControl",
         "Citrine_LoadTexture",
         "Citrine_DrawTexture",
         "Citrine_UnloadTexture",
@@ -76,6 +86,7 @@ module Citrine
         "Citrine_AudioSeekStream",
         "Citrine_PauseStream",
         "Citrine_ResumeStream",
+        "Citrine_RtcSeed",
         "Citrine_CdvdSeekEntropy",
         "citrine_vm_panic",
         "Citrine_FrameAdvance",
@@ -117,6 +128,12 @@ module Citrine
         "Citrine_MathPow",
         "Citrine_VU0BatchTransform",
         "Citrine_VU0BatchDot",
+        "Citrine_VU0VerletIntegrate",
+        "Citrine_SpatialGridStep",
+        "Citrine_VU0Verlet3DIntegrate",
+        "Citrine_Verlet3DSolveConstraints",
+        "Citrine_VU0ParticleStep3D",
+        "Citrine_GSFlushParticles3D",
         "Citrine_ArrayNew",
         "Citrine_StaticArrayNew",
         "Citrine_ArrayGet",
@@ -391,6 +408,8 @@ module Citrine
         return "Citrine_NetMacString" if label.starts_with?("net_")
         return "Citrine_UploadTextureRaw" if label.starts_with?("gs_tex_")
         return "Citrine_LoadSound" if label.starts_with?("spu_sfx_")
+        return "Citrine_OverlayUnload" if label.starts_with?("ovl_")
+        return "Citrine_GLStateControl" if label.starts_with?("gl3d_")
         nil
       end
 
@@ -412,9 +431,12 @@ module Citrine
                   emit_audio_stub(sname, emitter, profile) ||
                   emit_gc_stub(sname, emitter, profile) ||
                   emit_objects_stub(sname, emitter, profile) ||
+                  emit_vu0_physics_stub(sname, emitter, profile) ||
+                  emit_vu0_3d_kernels_stub(sname, emitter, profile) ||
                   emit_collections_stub(sname, emitter, profile) ||
                   emit_strings_stub(sname, emitter, profile) ||
                   emit_concurrency_stub(sname, emitter, profile, sched_addr) ||
+                  emit_overlay_stub(sname, emitter, profile) ||
                   emit_peripherals_stub(sname, emitter, profile)
 
         unless handled

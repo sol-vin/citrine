@@ -36,17 +36,24 @@ module Citrine
           emitter.andi(V0, V0, 1)
           emitter.jr(RA)
           emitter.nop
-        when "Citrine_GetAnalog"   # A0 = port, A1 = axis (0=LX, 1=LY, 2=RX, 3=RY) -> V0 = IEEE-754 Float32 (-1.0..1.0)
+        when "Citrine_GetAnalog" # A0 = port, A1 = axis (0=LX, 1=LY, 2=RX, 3=RY) -> V0 = IEEE-754 Float32 (-1.0..1.0)
+          emitter.sltiu(T4, A0, 2)
+          emitter.beqz(T4, "analog_zero")
+          emitter.nop
           emitter.sll(T1, A0, 4)   # port * 16
           emitter.sll(T2, A0, 2)   # port * 4
           emitter.addu(T1, T1, T2) # port * 20
           emitter.lui(T0, 0x7000)
           emitter.addu(T0, T0, T1)
-          emitter.lw(T2, 32, T0) # load word from 0x70000020 / 0x70000034
+          emitter.lw(T2, 32, T0) # load DualShock 2 padRead buf[4..7] ([RX, RY, LX, LY]) from 0x70000020 / 0x70000034
           emitter.beqz(T2, "analog_zero")
           emitter.nop
+          emitter.addiu(T3, ZERO, -1) # 0xFFFFFFFF = SIO2 disconnected / digital-mode idle pull-up
+          emitter.beq(T2, T3, "analog_zero")
+          emitter.nop
           emitter.andi(A1, A1, 3)
-          emitter.sll(T3, A1, 3)
+          emitter.xori(T3, A1, 2) # map 0(LX)->byte2, 1(LY)->byte3, 2(RX)->byte0, 3(RY)->byte1
+          emitter.sll(T3, T3, 3)
           emitter.srlv(T2, T2, T3)
           emitter.andi(T2, T2, 0xFF)
           emitter.addiu(T2, T2, -128) # centered -128..+127

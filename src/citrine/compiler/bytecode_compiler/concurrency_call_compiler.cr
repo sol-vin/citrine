@@ -125,8 +125,12 @@ module Citrine
 
       captured_vars = [] of String
       collect_free_vars(block.body, allocator, Set(String).new, captured_vars)
+      captures_self = @current_self_reg != nil && uses_self_or_ivar?(block.body)
 
-      all_arg_names = block.args.map(&.name) + captured_vars
+      all_arg_names = block.args.map(&.name)
+      all_arg_names << "__fiber_self" if captures_self
+      all_arg_names.concat(captured_vars)
+
       fiber_fn_name = "__fiber_#{@functions.size}"
       fiber_fn = CompiledFunction.new(fiber_fn_name, all_arg_names.size.to_u8)
       fiber_allocator = RegisterAllocator.new(all_arg_names)
@@ -145,6 +149,7 @@ module Citrine
       saved_boxed = @boxed_vars
       saved_alloc_boxes = @allocated_boxes
       saved_var_types = @var_types.dup
+      saved_self_reg = @current_self_reg
 
       outer_boxed_caps = captured_vars.select { |cv| saved_boxed.includes?(cv) }
       fib_boxed = Set(String).new(outer_boxed_caps)
@@ -158,6 +163,7 @@ module Citrine
       @unwind_stack = [] of UnwindEntry
       @boxed_vars = fib_boxed
       @allocated_boxes = Set(String).new(outer_boxed_caps)
+      @current_self_reg = captures_self ? fiber_allocator.get_local("__fiber_self") : nil
 
       ret_reg = compile_block_body(block.body, fiber_allocator, fiber_instructions, fiber_fn)
       fiber_instructions << Instruction.encode_abc(Opcode::Return, ret_reg, 0_u8, 0_u8)
@@ -170,6 +176,7 @@ module Citrine
       @boxed_vars = saved_boxed
       @allocated_boxes = saved_alloc_boxes
       @var_types = saved_var_types
+      @current_self_reg = saved_self_reg
 
       fiber_fn.num_registers = fiber_allocator.max_registers
       fiber_fn.instructions = fiber_instructions
@@ -177,7 +184,7 @@ module Citrine
       func_idx = register_compiled_function(fiber_fn)
 
       # Allocate contiguous high-register call frame so spawn arguments never clobber live locals!
-      total_spawn_args = node.args.size + captured_vars.size
+      total_spawn_args = node.args.size + (captures_self ? 1 : 0) + captured_vars.size
       spawn_base = allocator.alloc_call_frame(total_spawn_args + 1)
       arg_offset = 0
       node.args.each do |arg|
@@ -185,6 +192,13 @@ module Citrine
         target_reg = (spawn_base + 1_u8 + arg_offset.to_u8).to_u8
         instructions << Instruction.encode_abc(Opcode::Move, target_reg, reg, 0_u8)
         allocator.free_temp(reg)
+        arg_offset += 1
+      end
+
+      # Pass captured outer `self` when spawned inside an instance method
+      if captures_self && (sreg = @current_self_reg)
+        target_reg = (spawn_base + 1_u8 + arg_offset.to_u8).to_u8
+        instructions << Instruction.encode_abc(Opcode::Move, target_reg, sreg, 0_u8)
         arg_offset += 1
       end
 

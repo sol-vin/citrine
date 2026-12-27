@@ -39,6 +39,72 @@ module Citrine
         res
       end
 
+      # Hardware-accelerated 4-wide COP2/VU0 Macro Mode Verlet SoA integration step.
+      # On PS2 hardware executes `Citrine_VU0VerletIntegrate` and returns `1`.
+      # On host stubs returns `0` so callers can execute their Crystal fallback.
+      def self.verlet_integrate_soa(
+        desc_ptr : Pointer(UInt32),
+        dt_sq : Float32,
+        gx : Float32,
+        gy : Float32,
+        damping : Float32,
+        max_step : Float32,
+      ) : Int32
+        0
+      end
+
+      # Hardware-accelerated 128-bit MMI + R5900/COP1 uniform spatial hash rebuild
+      # and 3x3 circle-circle collision resolution step.
+      # On PS2 hardware executes `Citrine_SpatialGridStep` and returns `1`.
+      # On host stubs returns `0` so callers can execute their Crystal fallback.
+      def self.spatial_grid_step(
+        grid_desc_ptr : Pointer(UInt32),
+        pool_desc_ptr : Pointer(UInt32),
+        response : Float32,
+      ) : Int32
+        0
+      end
+
+      # Hardware-accelerated 4-wide COP2/VU0 Macro Mode 3D Verlet integration step.
+      def self.verlet_3d_integrate(
+        desc_ptr : Pointer(UInt32),
+        dt_sq : Float32,
+        gx : Float32,
+        gy : Float32,
+        gz : Float32,
+        damping : Float32,
+      ) : Int32
+        0
+      end
+
+      # Native MIPS R5900 / COP1 FPU 3D stick/distance constraint relaxation solver.
+      def self.verlet_3d_solve_constraints(
+        pool_desc_ptr : Pointer(UInt32),
+        cons_desc_ptr : Pointer(UInt32),
+        iterations : Int32,
+      ) : Int32
+        0
+      end
+
+      # Hardware-accelerated 4-wide COP2/VU0 Macro Mode 3D particle force-field integrator.
+      def self.particle_step_3d(
+        desc_ptr : Pointer(UInt32),
+        mode : Int32,
+        dt : Float32,
+        pulse : Float32,
+      ) : Int32
+        0
+      end
+
+      # Native R5900 perspective projector and direct UCAB GIF DMA additive 3D sprite flusher.
+      def self.flush_particles_3d(
+        desc_ptr : Pointer(UInt32),
+        size_scale : Float32,
+        palette_mode : Int32,
+      ) : Int32
+        0
+      end
+
       # -----------------------------------------------------------------------
       # VU0 Micro-Mode Co-Processor Task Scheduler
       # -----------------------------------------------------------------------

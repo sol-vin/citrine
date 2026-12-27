@@ -22,6 +22,8 @@ module Citrine
       KIND_CBF  = 5_u8
       KIND_CVF  = 6_u8
       KIND_TEXT = 7_u8
+      KIND_OVL  = 8_u8
+      KIND_CCOL = 9_u8
 
       record PakEntry,
         logical_path : String,
@@ -116,6 +118,8 @@ module Citrine
         when ".cbf", ".fnt"                           then KIND_CBF
         when ".cvf", ".pss", ".mpg"                   then KIND_CVF
         when ".json", ".yml", ".yaml", ".txt", ".cfg" then KIND_TEXT
+        when ".ovl"                                   then KIND_OVL
+        when ".ccol"                                  then KIND_CCOL
         else                                               KIND_RAW
         end
       end

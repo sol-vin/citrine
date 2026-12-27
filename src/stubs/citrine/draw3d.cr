@@ -778,9 +778,9 @@ module Citrine
 
           mat_tex : Texture? = nil
           if tlen > 0
-            cand = tex_rel
-            if !::File.exists?(cand) && model_dir != ""
-              cand = model_dir + "/" + tex_rel
+            cand = model_dir != "" ? (model_dir + "/" + tex_rel) : tex_rel
+            if !::File.exists?(cand)
+              cand = tex_rel
             end
             if !::File.exists?(cand) && (cand.ends_with?(".png") || cand.ends_with?(".bmp"))
               cand = cand[0, cand.bytesize - 4] + ".cbt"

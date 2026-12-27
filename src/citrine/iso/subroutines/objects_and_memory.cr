@@ -1045,6 +1045,26 @@ module Citrine
           emitter.lw(T7, -4, S0) # func_idx
           emitter.bltz(T7, "pcall_fb_sz")
           emitter.nop
+          emitter.andi(T8, T7, MM::OVERLAY_FN_TAG_BIT.to_i32)
+          emitter.beqz(T8, "pcall_host_fb")
+          emitter.nop
+          emitter.lui(T8, (MM::OVERLAY_META_ADDR >> 16).to_i32)
+          emitter.lw(T9, 0x00, T8)
+          emitter.li(T6, MM::OVERLAY_HDR_MAGIC)
+          emitter.bne(T9, T6, "pcall_dead_ovl")
+          emitter.nop
+          emitter.lw(T9, 0x04, T8)
+          emitter.beqz(T9, "pcall_dead_ovl")
+          emitter.nop
+          emitter.lw(T8, 0x30, T8) # ovl_frame_bytes
+          emitter.andi(T9, T7, 0x7FFF)
+          emitter.sll(T9, T9, 2)
+          emitter.addu(T8, T8, T9)
+          emitter.lw(A1, 0, T8)
+          emitter.j("pcall_fb_sz")
+          emitter.nop
+
+          emitter.label("pcall_host_fb")
           emitter.la(T8, "citrine_func_frame_bytes")
           emitter.sll(T9, T7, 2)
           emitter.addu(T8, T8, T9)
@@ -1078,9 +1098,22 @@ module Citrine
 
           emitter.label("pcall_invoke")
           emitter.lw(T7, -4, S0) # func_idx
+          emitter.andi(T8, T7, MM::OVERLAY_FN_TAG_BIT.to_i32)
+          emitter.beqz(T8, "pcall_host_inv")
+          emitter.nop
+          emitter.lui(T8, (MM::OVERLAY_META_ADDR >> 16).to_i32)
+          emitter.lw(T8, 0x2C, T8) # ovl_func_table
+          emitter.andi(T7, T7, 0x7FFF)
+          emitter.sll(T7, T7, 3)
+          emitter.addu(T9, T8, T7)
+          emitter.j("pcall_do_jalr")
+          emitter.nop
+
+          emitter.label("pcall_host_inv")
           emitter.sll(T7, T7, 3)
           emitter.la(T8, "citrine_func_table")
           emitter.addu(T9, T8, T7)
+          emitter.label("pcall_do_jalr")
           emitter.move(FP, V1)
           emitter.jalr(T9)
           emitter.nop
@@ -1088,7 +1121,13 @@ module Citrine
           emitter.lw(FP, 24, SP)
           emitter.lw(A0, 8, SP) # caller_bytes
           emitter.call("Citrine_FrameRetreat")
+          emitter.j("pcall_ret")
+          emitter.nop
 
+          emitter.label("pcall_dead_ovl")
+          emitter.move(V0, ZERO)
+
+          emitter.label("pcall_ret")
           emitter.lw(S3, 8, SP)
           emitter.lw(S2, 12, SP)
           emitter.lw(S1, 16, SP)

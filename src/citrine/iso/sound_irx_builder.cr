@@ -734,13 +734,21 @@ module Citrine
           IO::ByteFormat::LittleEndian.encode(0_u32, base_elf[text_off + 0x5a10 + fi * 4, 4])
         end
 
-        IO::ByteFormat::LittleEndian.encode(0_u32, base_elf[text_off + 0x1900, 4])                   # cur_track
-        IO::ByteFormat::LittleEndian.encode(0_u32, base_elf[text_off + 0x1904, 4])                   # cur_bank_idx
-        IO::ByteFormat::LittleEndian.encode(0_u32, base_elf[text_off + 0x1908, 4])                   # next_refill_bank (0=Bank A, 1=Bank B)
-        IO::ByteFormat::LittleEndian.encode(0_u32, base_elf[text_off + 0x190C, 4])                   # play_state
-        IO::ByteFormat::LittleEndian.encode(0x2000_u32, base_elf[text_off + 0x1910, 4])              # cur_vol
-        IO::ByteFormat::LittleEndian.encode(track_table.size.to_u32, base_elf[text_off + 0x1914, 4]) # total_tracks
-        IO::ByteFormat::LittleEndian.encode(0_u32, base_elf[text_off + 0x1918, 4])                   # timer_accum_ms
+        # Clamp static track table at 0x1920..0x1987 to 13 slots (Slot 13 at 0x1988 is reserved for dynamic LBA streams,
+        # 0x1990..0x19FF holds format strings, and 0x1A00..0x59FF is the 16 KB ADPCM staging buffer!)
+        static_track_count = Math.min(track_table.size, 13)
+        IO::ByteFormat::LittleEndian.encode(0_u32, base_elf[text_off + 0x1900, 4])                     # cur_track
+        IO::ByteFormat::LittleEndian.encode(0_u32, base_elf[text_off + 0x1904, 4])                     # cur_bank_idx
+        IO::ByteFormat::LittleEndian.encode(0_u32, base_elf[text_off + 0x1908, 4])                     # next_refill_bank (0=Bank A, 1=Bank B)
+        IO::ByteFormat::LittleEndian.encode(0_u32, base_elf[text_off + 0x190C, 4])                     # play_state
+        IO::ByteFormat::LittleEndian.encode(0x2000_u32, base_elf[text_off + 0x1910, 4])                # cur_vol
+        IO::ByteFormat::LittleEndian.encode(static_track_count.to_u32, base_elf[text_off + 0x1914, 4]) # total_tracks
+        IO::ByteFormat::LittleEndian.encode(0_u32, base_elf[text_off + 0x1918, 4])                     # timer_accum_ms
+
+        # Store 6 Master/Broadcast volume register IDs in .data at 0x18E0..0x18EB (zero code bytes!):
+        [0x0980_u16, 0x0a80_u16, 0x0f81_u16, 0x1081_u16, 0x0981_u16, 0x0a81_u16].each_with_index do |mreg, mi|
+          IO::ByteFormat::LittleEndian.encode(mreg, base_elf[text_off + 0x18E0 + mi * 2, 2])
+        end
 
         # Initial track pitch at 0x18EC:
         first_pitch = track_table.first?.try(&.pitch_reg) || 0x02AB_u16
@@ -749,8 +757,9 @@ module Citrine
         initial_bank_dur = 2446677_u32 // first_pitch.to_u32
         IO::ByteFormat::LittleEndian.encode(initial_bank_dur, base_elf[text_off + 0x18F0, 4])
 
-        # Store track table at 0x1920:
-        track_table.each_with_index do |tinfo, i|
+        # Store static track table at 0x1920..0x1987 (at most 13 static slots):
+        static_track_count.times do |i|
+          tinfo = track_table[i]
           entry_pos = text_off + 0x1920 + i.to_u32 * 8
           IO::ByteFormat::LittleEndian.encode(tinfo.lba, base_elf[entry_pos, 4])
           IO::ByteFormat::LittleEndian.encode(tinfo.bank_count.to_u16, base_elf[entry_pos + 4, 2])
@@ -801,22 +810,10 @@ module Citrine
           base_elf[text_off + 0x174, 4].copy_from(Bytes[0x00, 0x00, 0x00, 0x00])
         end
 
-        # Emit Streaming Engine MIPS code at 0x4dc:
+        # Emit Streaming Engine MIPS code at 0x4dc (never returns):
         mips = MipsEmitter.new(0x000004dc_u32)
-
-        # Save registers
         mips.label("entry")
-        mips.addiu(SP, SP, -64)
-        mips.sw(RA, 60, SP)
-        mips.sw(FP, 56, SP)
-        mips.sw(S0, 52, SP)
-        mips.sw(S1, 48, SP)
-        mips.sw(S2, 44, SP)
-        mips.sw(S3, 40, SP)
-        mips.sw(S4, 36, SP)
-        mips.sw(S5, 32, SP)
-        mips.sw(S6, 28, SP)
-        mips.sw(S7, 24, SP)
+        mips.addiu(SP, SP, -32)
 
         # Module base in S0
         mips.bal("get_base")
@@ -827,36 +824,30 @@ module Citrine
         # Direct SPU2 Hardware Initialization (only if no startup audio was initialized)
         unless audio_data
           mips.addiu(T9, S0, 0x0f04) # sceSdInit
-          mips.move(A0, ZERO)
-          mips.jalr(T9); mips.nop
+          mips.jalr(T9); mips.move(A0, ZERO)
         end
 
         # SPU2 Interrupt Setup: CpuEnableIntr (0x0f8c), EnableIntr (0x0f84)
         mips.addiu(T9, S0, 0x0f8c) # CpuEnableIntr
-        mips.jalr(T9); mips.nop
+        mips.jalr(T9); mips.addiu(S1, S0, 0x0f84)
+        mips.jalr(S1); mips.ori(A0, ZERO, 0x24) # DMA channel 4 (SPU2 Core 0)
+        mips.jalr(S1); mips.ori(A0, ZERO, 0x28) # DMA channel 7 (SPU2 Core 1)
+        mips.jalr(S1); mips.ori(A0, ZERO, 9)    # SPU2 Interrupt
 
-        mips.addiu(T9, S0, 0x0f84) # EnableIntr: DMA channel 4 (SPU2 Core 0)
-        mips.jalr(T9); mips.ori(A0, ZERO, 0x24)
-        mips.addiu(T9, S0, 0x0f84) # EnableIntr: DMA channel 7 (SPU2 Core 1)
-        mips.jalr(T9); mips.ori(A0, ZERO, 0x28)
-        mips.addiu(T9, S0, 0x0f84) # EnableIntr: SPU2 Interrupt
-        mips.jalr(T9); mips.ori(A0, ZERO, 9)
-
-        # Initialize callee-saved function pointers
+        # Initialize callee-saved function pointers (FP = DelayThread stub at 0x10b4!)
         mips.addiu(S2, S0, 0x0f0c) # sceSdSetParam
         mips.addiu(S3, S0, 0x0f14) # sceSdSetSwitch
         mips.addiu(S4, S0, 0x0f1c) # sceSdSetAddr
+        mips.addiu(FP, S0, 0x10b4) # DelayThread
 
         # Open Core 0/1 Master Volume, Core 1 Broadcast, and initial Voice 0 stereo volume:
-        mips.lw(S7, 0x1910, S0)
         mips.bal("set_all_volumes")
         mips.nop
 
         # ================= MAIN STREAMING LOOP =================
         mips.label("stream_loop")
         # DelayThread(10000) -> sleep 10 ms (finer polling & responsive controls)
-        mips.addiu(T9, S0, 0x10b4) # DelayThread
-        mips.jalr(T9)
+        mips.jalr(FP)
         mips.ori(A0, ZERO, 10000)
 
         # ================= PROCESS COMMAND FIFO =================
@@ -864,7 +855,7 @@ module Citrine
         # Check FIFO: head at 0x5a00, tail at 0x5a04
         mips.lw(T2, 0x5a00, S0)
         mips.lw(T3, 0x5a04, S0)
-        mips.beq(T2, T3, "chk_cmd_legacy")
+        mips.beq(T2, T3, "chk_streaming")
         mips.sll(T4, T3, 2)
 
         # Pop: T0 = buffer[tail]
@@ -890,7 +881,6 @@ module Citrine
         mips.move(T6, T3) # scan_idx = new_tail
 
         mips.label("coal_scan_init")
-        mips.move(T6, T3)
         mips.label("coal_scan_loop")
         mips.beq(T6, T2, "dispatch_cmd")
         mips.sll(T7, T6, 2)
@@ -912,45 +902,30 @@ module Citrine
         mips.beq(ZERO, ZERO, "coal_scan_loop")
         mips.andi(T6, T6, 63)
 
-        # Legacy fallback: check 0x17d4 if FIFO was empty
-        mips.label("chk_cmd_legacy")
-        mips.lw(T0, 0x17d4, S0)
-        mips.li(T1, 0xFFFFFFFF_u32)
-        mips.beq(T0, T1, "chk_streaming")
-        mips.nop
-        mips.sw(T1, 0x17d4, S0)
-
         # Dispatch command in T0:
         mips.label("dispatch_cmd")
 
-        # Case 0: Stop
+        # Case 0: Stop (hold SD_S_KOFF >= 100 us via koff_voice0_sub so SPU2 48 kHz tick latches key-off cleanly)
         mips.bnez(T0, "chk_cmd_pause")
         mips.ori(T2, ZERO, 2)
-        mips.ori(A0, ZERO, 0x1600) # SD_S_KOFF (Core 0)
-        mips.jalr(S3); mips.ori(A1, ZERO, 1)
-        mips.ori(A0, ZERO, 0x1600)
-        mips.jalr(S3); mips.move(A1, ZERO)
+        mips.bal("koff_voice0_sub")
         mips.sw(ZERO, 0x1904, S0) # cur_bank_idx = 0
         mips.sw(ZERO, 0x1908, S0) # next_refill_bank = 0
         mips.sw(ZERO, 0x1918, S0) # timer_accum_ms = 0
-        mips.beq(ZERO, ZERO, "mute_voice0")
+        mips.beq(ZERO, ZERO, "process_cmd_loop")
         mips.sw(ZERO, 0x190c, S0) # play_state = 0 (stopped)
 
         mips.label("chk_cmd_pause")
         mips.bne(T0, T2, "chk_cmd_resume")
         mips.ori(T3, ZERO, 3)
-        mips.sw(T2, 0x190c, S0) # play_state = 2 (paused)
-
-        mips.label("mute_voice0")
         mips.bal("mute_voice0_sub")
-        mips.nop
+        mips.sw(T2, 0x190c, S0) # play_state = 2 (paused)
         mips.beq(ZERO, ZERO, "process_cmd_loop"); mips.nop
 
         mips.label("chk_cmd_resume")
         mips.bne(T0, T3, "chk_cmd_play")
         mips.ori(T2, ZERO, 1)
         mips.label("do_resume")
-        mips.lw(S7, 0x1910, S0)
         mips.bal("set_all_volumes")
         mips.nop
         mips.lw(A1, 0x18EC, S0) # restore cur_pitch
@@ -965,9 +940,9 @@ module Citrine
         mips.lw(T2, 0x190c, S0)
         mips.ori(T3, ZERO, 2)
         mips.beq(T2, T3, "do_resume") # If paused, resume
-        mips.nop
-        mips.bal("start_track")
         mips.move(A0, ZERO)
+        mips.bal("start_track")
+        mips.nop
         mips.beq(ZERO, ZERO, "process_cmd_loop"); mips.nop
 
         mips.label("chk_cmd_seek")
@@ -984,9 +959,9 @@ module Citrine
         mips.ori(T3, ZERO, 0x53)
         mips.bne(T2, T3, "chk_cmd_track")
         mips.srl(T2, T0, 8)
-        mips.li(T4, 0x00FFFFFF_u32)
+        mips.sll(A0, T0, 8)
         mips.addiu(T9, S0, 0x0bf4) # sceCdSeek (stub at 0x0bf4)
-        mips.jalr(T9); mips.and_(A0, T0, T4)
+        mips.jalr(T9); mips.srl(A0, A0, 8)
         mips.addiu(T9, S0, 0x0bec) # sceCdSync(0)
         mips.jalr(T9); mips.move(A0, ZERO)
         mips.beq(ZERO, ZERO, "process_cmd_loop"); mips.nop
@@ -1004,9 +979,9 @@ module Citrine
         # Check if (cmd >> 8) == 0x10 (Volume)
         mips.bne(T2, T3, "chk_cmd_dyn_lba")
         mips.andi(T4, T0, 0xFF)
-        mips.sll(S7, T4, 6) # vol << 6
+        mips.sll(T4, T4, 6) # vol << 6
         mips.bal("set_all_volumes")
-        mips.sw(S7, 0x1910, S0)
+        mips.sw(T4, 0x1910, S0)
         mips.beq(ZERO, ZERO, "process_cmd_loop"); mips.nop
 
         # Dynamic Path/PAK Stream Slot 13 (0x1988..0x198F):
@@ -1038,30 +1013,27 @@ module Citrine
         mips.lw(T0, 0x190c, S0)
         mips.ori(T1, ZERO, 1)
         mips.bne(T0, T1, "stream_loop")
-        mips.nop
+        mips.ori(A0, ZERO, 0x2240) # Core 0 | Voice 0 | SD_VA_NAX ((0x22 << 8) | (1 << 6))
 
-        # Update elapsed timer (+10 ms per loop tick):
-        mips.lw(T0, 0x1918, S0) # timer_accum_ms
-        mips.lw(T1, 0x18F0, S0) # bank_dur_ms
-        mips.addiu(T0, T0, 10)  # +10 ms
-        mips.sltu(T2, T0, T1)
-        mips.bnez(T2, "timer_bank_not_expired")
-        mips.nop
+        # Poll live SPU2 Core 0 Voice 0 hardware NAX (sceSdGetAddr(0x2240) at 0x0F24)
+        mips.addiu(T9, S0, 0x0f24)
+        mips.jalr(T9); mips.nop
+        mips.srl(T0, V0, 8) # 256B page: Bank A = 0x150..0x18F, Bank B = 0x190..0x1CF
+        mips.addiu(T1, T0, -0x0150)
+        mips.sltiu(T2, T1, 0x0080)
+        mips.beqz(T2, "stream_timer_fallback")
+        mips.lw(T3, 0x1908, S0) # next_refill_bank (0 = Bank A, 1 = Bank B)
 
-        # Timer expired: Voice 0 has transitioned banks!
-        mips.subu(T0, T0, T1)
-        mips.srl(T2, T1, 1) # bank_dur_ms // 2
-        mips.sltu(T3, T2, T0)
-        mips.beqz(T3, "timer_rem_ok")
-        mips.nop
-        mips.move(T0, ZERO)
-        mips.label("timer_rem_ok")
-        mips.lw(T3, 0x1908, S0)
-        mips.sw(T0, 0x1918, S0)
-        mips.bnez(T3, "refill_bank_b")
+        mips.addiu(T1, T0, -0x0191)
+        mips.bnez(T3, "chk_nax_in_bank_a")
+        mips.sltiu(T2, T1, 0x003E) # Voice 0 in [0x19100..0x1CF00) (Bank B)?
+
+        # Waiting to refill Bank A (0x15000): safe once Voice 0 is inside Bank B
+        mips.beqz(T2, "stream_loop")
         mips.lui(A0, 0x0001)
 
         # ================= REFILL BANK A (0x15000) =================
+        mips.label("do_refill_bank_a")
         mips.ori(A0, A0, 0x5000)
         mips.ori(A1, ZERO, 1) # loop_start = 1
         mips.bal("read_and_dma_bank")
@@ -1069,6 +1041,13 @@ module Citrine
         mips.ori(T1, ZERO, 1)
         mips.beq(ZERO, ZERO, "stream_loop")
         mips.sw(T1, 0x1908, S0) # next_refill_bank = 1 (Bank B is next)
+
+        # Waiting to refill Bank B (0x19000): safe once Voice 0 wrapped into Bank A [0x15100..0x18F00)
+        mips.label("chk_nax_in_bank_a")
+        mips.addiu(T1, T0, -0x0151)
+        mips.sltiu(T2, T1, 0x003E)
+        mips.beqz(T2, "stream_loop")
+        mips.lui(A0, 0x0001)
 
         # ================= REFILL BANK B (0x19000) =================
         mips.label("refill_bank_b")
@@ -1079,9 +1058,19 @@ module Citrine
         mips.beq(ZERO, ZERO, "stream_loop")
         mips.sw(ZERO, 0x1908, S0) # next_refill_bank = 0 (Bank A is next)
 
-        mips.label("timer_bank_not_expired")
-        mips.beq(ZERO, ZERO, "stream_loop")
+        # Fallback elapsed timer (+10 ms per loop tick) only when sceSdGetAddr returns 0:
+        mips.label("stream_timer_fallback")
+        mips.lw(T0, 0x1918, S0) # timer_accum_ms
+        mips.lw(T1, 0x18F0, S0) # bank_dur_ms
+        mips.addiu(T0, T0, 10)  # +10 ms
         mips.sw(T0, 0x1918, S0)
+        mips.sltu(T2, T0, T1)
+        mips.bnez(T2, "stream_loop")
+        mips.lw(T3, 0x1908, S0)
+        mips.bnez(T3, "refill_bank_b")
+        mips.lui(A0, 0x0001)
+        mips.beq(ZERO, ZERO, "do_refill_bank_a")
+        mips.nop
 
         # ================= HELPER: read_and_dma_bank =================
         mips.label("read_and_dma_bank")
@@ -1092,6 +1081,7 @@ module Citrine
         mips.sw(S3, 32, SP)
         mips.sw(S4, 36, SP)
         mips.sw(S5, 40, SP)
+        mips.sw(S6, 44, SP)
         mips.move(S1, A0) # spu_dest
         mips.move(S2, A1) # loop_start
         mips.move(S3, A2) # loop_end
@@ -1105,36 +1095,50 @@ module Citrine
         mips.lhu(S5, 4, T3)   # bank_count (16-bit)
 
         mips.lw(T4, 0x1904, S0) # cur_bank_idx
-        mips.nop
+        mips.ori(S6, ZERO, 32)  # load-delay slot + retry counter = 32
         mips.sltu(T5, T4, S5)
         mips.bnez(T5, "bank_in_range")
         mips.nop
         mips.move(T4, ZERO) # wrap to bank 0
         mips.label("bank_in_range")
 
-        mips.sll(T5, T4, 3)        # cur_bank_idx * 8 sectors
-        mips.addu(A0, S4, T5)      # A0 = sector to read from disc!
-        mips.ori(A1, ZERO, 8)      # A1 = 8 sectors (16 KB)
-        mips.addiu(A2, S0, 0x1A00) # A2 = staging_buf (16 KB at S0 + 0x1A00)
-        mips.addiu(T9, S0, 0x0be4) # sceCdRead (stub at 0x0be4)
-        mips.jalr(T9); mips.addiu(A3, S0, 0x0c04)
+        mips.sll(T5, T4, 3)   # cur_bank_idx * 8 sectors
+        mips.addu(S4, S4, T5) # S4 = target LBA to read from disc!
 
-        # sceCdSync(0)
-        mips.addiu(T9, S0, 0x0bec) # sceCdSync (stub at 0x0bec)
+        # Sync any prior CIO.IRX / S.IRX CDVD transfer and retry up to 32x with 2 ms IOP yield if CDVDMAN is busy!
+        mips.label("sirx_cd_retry")
+        mips.addiu(T9, S0, 0x0bec) # sceCdSync(0)
         mips.jalr(T9); mips.move(A0, ZERO)
 
-        # Print refill message only for initial priming (bank 0 and 1)
-        mips.lw(A1, 0x1904, S0) # cur_bank_idx
+        mips.move(A0, S4)          # target LBA
+        mips.ori(A1, ZERO, 8)      # 8 sectors (16 KB)
+        mips.addiu(A2, S0, 0x1A00) # staging_buf (16 KB at S0 + 0x1A00)
+        mips.addiu(T9, S0, 0x0be4) # sceCdRead
+        mips.jalr(T9); mips.addiu(A3, S0, 0x0c04)
+        mips.bnez(V0, "sirx_cd_ok")
+        mips.addiu(S6, S6, -1)
+        mips.blez(S6, "sirx_cd_ok")
         mips.nop
-        mips.sltiu(T1, A1, 2)
-        mips.beqz(T1, "skip_refill_print")
-        mips.addiu(A0, S0, 0x1990)
-        mips.addiu(T9, S0, 0x1030) # printf
-        mips.jalr(T9); mips.move(A2, S1)
-        mips.label("skip_refill_print")
+        mips.jalr(FP); mips.ori(A0, ZERO, 2000) # DelayThread(2000 us)
+        mips.beq(ZERO, ZERO, "sirx_cd_retry")
+        mips.nop
 
-        # Patch ADPCM loop flags:
+        mips.label("sirx_cd_ok")
+        mips.addiu(T9, S0, 0x0bec) # sceCdSync(0)
+        mips.jalr(T9); mips.move(A0, ZERO)
+
+        # Scrub all 1,024 ADPCM block flag bytes in staging_buf to 0x02 (Loop Repeat, clearing any mid-bank End bit!)
         mips.addiu(T6, S0, 0x1A00) # staging_buf
+        mips.move(T4, T6)
+        mips.ori(T5, ZERO, 1024)
+        mips.ori(T7, ZERO, 0x02)
+        mips.label("scrub_adpcm_flags")
+        mips.sb(T7, 1, T4)
+        mips.addiu(T5, T5, -1)
+        mips.bgtz(T5, "scrub_adpcm_flags")
+        mips.addiu(T4, T4, 16)
+
+        # Patch bank boundary ADPCM loop flags:
         mips.beqz(S2, "no_flag_start")
         mips.ori(T7, ZERO, 0x02) # default: Repeat
         mips.ori(T7, ZERO, 0x06) # Loop Start + Repeat
@@ -1150,42 +1154,61 @@ module Citrine
 
         mips.label("do_voice_trans")
         mips.addiu(T9, S0, 0x0fc0) # FlushDcache
-        mips.jalr(T9); mips.nop
+        mips.jalr(T9); mips.sw(ZERO, 0x1918, S0)
 
-        # sceSdVoiceTrans(0, 0, staging_buf, s1, 16384)
-        mips.move(A0, ZERO)
+        # Retry sceSdVoiceTrans(0, 0, staging_buf, s1, 16384) with 500 us yield if SPU2 FIFO is still draining (V0 < 0)!
+        mips.ori(S6, ZERO, 32)
+        mips.label("sirx_vt_retry")
+        mips.ori(T0, ZERO, 0x4000) # 16384 bytes
+        mips.sw(T0, 16, SP)
         mips.move(A1, ZERO)
         mips.addiu(A2, S0, 0x1A00)
         mips.move(A3, S1)
-        mips.ori(T0, ZERO, 0x4000) # 16384 bytes
         mips.addiu(T9, S0, 0x0f34) # sceSdVoiceTrans
-        mips.jalr(T9); mips.sw(T0, 16, SP)
+        mips.jalr(T9); mips.move(A0, ZERO)
+        mips.bgez(V0, "sirx_vt_ok")
+        mips.addiu(S6, S6, -1)
+        mips.blez(S6, "sirx_vt_ok")
+        mips.nop
+        mips.jalr(FP); mips.ori(A0, ZERO, 500) # DelayThread(500 us)
+        mips.beq(ZERO, ZERO, "sirx_vt_retry")
+        mips.nop
 
-        # Wait for DMA completion: sceSdVoiceTransStatus(0, 1)
-        mips.move(A0, ZERO)        # Channel 0
+        mips.label("sirx_vt_ok")
+        # Wait for DMA completion + 4 ms SPU2 internal FIFO drain so back-to-back cached CDVD reads never collide at 0x19000!
+        mips.ori(A1, ZERO, 1)
         mips.addiu(T9, S0, 0x0f3c) # sceSdVoiceTransStatus
-        mips.jalr(T9); mips.ori(A1, ZERO, 1)
+        mips.jalr(T9); mips.move(A0, ZERO)
+        mips.jalr(FP); mips.ori(A0, ZERO, 4000)
+
+        # Print refill message for initial priming and first 6 banks (0..5)
+        mips.lw(A1, 0x1904, S0) # cur_bank_idx
+        mips.addiu(A0, S0, 0x1990)
+        mips.sltiu(T1, A1, 6)
+        mips.beqz(T1, "skip_refill_print")
+        mips.addiu(T9, S0, 0x1030) # printf
+        mips.jalr(T9); mips.move(A2, S1)
+        mips.label("skip_refill_print")
 
         # Advance cur_bank_idx:
         mips.lw(T4, 0x1904, S0)
-        mips.nop
+        mips.lw(S1, 24, SP)
         mips.addiu(T4, T4, 1)
         mips.sltu(T5, T4, S5)
         mips.bnez(T5, "store_bank_advance")
-        mips.nop
+        mips.lw(S2, 28, SP)
         mips.move(T4, ZERO) # wrap to bank 0
         mips.label("store_bank_advance")
         mips.sw(T4, 0x1904, S0)
 
-        mips.lw(S1, 24, SP)
-        mips.lw(S2, 28, SP)
         mips.lw(S3, 32, SP)
         mips.lw(S4, 36, SP)
         mips.lw(S5, 40, SP)
+        mips.lw(S6, 44, SP)
         mips.lw(RA, 60, SP)
         mips.jr(RA); mips.addiu(SP, SP, 64)
 
-        # ================= HELPER: mute_voice0_sub =================
+        # ================= HELPER: mute_voice0_sub & koff_voice0_sub =================
         mips.label("mute_voice0_sub")
         mips.addiu(SP, SP, -16)
         mips.sw(RA, 12, SP)
@@ -1195,6 +1218,21 @@ module Citrine
         mips.jalr(S2); mips.move(A1, ZERO)
         mips.ori(A0, ZERO, 0x0100)
         mips.jalr(S2); mips.move(A1, ZERO)
+        mips.lw(RA, 12, SP)
+        mips.jr(RA); mips.addiu(SP, SP, 16)
+
+        mips.label("koff_voice0_sub")
+        mips.addiu(SP, SP, -16)
+        mips.sw(RA, 12, SP)
+        mips.bal("mute_voice0_sub")
+        mips.nop
+        mips.ori(A0, ZERO, 0x0400) # Voice 0 ADSR2 = 0
+        mips.jalr(S2); mips.move(A1, ZERO)
+        mips.ori(A0, ZERO, 0x1600) # SD_S_KOFF (Core 0)
+        mips.jalr(S3); mips.ori(A1, ZERO, 1)
+        mips.jalr(FP); mips.ori(A0, ZERO, 100) # DelayThread(100 us)
+        mips.ori(A0, ZERO, 0x1600)
+        mips.jalr(S3); mips.move(A1, ZERO)
         mips.lw(RA, 12, SP)
         mips.jr(RA); mips.addiu(SP, SP, 16)
 
@@ -1211,20 +1249,13 @@ module Citrine
         mips.move(S6, ZERO)
         mips.label("track_idx_in_bounds")
 
-        # Print track switch message
-        mips.addiu(A0, S0, 0x19B0)
-        mips.addiu(T9, S0, 0x1030) # printf
-        mips.jalr(T9); mips.move(A1, S6)
-
-        # Set cur_track = S6
+        # Set cur_track = S6 & Voice 0 Pitch / dynamic frame timing:
         mips.sw(S6, 0x1900, S0)
-
-        # Set Voice 0 Pitch & dynamic frame timing:
         mips.sll(T2, S6, 3) # S6 * 8
         mips.addiu(T3, S0, 0x1920)
-        mips.addu(T3, T3, T2) # &track_table[S6]
-        mips.lhu(A1, 6, T3)   # pitch_reg
-        mips.nop
+        mips.addu(T3, T3, T2)     # &track_table[S6]
+        mips.lhu(A1, 6, T3)       # pitch_reg
+        mips.sw(ZERO, 0x1904, S0) # cur_bank_idx = 0 (also fills load-delay slot!)
         mips.bnez(A1, "pitch_val_ok")
         mips.nop
         mips.ori(A1, ZERO, 0x02AB)
@@ -1236,11 +1267,6 @@ module Citrine
         mips.divu(T0, A1)
         mips.mflo(T2)
         mips.sw(T2, 0x18F0, S0) # bank_dur_ms
-
-        # Set Volumes:
-        mips.lw(S7, 0x1910, S0)
-        mips.bal("set_all_volumes")
-        mips.sw(ZERO, 0x1904, S0) # cur_bank_idx = 0
 
         mips.ori(T0, ZERO, 1)
         mips.beq(ZERO, ZERO, "prime_and_play_spu2_banks")
@@ -1260,77 +1286,69 @@ module Citrine
         mips.nop
         mips.sltu(T5, S6, T4)
         mips.bnez(T5, "seek_bank_in_bounds")
-        mips.nop
+        mips.lw(T0, 0x190C, S0)
         mips.move(S6, ZERO)
         mips.label("seek_bank_in_bounds")
 
-        # Print seek message
-        mips.addiu(A0, S0, 0x19C8)
-        mips.addiu(T9, S0, 0x1030) # printf
-        mips.jalr(T9); mips.move(A1, S6)
-
         # Set cur_bank_idx = target_bank; if play_state == 0 (STOPPED), do not start SPU2 Voice 0!
-        mips.lw(T0, 0x190C, S0)
-        mips.sw(S6, 0x1904, S0)
         mips.beqz(T0, "prime_spu_epilogue")
-        mips.nop
+        mips.sw(S6, 0x1904, S0)
 
         # ================= HELPER: prime_and_play_spu2_banks =================
         mips.label("prime_and_play_spu2_banks")
-        # Key off Voice 0 on Core 0 & Core 1 (clearing both KOFF switches cleanly):
-        mips.ori(A0, ZERO, 0x1600)
-        mips.jalr(S3); mips.ori(A1, ZERO, 1)
-        mips.ori(A0, ZERO, 0x1600)
-        mips.jalr(S3); mips.move(A1, ZERO)
-        mips.ori(A0, ZERO, 0x1601)
-        mips.jalr(S3); mips.ori(A1, ZERO, 1)
-        mips.ori(A0, ZERO, 0x1601)
-        mips.jalr(S3); mips.move(A1, ZERO)
+        # Key off Voice 0 cleanly (held >= 100 us so SPU2 latches key-off!) before priming Bank A & Bank B:
+        mips.bal("koff_voice0_sub")
+        mips.lui(S6, 0x0001)
 
         # Pre-fill Bank A (0x15000): loop_start=1, loop_end=0
-        mips.lui(A0, 0x0001)
-        mips.ori(A0, A0, 0x5000)
+        mips.ori(S6, S6, 0x5000)
+        mips.move(A0, S6)
         mips.ori(A1, ZERO, 1)
         mips.bal("read_and_dma_bank"); mips.move(A2, ZERO)
 
         # Pre-fill Bank B (0x19000): loop_start=0, loop_end=1
-        mips.lui(A0, 0x0001)
-        mips.ori(A0, A0, 0x9000)
+        mips.addiu(A0, S6, 0x4000)
         mips.move(A1, ZERO)
         mips.bal("read_and_dma_bank"); mips.ori(A2, ZERO, 1)
 
-        # Set Voice 0 SSA and LSA to 0x15000 on Core 0 ONLY (reload A1 on both calls — sceSdSetAddr clobbers A1!)
-        mips.lui(A1, 0x0001); mips.ori(A1, A1, 0x5000)
-        mips.jalr(S4); mips.ori(A0, ZERO, 0x2040) # Core 0 SD_VA_SSA
-        mips.lui(A1, 0x0001); mips.ori(A1, A1, 0x5000)
-        mips.jalr(S4); mips.ori(A0, ZERO, 0x2060) # Core 0 SD_VA_LSA
+        # Program Voice 0 100%-sustain ADSR1 (0x0300) / ADSR2 (0x0400)
+        mips.ori(A0, ZERO, 0x0300)
+        mips.jalr(S2); mips.ori(A1, ZERO, 0x00FF)
+        mips.ori(A0, ZERO, 0x0400)
+        mips.jalr(S2); mips.ori(A1, ZERO, 0x5FC7)
 
-        # Set Core 1 Voice 0 Pitch = 0 (silent)
-        mips.ori(A0, ZERO, 0x0201)
-        mips.jalr(S2); mips.move(A1, ZERO)
+        # Set Voice 0 SSA (0x2040) and LSA (0x2140) to 0x15000 on Core 0 (reload A1 on both calls — sceSdSetAddr clobbers A1!)
+        mips.move(A1, S6)
+        mips.jalr(S4); mips.ori(A0, ZERO, 0x2040) # Core 0 SD_VA_SSA
+        mips.move(A1, S6)
+        mips.jalr(S4); mips.ori(A0, ZERO, 0x2140) # Core 0 SD_VA_LSA
 
         # Reset refill bank & timer accumulator
         mips.sw(ZERO, 0x1908, S0) # next_refill_bank = 0 (Bank A is first)
         mips.lw(T0, 0x190C, S0)
-        mips.sw(ZERO, 0x1918, S0) # timer_accum_ms = 0
+        mips.ori(T1, ZERO, 2)
 
         # If play_state == 2 (PAUSED during seek), latch KON with pitch=0 & vol=0 so resume unfreezes cleanly!
-        mips.ori(T1, ZERO, 2)
         mips.bne(T0, T1, "prime_active_pitch")
-        mips.nop
+        mips.sw(ZERO, 0x1918, S0) # timer_accum_ms = 0
         mips.bal("mute_voice0_sub")
         mips.nop
-        mips.beq(ZERO, ZERO, "prime_fire_kon")
-        mips.nop
+        mips.beq(ZERO, ZERO, "prime_fire_kon_s3")
+        mips.ori(A0, ZERO, 0x1500)
 
         mips.label("prime_active_pitch")
+        mips.bal("set_all_volumes")
+        mips.nop
         mips.lw(A1, 0x18EC, S0)
-        mips.ori(A0, ZERO, 0x0200) # Core 0 SD_VP_PITCH
-        mips.jalr(S2); mips.nop
+        mips.jalr(S2); mips.ori(A0, ZERO, 0x0200) # Core 0 SD_VP_PITCH
+        mips.ori(A0, ZERO, 0x1500)                # SD_S_KON (Core 0)
 
-        mips.label("prime_fire_kon")
-        mips.ori(A0, ZERO, 0x1500) # SD_S_KON (Core 0)
+        mips.label("prime_fire_kon_s3")
         mips.jalr(S3); mips.ori(A1, ZERO, 1)
+        # Wait 100 us (~5 SPU2 48 kHz samples) so KON latches NAX := 0x15000 before chk_streaming polls NAX!
+        mips.jalr(FP); mips.ori(A0, ZERO, 100)
+        mips.ori(A0, ZERO, 0x1500)
+        mips.jalr(S3); mips.move(A1, ZERO)
 
         mips.label("prime_spu_epilogue")
         mips.lw(S6, 24, SP)
@@ -1338,26 +1356,31 @@ module Citrine
         mips.jr(RA); mips.addiu(SP, SP, 64)
 
         # ================= HELPER: set_all_volumes =================
+        # Note: S1 and S7 are unused in main stream_loop and callers, so no stack save needed for them!
         mips.label("set_all_volumes")
-        mips.addiu(SP, SP, -24)
-        mips.sw(RA, 20, SP)
+        mips.addiu(SP, SP, -16)
+        mips.sw(RA, 12, SP)
 
-        # Ensure Core 0/1 Master Volume and Core 1 Broadcast Volume stay at 0x3FFF (reloading A1 each call!)
-        [0x0980, 0x0a80, 0x0f81, 0x1081, 0x0981, 0x0a81].each do |mreg|
-          mips.ori(A1, ZERO, 0x3FFF)
-          mips.jalr(S2)
-          mips.ori(A0, ZERO, mreg)
-        end
+        # Loop over 6 halfword Master/Broadcast Volume registers at 0x18E0..0x18EB -> 0x3FFF
+        mips.addiu(S1, S0, 0x18E0)
+        mips.ori(S7, ZERO, 6)
+        mips.label("sav_m_loop")
+        mips.lhu(A0, 0, S1)
+        mips.addiu(S7, S7, -1)
+        mips.jalr(S2); mips.ori(A1, ZERO, 0x3FFF)
+        mips.bgtz(S7, "sav_m_loop")
+        mips.addiu(S1, S1, 2)
 
-        # Route Core 0 Voice 0 to both Left and Right stereo channels at volume S7 (reloading A1 each call!):
-        mips.move(A1, S7)
-        mips.jalr(S2); mips.ori(A0, ZERO, 0x0000) # Core 0 Voice 0 VOLL
-        mips.move(A1, S7)
+        # Route Core 0 Voice 0 to both Left and Right stereo channels at cur_vol (0x1910):
+        mips.lw(S1, 0x1910, S0)
+        mips.move(A0, ZERO)
+        mips.jalr(S2); mips.move(A1, S1) # Core 0 Voice 0 VOLL
+        mips.move(A1, S1)
         mips.jalr(S2); mips.ori(A0, ZERO, 0x0100) # Core 0 Voice 0 VOLR
 
-        mips.lw(RA, 20, SP)
+        mips.lw(RA, 12, SP)
         mips.jr(RA)
-        mips.addiu(SP, SP, 24)
+        mips.addiu(SP, SP, 16)
 
         mips.resolve!
         engine_bytes = mips.to_slice

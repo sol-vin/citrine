@@ -24,6 +24,7 @@ module Citrine
       CMD_CDVD_READ     =  9
       CMD_SPU2_UPLOAD   = 10
       CMD_SPU2_VOICE    = 11
+      CMD_READ_RTC      = 12
 
       # MIPS R3000A Registers
       ZERO = 0; AT = 1; V0 = 2; V1 = 3
@@ -97,6 +98,18 @@ module Citrine
 
         def or_(rd : Int32, rs : Int32, rt : Int32)
           emit((rs.to_u32 << 21) | (rt.to_u32 << 16) | (rd.to_u32 << 11) | 0x25_u32)
+        end
+
+        def xor_(rd : Int32, rs : Int32, rt : Int32)
+          emit((rs.to_u32 << 21) | (rt.to_u32 << 16) | (rd.to_u32 << 11) | 0x26_u32)
+        end
+
+        def multu(rs : Int32, rt : Int32)
+          emit((rs.to_u32 << 21) | (rt.to_u32 << 16) | 0x19_u32)
+        end
+
+        def mflo(rd : Int32)
+          emit((rd.to_u32 << 11) | 0x12_u32)
         end
 
         def sltu(rd : Int32, rs : Int32, rt : Int32)
@@ -1784,7 +1797,9 @@ module Citrine
         a.nop
         a.ori(S3, ZERO, 4096)
         a.label("spu_up_sz_ok")
-        # sceSdVoiceTrans(1, 0, S1 + 0x40, spu_addr, byte_size)
+        # sceSdVoiceTrans(1, 0, S1 + 0x40, spu_addr, byte_size) — retry with 300 us yield if SPU2 FIFO is still draining (V0 < 0)!
+        a.ori(S4, ZERO, 32)
+        a.label("spu_up_vt_retry")
         a.ori(A0, ZERO, 1) # DMA channel 1 (avoids colliding with S.IRX stream channel 0!)
         a.move(A1, ZERO)   # SD_TRANS_MODE_WRITE | SD_TRANS_BY_DMA
         a.addiu(A2, S1, 0x40)
@@ -1792,18 +1807,33 @@ module Citrine
         a.sw(S3, 16, SP)
         a.jal("sceSdVoiceTrans")
         a.nop
+        a.bgtz(V0, "spu_up_vt_ok")
+        a.nop
+        a.addiu(S4, S4, -1)
+        a.blez(S4, "spu_up_vt_ok")
+        a.nop
+        a.ori(A0, ZERO, 300)
+        a.jal("DelayThread")
+        a.nop
+        a.b("spu_up_vt_retry")
+        a.nop
+        a.label("spu_up_vt_ok")
         a.ori(A0, ZERO, 1)
         a.ori(A1, ZERO, 1) # SD_TRANS_STATUS_WAIT
         a.jal("sceSdVoiceTransStatus")
+        a.nop
+        a.ori(A0, ZERO, 1500) # 1.5 ms SPU2 Core 1 internal FIFO drain for 4 KB chunks
+        a.jal("DelayThread")
         a.nop
         a.sw(ZERO, 0, S1)
         a.b("cio_rpc_done")
         a.nop
 
-        # --- CMD 11: SPU2 VOICE PLAY/STOP (0:voice 1..23, 4:act, 8:ssa, 12:pitch, 16:voll, 20:volr) ---
+        # --- CMD 11: SPU2 VOICE PLAY/STOP/VOL/PITCH ---
+        # Layout: 0:voice(1..23), 4:act(0=stop,1=play,2=vol,3=pitch), 8:ssa, 12:lsa, 16:pitch, 20:voll, 24:volr
         a.label("chk_cmd_spu_vc")
         a.ori(T0, ZERO, CMD_SPU2_VOICE)
-        a.bne(S0, T0, "cio_rpc_done")
+        a.bne(S0, T0, "chk_cmd_rtc")
         a.nop
         a.la(T0, "bss_spu_inited")
         a.lw(T1, 0, T0)
@@ -1820,9 +1850,39 @@ module Citrine
         end
         a.label("spu_vc_inited")
         a.lw(S2, 0, S1) # voice (1..23)
-        a.lw(S3, 4, S1) # action (0=stop, 1=play)
+        a.lw(S3, 4, S1) # action (0=stop, 1=play, 2=vol, 3=pitch)
         a.nop
         a.andi(S2, S2, 31)
+        # action == 2: live stereo volume update without KON/KOFF
+        a.ori(T0, ZERO, 2)
+        a.bne(S3, T0, "spu_vc_chk_act3")
+        a.nop
+        a.sll(S3, S2, 1)
+        a.move(A0, S3)
+        a.lw(A1, 20, S1)
+        a.jal("sceSdSetParam")
+        a.nop
+        a.ori(A0, S3, 0x0100)
+        a.lw(A1, 24, S1)
+        a.jal("sceSdSetParam")
+        a.nop
+        a.b("spu_vc_done")
+        a.nop
+
+        # action == 3: live pitch update without KON/KOFF
+        a.label("spu_vc_chk_act3")
+        a.ori(T0, ZERO, 3)
+        a.bne(S3, T0, "spu_vc_play_or_stop")
+        a.nop
+        a.sll(S3, S2, 1)
+        a.ori(A0, S3, 0x0200)
+        a.lw(A1, 16, S1)
+        a.jal("sceSdSetParam")
+        a.nop
+        a.b("spu_vc_done")
+        a.nop
+
+        a.label("spu_vc_play_or_stop")
         a.ori(T0, ZERO, 1)
         # T1 = 1 << S2 (loop shift for pure MIPS I R3000A compatibility)
         a.move(T1, T0)
@@ -1835,50 +1895,146 @@ module Citrine
         a.b("spu_vc_shl")
         a.nop
         a.label("spu_vc_shl_done")
-        a.sw(T1, 24, S1) # save voice_mask at 24(S1)
-        # Key Off voice first
+        a.sw(T1, 28, S1) # save voice_mask at 28(S1) without clobbering vol_r at 24(S1)!
+        a.bgtz(S3, "spu_vc_do_play")
+        a.nop
+
+        # action == 0 (STOP): immediately zero VOLL, VOLR, PITCH, set instant ADSR2 release,
+        # and leave SD_S_KOFF asserted for >= 1 SPU2 48 kHz sample (768 IOP cycles) so voice halts immediately!
+        a.sll(S3, S2, 1)
+        a.move(A0, S3)
+        a.move(A1, ZERO)
+        a.jal("sceSdSetParam")
+        a.nop
+        a.ori(A0, S3, 0x0100)
+        a.move(A1, ZERO)
+        a.jal("sceSdSetParam")
+        a.nop
+        a.ori(A0, S3, 0x0200)
+        a.move(A1, ZERO)
+        a.jal("sceSdSetParam")
+        a.nop
+        a.ori(A0, S3, 0x0400)
+        a.move(A1, ZERO)
+        a.jal("sceSdSetParam")
+        a.nop
         a.ori(A0, ZERO, 0x1600)
-        a.move(A1, T1)
+        a.lw(A1, 28, S1)
         a.jal("sceSdSetSwitch")
+        a.nop
+        a.ori(A0, ZERO, 80) # Hold KOFF 80 us (~4 SPU2 48 kHz samples) so hardware latches key-off, then clear!
+        a.jal("DelayThread")
         a.nop
         a.ori(A0, ZERO, 0x1600)
         a.move(A1, ZERO)
         a.jal("sceSdSetSwitch")
         a.nop
-        a.blez(S3, "spu_vc_done")
+        a.b("spu_vc_done")
+        a.nop
+
+        a.label("spu_vc_do_play")
+        # Clear any pending KOFF bit before programming new voice parameters and asserting KON
+        a.ori(A0, ZERO, 0x1600)
+        a.move(A1, ZERO)
+        a.jal("sceSdSetSwitch")
         a.nop
         # S3 = (voice << 1) for Core 0 voice register addressing
         a.sll(S3, S2, 1)
+        # Program ADSR1 (0x0300 | (v<<1)) = 0x00FF and ADSR2 (0x0400 | (v<<1)) = 0x5FC7 so voice sustains at 100%
+        a.ori(A0, S3, 0x0300)
+        a.ori(A1, ZERO, 0x00FF)
+        a.jal("sceSdSetParam")
+        a.nop
+        a.ori(A0, S3, 0x0400)
+        a.ori(A1, ZERO, 0x5FC7)
+        a.jal("sceSdSetParam")
+        a.nop
         # SSA (0x2040 | (v << 1)) & LSA (0x2060 | (v << 1))
         a.ori(A0, S3, 0x2040)
         a.lw(A1, 8, S1)
         a.jal("sceSdSetAddr")
         a.nop
-        a.ori(A0, S3, 0x2060)
+        a.lw(A1, 12, S1)
+        a.nop
+        a.bne(A1, ZERO, "spu_vc_lsa_ok")
+        a.nop
         a.lw(A1, 8, S1)
+        a.label("spu_vc_lsa_ok")
+        a.ori(A0, S3, 0x2140)
         a.jal("sceSdSetAddr")
         a.nop
         # PITCH (0x0200 | (v << 1))
         a.ori(A0, S3, 0x0200)
-        a.lw(A1, 12, S1)
+        a.lw(A1, 16, S1)
         a.jal("sceSdSetParam")
         a.nop
         # VOLL (0x0000 | (v << 1)) & VOLR (0x0100 | (v << 1))
         a.move(A0, S3)
-        a.lw(A1, 16, S1)
+        a.lw(A1, 20, S1)
         a.jal("sceSdSetParam")
         a.nop
         a.ori(A0, S3, 0x0100)
-        a.lw(A1, 20, S1)
+        a.lw(A1, 24, S1)
         a.jal("sceSdSetParam")
         a.nop
         # Key On (0x1500)
         a.ori(A0, ZERO, 0x1500)
-        a.lw(A1, 24, S1)
+        a.lw(A1, 28, S1)
         a.jal("sceSdSetSwitch")
         a.nop
         a.label("spu_vc_done")
         a.sw(ZERO, 0, S1)
+        a.b("cio_rpc_done")
+        a.nop
+
+        # --- CMD 12: PS2 MECHACON REAL-TIME CLOCK & IOP 36.864 MHz SYSTEM TIME ENTROPY ---
+        a.label("chk_cmd_rtc")
+        a.ori(T0, ZERO, CMD_READ_RTC)
+        a.bne(S0, T0, "cio_rpc_done")
+        a.nop
+        a.sw(ZERO, 16, S1)
+        a.sw(ZERO, 20, S1)
+        a.sw(ZERO, 24, S1)
+        a.sw(ZERO, 28, S1)
+        a.addiu(A0, S1, 16)
+        a.jal("sceCdRC")
+        a.nop
+        a.addiu(A0, S1, 24)
+        a.jal("GetSystemTime")
+        a.nop
+        # Mix 8-byte BCD clock (16..23(S1)) + 64-bit IOP system time (24..31(S1))
+        a.lw(T0, 16, S1) # stat | sec<<8 | min<<16 | hour<<24
+        a.lw(T1, 20, S1) # pad  | day<<8 | mon<<16 | year<<24
+        a.lw(T2, 24, S1) # sys_clock_lo (36.864 MHz ticks)
+        a.lw(T3, 28, S1) # sys_clock_hi
+        a.nop
+        a.sll(T4, T1, 7)
+        a.xor_(T0, T0, T4)
+        a.srl(T4, T1, 9)
+        a.xor_(T0, T0, T4)
+        a.addu(T0, T0, T2)
+        a.xor_(T0, T0, T3)
+        a.li(T4, 0x9E3779B9_u32)
+        a.addu(T0, T0, T4)
+        a.srl(T5, T0, 16)
+        a.xor_(T0, T0, T5)
+        a.li(T4, 0x85EBCA6B_u32)
+        a.multu(T0, T4)
+        a.mflo(T0)
+        a.srl(T5, T0, 13)
+        a.xor_(T0, T0, T5)
+        a.bne(T0, ZERO, "rtc_nz_ok")
+        a.nop
+        a.li(T0, 0xC1722026_u32)
+        a.label("rtc_nz_ok")
+        a.sw(ZERO, 0, S1) # status = 0
+        a.sw(T0, 4, S1)   # mixed 32-bit RTC + IOP tick seed
+        a.lw(T1, 20, S1)
+        a.sw(T1, 8, S1) # raw BCD pad/day/month/year
+        a.lw(T2, 16, S1)
+        a.sw(T2, 12, S1) # raw BCD stat/sec/min/hour
+        a.jal("FlushDcache")
+        a.nop
 
         a.label("cio_rpc_done")
         a.move(V0, S1)
@@ -1986,11 +2142,13 @@ module Citrine
           {"CreateThread", 4},
           {"StartThread", 6},
           {"GetThreadId", 20},
+          {"GetSystemTime", 31},
           {"DelayThread", 33},
         ])
         a.emit_import_table("cdvdman", 0x0101_u32, [
           {"sceCdRead", 6},
           {"sceCdSync", 11},
+          {"sceCdRC", 24},
         ])
         a.emit_import_table("libsd", 0x0104_u32, [
           {"sceSdInit", 4},

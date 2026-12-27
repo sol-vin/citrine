@@ -50,6 +50,7 @@ module Citrine
     property release_mode : Bool = false
     property opt_level : Int32 = 1
     property allow_struct_escape : Bool = false
+    property class_prop_base : UInt32 = CLASS_PROP_BASE
 
     getter classes : Hash(String, ClassInfo) = Hash(String, ClassInfo).new
     getter modules : Hash(String, ModuleInfo) = Hash(String, ModuleInfo).new

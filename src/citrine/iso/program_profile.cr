@@ -27,6 +27,8 @@ module Citrine
       property frames_per_bank : UInt32
       property boot_screen : Bool
       property has_peripherals : Bool
+      property has_overlays : Bool
+      property overlay_specs : Array(Tuple(UInt16, String, String)) # {id, target_name, source_path}
 
       def initialize(
         @strings = [] of String,
@@ -40,6 +42,8 @@ module Citrine
         @frames_per_bank = 72_u32,
         @boot_screen = true,
         @has_peripherals = false,
+        @has_overlays = false,
+        @overlay_specs = [] of Tuple(UInt16, String, String),
       )
       end
 
@@ -54,6 +58,15 @@ module Citrine
             profile.boot_screen = false
           elsif s == "citrine:boot_screen:true"
             profile.boot_screen = true
+          elsif s.starts_with?("citrine:overlay:")
+            # Format: "citrine:overlay:<id>:<target_name>:<source_path>"
+            parts = s.split(":", 5)
+            if parts.size == 5
+              if oid = parts[2].to_u16?
+                profile.has_overlays = true
+                profile.overlay_specs << {oid, parts[3], parts[4]}
+              end
+            end
           end
         end
 
@@ -73,11 +86,14 @@ module Citrine
           when Opcode::CallNative
             native_id = instr.b > 0 ? instr.b.to_i32 : (instr.imm16.to_i32 & 0xFF)
             case native_id
+            when 17, 18, 19
+              profile.has_overlays = true
+              profile.has_peripherals = true
             when 35, 36, 37, 220, 221, 222, 223, 224, 225, 226
               profile.has_audio = true
             when 40, 41, 42, 43, 44, 45, 46, 47, 48
               profile.has_button_checks = true
-            when 72..79, 112..119, 212..219, 247..255
+            when 72..79, 112..119, 212..219, 243, 247..255
               profile.has_peripherals = true
             end
           end

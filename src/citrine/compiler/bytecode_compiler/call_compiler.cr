@@ -69,6 +69,63 @@ module Citrine
         return dest
       end
 
+      if node.name == "register_overlay" && (obj_str.empty? || obj_str == "Citrine")
+        compile_error("Citrine.register_overlay requires 3 arguments: (id, disc_path, source_cr)", node) if node.args.size != 3
+        id_val = eval_constant_ast(node.args[0]).try(&.int_val) || node.args[0].to_s.to_i? || 0
+        tgt_lit = node.args[1].is_a?(Crystal::StringLiteral) ? node.args[1].as(Crystal::StringLiteral).value : node.args[1].to_s.strip('"')
+        src_lit = node.args[2].is_a?(Crystal::StringLiteral) ? node.args[2].as(Crystal::StringLiteral).value : node.args[2].to_s.strip('"')
+        base_dir = @filename ? File.dirname(@filename.not_nil!) : Dir.current
+        resolved_src = File.expand_path(src_lit, base_dir).gsub('\\', '/')
+        clean_tgt = tgt_lit.gsub('\\', '/').lstrip('/')
+        Citrine::ISO::DiscManifest.current.add_overlay(id_val, clean_tgt, resolved_src)
+        add_string("citrine:overlay:#{id_val}:#{clean_tgt}:#{resolved_src}")
+        instructions << Instruction.encode_load_int(dest, id_val.to_u16)
+        return dest
+      end
+
+      if obj_str.empty? || obj_str == "Citrine"
+        if node.name == "rtc_seed" && node.args.empty?
+          z_reg = emit_int32_const_reg(0, allocator, instructions)
+          res_reg = emit_native_call(NativeId::RtcSeed, [z_reg], allocator, instructions, dest)
+          allocator.free_temp(z_reg)
+          return res_reg
+        elsif node.name == "overlay_step"
+          op_reg = emit_int32_const_reg(0, allocator, instructions)
+          res_reg = emit_native_call(NativeId::OverlayCall, [op_reg], allocator, instructions, dest)
+          allocator.free_temp(op_reg)
+          return res_reg
+        elsif node.name == "overlay_draw"
+          op_reg = emit_int32_const_reg(1, allocator, instructions)
+          res_reg = emit_native_call(NativeId::OverlayCall, [op_reg], allocator, instructions, dest)
+          allocator.free_temp(op_reg)
+          return res_reg
+        elsif node.name == "overlay_active_id"
+          op_reg = emit_int32_const_reg(2, allocator, instructions)
+          res_reg = emit_native_call(NativeId::OverlayCall, [op_reg], allocator, instructions, dest)
+          allocator.free_temp(op_reg)
+          return res_reg
+        elsif node.name == "overlay_loaded?"
+          op_reg = emit_int32_const_reg(2, allocator, instructions)
+          id_reg = emit_native_call(NativeId::OverlayCall, [op_reg], allocator, instructions)
+          z_reg = emit_int32_const_reg(0, allocator, instructions)
+          instructions << Instruction.encode_cmp(CompareSubOp::Ne, dest, id_reg, z_reg)
+          allocator.free_temp(op_reg)
+          allocator.free_temp(id_reg)
+          allocator.free_temp(z_reg)
+          return dest
+        elsif node.name == "overlay_code_bytes"
+          op_reg = emit_int32_const_reg(3, allocator, instructions)
+          res_reg = emit_native_call(NativeId::OverlayCall, [op_reg], allocator, instructions, dest)
+          allocator.free_temp(op_reg)
+          return res_reg
+        elsif node.name == "overlay_rodata_bytes"
+          op_reg = emit_int32_const_reg(4, allocator, instructions)
+          res_reg = emit_native_call(NativeId::OverlayCall, [op_reg], allocator, instructions, dest)
+          allocator.free_temp(op_reg)
+          return res_reg
+        end
+      end
+
       if @in_main_loop
         if node.name == "exit" && (obj_str.empty? || obj_str == "Citrine")
           if @main_loop_exit_jumps.size > 0
@@ -731,7 +788,7 @@ module Citrine
         return dest
       elsif node.name == "~" && node.obj && node.args.empty?
         inner_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
-        instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::Nor.value, dest, inner_reg, 0_u8)
+        instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::Nor.value, dest, inner_reg, inner_reg)
         allocator.free_temp(inner_reg)
         return dest
       elsif node.name == "clamp" && node.obj && node.args.size == 2
@@ -905,6 +962,242 @@ module Citrine
         return dest
       end
 
+      # Scoped GL.matrix / GL.triangles / GL.quads / GL.triangle_strip / GL.triangle_fan / GL.lines / GL.line_strip / GL.line_loop / GL.points blocks
+      if (obj_str == "Citrine::GL" || obj_str == "GL") && (g_blk = node.block)
+        gl_path = Crystal::Path.new(["Citrine", "GL"])
+        bbody = g_blk.body.clone
+        if b_arg = g_blk.args.first?
+          bbody = bbody.transform(ModuleAliasSubstituter.new(b_arg.name, gl_path))
+        end
+        if node.name == "matrix"
+          open_call = Crystal::Call.new(gl_path.clone, "push_matrix")
+          close_call = Crystal::Call.new(gl_path.clone, "pop_matrix")
+          guarded = Crystal::ExceptionHandler.new(bbody, nil, nil, close_call)
+          seq_expr = Crystal::Expressions.new([open_call.as(Crystal::ASTNode), guarded.as(Crystal::ASTNode)])
+          res_r = compile_node(seq_expr, allocator, instructions, fn)
+          instructions << Instruction.encode_abc(Opcode::Move, dest, res_r, 0_u8)
+          allocator.free_temp(res_r)
+          return dest
+        else
+          blk_mode : Int32? = case node.name
+          when "points"         then 0
+          when "lines"          then 1
+          when "line_strip"     then 2
+          when "line_loop"      then 3
+          when "triangles"      then 4
+          when "triangle_strip" then 5
+          when "triangle_fan"   then 6
+          when "quads"          then 7
+          else                       nil
+          end
+          if m_val = blk_mode
+            begin_gl = Crystal::Call.new(gl_path.clone, "begin", [Crystal::NumberLiteral.new(m_val).as(Crystal::ASTNode)])
+            end_gl = Crystal::Call.new(gl_path.clone, "end")
+            guarded = Crystal::ExceptionHandler.new(bbody, nil, nil, end_gl)
+            seq_expr = Crystal::Expressions.new([begin_gl.as(Crystal::ASTNode), guarded.as(Crystal::ASTNode)])
+            res_r = compile_node(seq_expr, allocator, instructions, fn)
+            instructions << Instruction.encode_abc(Opcode::Move, dest, res_r, 0_u8)
+            allocator.free_temp(res_r)
+            return dest
+          end
+        end
+      end
+
+      # High-level PS2 GS & 3D GL state control helpers -> NativeId::GLStateControl (op, arg0, arg1)
+      if (obj_str.empty? || obj_str == "Citrine") && node.name == "set_depth_mask" && node.args.size == 1
+        op_r = emit_int32_const_reg(1, allocator, instructions)
+        a0_r = compile_node(node.args[0], allocator, instructions, fn)
+        a1_r = emit_int32_const_reg(0, allocator, instructions)
+        res_r = emit_native_call(NativeId::GLStateControl, [op_r, a0_r, a1_r], allocator, instructions, dest)
+        [op_r, a0_r, a1_r].each { |r| allocator.free_temp(r) }
+        return res_r
+      end
+
+      if (obj_str.empty? || obj_str == "Citrine") && node.name == "set_sound_volume" && node.args.size == 2
+        id_r = compile_node(node.args[0], allocator, instructions, fn)
+        op_r = emit_int32_const_reg(2, allocator, instructions)
+        vol_r = compile_node(node.args[1], allocator, instructions, fn)
+        z_r = emit_int32_const_reg(0, allocator, instructions)
+        res_r = emit_native_call(NativeId::SpuVoiceControl, [id_r, op_r, vol_r, z_r, z_r, z_r], allocator, instructions, dest)
+        [id_r, op_r, vol_r, z_r].each { |r| allocator.free_temp(r) }
+        return res_r
+      end
+
+      if (obj_str.empty? || obj_str == "Citrine") && node.name == "set_sound_pitch" && node.args.size == 2
+        id_r = compile_node(node.args[0], allocator, instructions, fn)
+        op_r = emit_int32_const_reg(3, allocator, instructions)
+        p_r = compile_gl_float32_arg(node.args[1], allocator, instructions, fn)
+        z_r = emit_int32_const_reg(0, allocator, instructions)
+        res_r = emit_native_call(NativeId::SpuVoiceControl, [id_r, op_r, p_r, z_r, z_r, z_r], allocator, instructions, dest)
+        [id_r, op_r, p_r, z_r].each { |r| allocator.free_temp(r) }
+        return res_r
+      end
+
+      if obj_str == "Citrine::GL" || obj_str == "GL"
+        case node.name
+        when "blend_mode"
+          compile_error("GL.blend_mode requires 1 or 2 arguments: (mode[, fix])", node) if node.args.size < 1 || node.args.size > 2
+          op_r = emit_int32_const_reg(8, allocator, instructions)
+          m_r = compile_node(node.args[0], allocator, instructions, fn)
+          f_r = node.args.size == 2 ? compile_node(node.args[1], allocator, instructions, fn) : emit_int32_const_reg(-1, allocator, instructions)
+          res_r = emit_native_call(NativeId::GLStateControl, [op_r, m_r, f_r], allocator, instructions, dest)
+          [op_r, m_r, f_r].each { |r| allocator.free_temp(r) }
+          return res_r
+        when "blend_func_gs"
+          compile_error("GL.blend_func_gs requires 4 or 5 arguments: (a, b, c, d[, fix])", node) if node.args.size != 4 && node.args.size != 5
+          ra = compile_node(node.args[0], allocator, instructions, fn)
+          rb = compile_node(node.args[1], allocator, instructions, fn)
+          rc = compile_node(node.args[2], allocator, instructions, fn)
+          rd = compile_node(node.args[3], allocator, instructions, fn)
+          rf = node.args.size == 5 ? compile_node(node.args[4], allocator, instructions, fn) : emit_int32_const_reg(0x80, allocator, instructions)
+          m3 = emit_int32_const_reg(3, allocator, instructions)
+          s2 = emit_int32_const_reg(2, allocator, instructions)
+          s4 = emit_int32_const_reg(4, allocator, instructions)
+          s6 = emit_int32_const_reg(6, allocator, instructions)
+          ta = allocator.alloc_temp; tb = allocator.alloc_temp; tc = allocator.alloc_temp; td = allocator.alloc_temp; abcd = allocator.alloc_temp
+          instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::And.value, ta, ra, m3)
+          instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::And.value, tb, rb, m3)
+          instructions << Instruction.encode_rrr(Opcode::Shift, ShiftSubOp::Sll.value, tb, tb, s2)
+          instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::And.value, tc, rc, m3)
+          instructions << Instruction.encode_rrr(Opcode::Shift, ShiftSubOp::Sll.value, tc, tc, s4)
+          instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::And.value, td, rd, m3)
+          instructions << Instruction.encode_rrr(Opcode::Shift, ShiftSubOp::Sll.value, td, td, s6)
+          instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::Or.value, abcd, ta, tb)
+          instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::Or.value, abcd, abcd, tc)
+          instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::Or.value, abcd, abcd, td)
+          op_r = emit_int32_const_reg(0, allocator, instructions)
+          res_r = emit_native_call(NativeId::GLStateControl, [op_r, abcd, rf], allocator, instructions, dest)
+          [ra, rb, rc, rd, rf, m3, s2, s4, s6, ta, tb, tc, td, abcd, op_r].each { |r| allocator.free_temp(r) }
+          return res_r
+        when "depth_mask"
+          compile_error("GL.depth_mask requires 1 argument: (writable)", node) if node.args.size != 1
+          op_r = emit_int32_const_reg(1, allocator, instructions)
+          a0_r = compile_node(node.args[0], allocator, instructions, fn)
+          a1_r = emit_int32_const_reg(0, allocator, instructions)
+          res_r = emit_native_call(NativeId::GLStateControl, [op_r, a0_r, a1_r], allocator, instructions, dest)
+          [op_r, a0_r, a1_r].each { |r| allocator.free_temp(r) }
+          return res_r
+        when "depth_test"
+          compile_error("GL.depth_test requires 1 or 2 arguments: (enabled[, ztst])", node) if node.args.size < 1 || node.args.size > 2
+          op_r = emit_int32_const_reg(2, allocator, instructions)
+          a0_r = compile_node(node.args[0], allocator, instructions, fn)
+          a1_r = node.args.size == 2 ? compile_node(node.args[1], allocator, instructions, fn) : emit_int32_const_reg(2, allocator, instructions)
+          res_r = emit_native_call(NativeId::GLStateControl, [op_r, a0_r, a1_r], allocator, instructions, dest)
+          [op_r, a0_r, a1_r].each { |r| allocator.free_temp(r) }
+          return res_r
+        when "color_clamp"
+          compile_error("GL.color_clamp requires 1 argument: (enabled)", node) if node.args.size != 1
+          op_r = emit_int32_const_reg(3, allocator, instructions)
+          a0_r = compile_node(node.args[0], allocator, instructions, fn)
+          a1_r = emit_int32_const_reg(0, allocator, instructions)
+          res_r = emit_native_call(NativeId::GLStateControl, [op_r, a0_r, a1_r], allocator, instructions, dest)
+          [op_r, a0_r, a1_r].each { |r| allocator.free_temp(r) }
+          return res_r
+        when "bind_texture"
+          compile_error("GL.bind_texture requires 1 argument: (texture)", node) if node.args.size != 1
+          op_r = emit_int32_const_reg(4, allocator, instructions)
+          a0_r = compile_node(node.args[0], allocator, instructions, fn)
+          a1_r = emit_int32_const_reg(0, allocator, instructions)
+          res_r = emit_native_call(NativeId::GLStateControl, [op_r, a0_r, a1_r], allocator, instructions, dest)
+          [op_r, a0_r, a1_r].each { |r| allocator.free_temp(r) }
+          return res_r
+        when "unbind_texture"
+          op_r = emit_int32_const_reg(4, allocator, instructions)
+          a0_r = emit_int32_const_reg(0, allocator, instructions)
+          a1_r = emit_int32_const_reg(0, allocator, instructions)
+          res_r = emit_native_call(NativeId::GLStateControl, [op_r, a0_r, a1_r], allocator, instructions, dest)
+          [op_r, a0_r, a1_r].each { |r| allocator.free_temp(r) }
+          return res_r
+        when "shade_model"
+          compile_error("GL.shade_model requires 1 argument: (smooth)", node) if node.args.size != 1
+          op_r = emit_int32_const_reg(5, allocator, instructions)
+          a0_r = compile_node(node.args[0], allocator, instructions, fn)
+          a1_r = emit_int32_const_reg(0, allocator, instructions)
+          res_r = emit_native_call(NativeId::GLStateControl, [op_r, a0_r, a1_r], allocator, instructions, dest)
+          [op_r, a0_r, a1_r].each { |r| allocator.free_temp(r) }
+          return res_r
+        when "cull_face"
+          compile_error("GL.cull_face requires 1 argument: (mode)", node) if node.args.size != 1
+          op_r = emit_int32_const_reg(6, allocator, instructions)
+          a0_r = compile_node(node.args[0], allocator, instructions, fn)
+          a1_r = emit_int32_const_reg(0, allocator, instructions)
+          res_r = emit_native_call(NativeId::GLStateControl, [op_r, a0_r, a1_r], allocator, instructions, dest)
+          [op_r, a0_r, a1_r].each { |r| allocator.free_temp(r) }
+          return res_r
+        when "point_size"
+          compile_error("GL.point_size requires 1 argument: (px)", node) if node.args.size != 1
+          op_r = emit_int32_const_reg(7, allocator, instructions)
+          a0_r = compile_node(node.args[0], allocator, instructions, fn)
+          a1_r = emit_int32_const_reg(0, allocator, instructions)
+          res_r = emit_native_call(NativeId::GLStateControl, [op_r, a0_r, a1_r], allocator, instructions, dest)
+          [op_r, a0_r, a1_r].each { |r| allocator.free_temp(r) }
+          return res_r
+        when "alpha_test"
+          compile_error("GL.alpha_test requires 1 or 2 arguments: (enabled, aref = 16)", node) if node.args.size < 1 || node.args.size > 2
+          op_r = emit_int32_const_reg(9, allocator, instructions)
+          a0_r = compile_node(node.args[0], allocator, instructions, fn)
+          a1_r = node.args.size == 2 ? compile_node(node.args[1], allocator, instructions, fn) : emit_int32_const_reg(16, allocator, instructions)
+          res_r = emit_native_call(NativeId::GLStateControl, [op_r, a0_r, a1_r], allocator, instructions, dest)
+          [op_r, a0_r, a1_r].each { |r| allocator.free_temp(r) }
+          return res_r
+        when "tex_filter"
+          compile_error("GL.tex_filter requires 1 argument: (bilinear)", node) if node.args.size != 1
+          op_r = emit_int32_const_reg(10, allocator, instructions)
+          a0_r = compile_node(node.args[0], allocator, instructions, fn)
+          a1_r = emit_int32_const_reg(0, allocator, instructions)
+          res_r = emit_native_call(NativeId::GLStateControl, [op_r, a0_r, a1_r], allocator, instructions, dest)
+          [op_r, a0_r, a1_r].each { |r| allocator.free_temp(r) }
+          return res_r
+        when "force_nearest_filter"
+          compile_error("GL.force_nearest_filter requires 1 argument: (enabled)", node) if node.args.size != 1
+          op_r = emit_int32_const_reg(14, allocator, instructions)
+          a0_r = compile_node(node.args[0], allocator, instructions, fn)
+          a1_r = emit_int32_const_reg(0, allocator, instructions)
+          res_r = emit_native_call(NativeId::GLStateControl, [op_r, a0_r, a1_r], allocator, instructions, dest)
+          [op_r, a0_r, a1_r].each { |r| allocator.free_temp(r) }
+          return res_r
+        when "tex_wrap"
+          compile_error("GL.tex_wrap requires 1 argument: (clamp)", node) if node.args.size != 1
+          op_r = emit_int32_const_reg(11, allocator, instructions)
+          a0_r = compile_node(node.args[0], allocator, instructions, fn)
+          a1_r = emit_int32_const_reg(0, allocator, instructions)
+          res_r = emit_native_call(NativeId::GLStateControl, [op_r, a0_r, a1_r], allocator, instructions, dest)
+          [op_r, a0_r, a1_r].each { |r| allocator.free_temp(r) }
+          return res_r
+        when "fog_enabled"
+          compile_error("GL.fog_enabled requires 1 argument: (enabled)", node) if node.args.size != 1
+          op_r = emit_int32_const_reg(15, allocator, instructions)
+          a0_r = compile_node(node.args[0], allocator, instructions, fn)
+          a1_r = emit_int32_const_reg(0, allocator, instructions)
+          res_r = emit_native_call(NativeId::GLStateControl, [op_r, a0_r, a1_r], allocator, instructions, dest)
+          [op_r, a0_r, a1_r].each { |r| allocator.free_temp(r) }
+          return res_r
+        when "fog"
+          compile_error("GL.fog requires 1 to 4 arguments: (enabled[, color, start_dist, end_dist])", node) if node.args.size < 1 || node.args.size > 4
+          if node.args.size == 1
+            op_e = emit_int32_const_reg(15, allocator, instructions)
+            en_b = compile_node(node.args[0], allocator, instructions, fn)
+            z_r = emit_int32_const_reg(0, allocator, instructions)
+            res_e = emit_native_call(NativeId::GLStateControl, [op_e, en_b, z_r], allocator, instructions, dest)
+            [op_e, en_b, z_r].each { |r| allocator.free_temp(r) }
+            return res_e
+          end
+          if node.args.size >= 4
+            op_rng = emit_int32_const_reg(13, allocator, instructions)
+            st_r = compile_gl_float32_arg(node.args[2], allocator, instructions, fn)
+            en_r = compile_gl_float32_arg(node.args[3], allocator, instructions, fn)
+            tmp_r = emit_native_call(NativeId::GLStateControl, [op_rng, st_r, en_r], allocator, instructions)
+            [op_rng, st_r, en_r, tmp_r].each { |r| allocator.free_temp(r) }
+          end
+          op_r = emit_int32_const_reg(12, allocator, instructions)
+          a0_r = compile_node(node.args[0], allocator, instructions, fn)
+          a1_r = compile_node(node.args[1], allocator, instructions, fn)
+          res_r = emit_native_call(NativeId::GLStateControl, [op_r, a0_r, a1_r], allocator, instructions, dest)
+          [op_r, a0_r, a1_r].each { |r| allocator.free_temp(r) }
+          return res_r
+        end
+      end
+
       # 2D Wireframe Outline Rectangle: Citrine.draw_rectangle_lines(x, y, w, h, color)
       if node.name == "draw_rectangle_lines" && (obj_str.empty? || obj_str == "Citrine") && node.args.size == 5
         rx = compile_node(node.args[0], allocator, instructions, fn)
@@ -954,18 +1247,23 @@ module Citrine
       # Native API Calls (Citrine.draw_rectangle, GL.begin, etc.)
       is_gl_obj = obj_str == "Citrine::GL" || obj_str == "GL"
       is_audio_mod = obj_str == "Audio" || obj_str == "Citrine::Audio"
+      is_draw2d_mod = obj_str == "Draw2D" || obj_str == "Citrine::Draw2D"
       cur_ns = @current_namespace
       cand_ns_def = cur_ns ? @program_defs["#{cur_ns}.#{node.name}"]? : nil
       is_empty_citrine_stub = (cur_ns == "Citrine") && (cand_ns_def.try { |d| d.body.is_a?(Crystal::Nop) } == true)
       ns_has_crystal_def = obj_str.empty? && @current_method_name != node.name && !cur_ns.nil? && !is_empty_citrine_stub && @function_indices.has_key?("#{cur_ns}.#{node.name}")
       audio_has_crystal_def = is_audio_mod && (@function_indices.has_key?("Citrine::Audio.#{node.name}") || @function_indices.has_key?("Audio.#{node.name}"))
-      is_pad_obj = obj_str == "Citrine" || (obj_str.empty? && !ns_has_crystal_def) || is_gl_obj ||
-                   obj_str.ends_with?("VirtualPad") || obj_str.ends_with?("VU0") ||
-                   (is_audio_mod && (!audio_has_crystal_def || node.name == "free_memory" || node.name == "get_free_memory")) ||
-                   obj_str == "Compute" || obj_str == "Citrine::Compute" ||
-                   obj_str == "Shader" || obj_str == "Citrine::Shader" ||
-                   obj_str == "Draw2D" || obj_str == "Citrine::Draw2D" ||
-                   obj_str == "Draw3D" || obj_str == "Citrine::Draw3D"
+      draw2d_has_crystal_def = is_draw2d_mod && (@function_indices.has_key?("Citrine::Draw2D.#{node.name}") || @function_indices.has_key?("Draw2D.#{node.name}"))
+      has_named_args = !(node.named_args.nil? || node.named_args.not_nil!.empty?)
+      is_pad_obj = !has_named_args && (
+        obj_str == "Citrine" || (obj_str.empty? && !ns_has_crystal_def) || is_gl_obj ||
+        obj_str.ends_with?("VirtualPad") || obj_str.ends_with?("VU0") ||
+        (is_audio_mod && (!audio_has_crystal_def || node.name == "free_memory" || node.name == "get_free_memory")) ||
+        obj_str == "Compute" || obj_str == "Citrine::Compute" ||
+        obj_str == "Shader" || obj_str == "Citrine::Shader" ||
+        (is_draw2d_mod && !draw2d_has_crystal_def) ||
+        obj_str == "Draw3D" || obj_str == "Citrine::Draw3D"
+      )
       if is_pad_obj
         if native_id = map_native_call(node.name, is_gl_obj)
           validate_native_call_arity(native_id, node.name, node.args.size, node)
@@ -995,12 +1293,31 @@ module Citrine
           # Compile args into sequential registers (using Tier-1 Scratch fast-path for non-escaping DrawText/Log strings!)
           non_escaping_str_arg0 = (native_id == NativeId::DrawText || native_id == NativeId::DrawTextRotated ||
                                    native_id == NativeId::Log || native_id == NativeId::DebugLog)
+          is_gl_float_call = (native_id == NativeId::GLVertex || native_id == NativeId::GLTexCoord ||
+                              native_id == NativeId::GLTranslate || native_id == NativeId::GLRotate ||
+                              native_id == NativeId::GLScale)
           arg_regs = [] of UInt8
-          node.args.each_with_index do |a, idx|
-            if idx == 0 && non_escaping_str_arg0
-              arg_regs << compile_non_escaping_text_arg(a, allocator, instructions, fn)
-            else
-              arg_regs << compile_node(a, allocator, instructions, fn)
+          if native_id == NativeId::GLColor && node.args.size >= 3
+            arg_regs << compile_gl_packed_color_args(node, allocator, instructions, fn)
+          elsif is_gl_float_call
+            node.args.each do |a|
+              arg_regs << compile_gl_float32_arg(a, allocator, instructions, fn)
+            end
+            if (native_id == NativeId::GLVertex || native_id == NativeId::GLTranslate) && arg_regs.size == 2
+              arg_regs << emit_int32_const_reg(0, allocator, instructions) # z = 0.0_f32
+            elsif native_id == NativeId::GLScale && arg_regs.size == 2
+              one_idx = add_constant(ConstValue.new(ConstType::Float32, float_val: 1.0_f32))
+              one_r = allocator.alloc_temp
+              instructions << Instruction.encode_ab_imm(Opcode::LoadConst, one_r, one_idx.to_u16)
+              arg_regs << one_r # sz = 1.0_f32
+            end
+          else
+            node.args.each_with_index do |a, idx|
+              if idx == 0 && non_escaping_str_arg0
+                arg_regs << compile_non_escaping_text_arg(a, allocator, instructions, fn)
+              else
+                arg_regs << compile_node(a, allocator, instructions, fn)
+              end
             end
           end
           if native_id == NativeId::DrawTexture && arg_regs.size == 3
@@ -1148,6 +1465,37 @@ module Citrine
         end
       end
 
+      # Color channel accessors on packed 32-bit 0xAABBGGRR values: .r, .g, .b, .a, .to_u32
+      if node.obj && node.args.empty? && (recv_inferred == "Color" || recv_inferred == "Citrine::Color") &&
+         ["r", "g", "b", "a", "to_u32"].includes?(node.name) && !user_type_defines_method?(node.obj, node.name)
+        c_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+        if node.name == "to_u32"
+          instructions << Instruction.encode_abc(Opcode::Move, dest, c_reg, 0_u8)
+          allocator.free_temp(c_reg)
+          return dest
+        end
+        sh_bits = case node.name
+                  when "g" then 8
+                  when "b" then 16
+                  when "a" then 24
+                  else          0
+                  end
+        mask_r = emit_int32_const_reg(255, allocator, instructions)
+        if sh_bits == 0
+          instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::And.value, dest, c_reg, mask_r)
+        else
+          sh_r = emit_int32_const_reg(sh_bits, allocator, instructions)
+          tmp_r = allocator.alloc_temp
+          instructions << Instruction.encode_rrr(Opcode::Shift, ShiftSubOp::Srl.value, tmp_r, c_reg, sh_r)
+          instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::And.value, dest, tmp_r, mask_r)
+          allocator.free_temp(sh_r)
+          allocator.free_temp(tmp_r)
+        end
+        allocator.free_temp(mask_r)
+        allocator.free_temp(c_reg)
+        return dest
+      end
+
       has_class_method = @instance_method_names.includes?(node.name)
       if !has_class_method
         if node.name == "x" && node.obj
@@ -1290,6 +1638,93 @@ module Citrine
       instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::Fsub.value, dest, dest, one_r)
       instructions[j_ok] = Instruction.encode_jump_if_false(cmp_r, (instructions.size - j_ok - 1).to_i16)
       [one_r, zero_r, int_r, diff_r, cmp_r].each { |r| allocator.free_temp(r) }
+    end
+
+    # Compiles a numeric GL coordinate/angle/scale argument into a guaranteed IEEE-754 Float32 register.
+    private def compile_gl_float32_arg(
+      arg : Crystal::ASTNode,
+      allocator : RegisterAllocator,
+      instructions : Array(Instruction),
+      fn : CompiledFunction,
+    ) : UInt8
+      if (cv = eval_constant_ast(arg)) && (cv.type == ConstType::Float32 || cv.type == ConstType::Int32)
+        fv = cv.type == ConstType::Float32 ? cv.float_val : cv.int_val.to_f32
+        if fv == 0.0_f32 && !fv.sign_bit.==(1)
+          return emit_int32_const_reg(0, allocator, instructions)
+        end
+        c_idx = add_constant(ConstValue.new(ConstType::Float32, float_val: fv))
+        out_r = allocator.alloc_temp
+        instructions << Instruction.encode_ab_imm(Opcode::LoadConst, out_r, c_idx.to_u16)
+        return out_r
+      end
+
+      arg_t = infer_expr_type(arg)
+      raw_r = compile_node(arg, allocator, instructions, fn)
+      return raw_r if is_float_type?(arg_t)
+
+      out_r = allocator.alloc_temp
+      if is_ambiguous_number_type?(arg_t)
+        emit_number_to_float32(out_r, raw_r, allocator, instructions)
+      else
+        instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::FcvtSW.value, out_r, raw_r, 1_u8)
+      end
+      allocator.free_temp(raw_r)
+      out_r
+    end
+
+    # Packs 3- or 4-argument GL.color(r, g, b[, a]) or GL.color3f/color4f(rf, gf, bf[, af]) into a 32-bit RGBA register.
+    private def compile_gl_packed_color_args(
+      node : Crystal::Call,
+      allocator : RegisterAllocator,
+      instructions : Array(Instruction),
+      fn : CompiledFunction,
+    ) : UInt8
+      is_unit_float = (node.name == "color3f" || node.name == "color4f")
+      if !is_unit_float
+        col_call = Crystal::Call.new(Crystal::Path.new(["Color"]), "new", node.args.map(&.clone))
+        return compile_node(col_call, allocator, instructions, fn)
+      end
+
+      scale_idx = add_constant(ConstValue.new(ConstType::Float32, float_val: 255.0_f32))
+      scale_r = allocator.alloc_temp
+      instructions << Instruction.encode_ab_imm(Opcode::LoadConst, scale_r, scale_idx.to_u16)
+      mask_ff = emit_int32_const_reg(255, allocator, instructions)
+
+      chan_regs = Array(UInt8).new(4)
+      4.times do |i|
+        if i < node.args.size
+          f_r = compile_gl_float32_arg(node.args[i], allocator, instructions, fn)
+          scaled_r = allocator.alloc_temp
+          int_r = allocator.alloc_temp
+          instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::Fmul.value, scaled_r, f_r, scale_r)
+          instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::FcvtSW.value, int_r, scaled_r, 0_u8)
+          instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::And.value, int_r, int_r, mask_ff)
+          allocator.free_temp(f_r)
+          allocator.free_temp(scaled_r)
+          chan_regs << int_r
+        else
+          chan_regs << emit_int32_const_reg(255, allocator, instructions)
+        end
+      end
+
+      sh8 = emit_int32_const_reg(8, allocator, instructions)
+      sh16 = emit_int32_const_reg(16, allocator, instructions)
+      sh24 = emit_int32_const_reg(24, allocator, instructions)
+      g_sh = allocator.alloc_temp
+      b_sh = allocator.alloc_temp
+      a_sh = allocator.alloc_temp
+      out_r = allocator.alloc_temp
+
+      instructions << Instruction.encode_rrr(Opcode::Shift, ShiftSubOp::Sll.value, g_sh, chan_regs[1], sh8)
+      instructions << Instruction.encode_rrr(Opcode::Shift, ShiftSubOp::Sll.value, b_sh, chan_regs[2], sh16)
+      instructions << Instruction.encode_rrr(Opcode::Shift, ShiftSubOp::Sll.value, a_sh, chan_regs[3], sh24)
+      instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::Or.value, out_r, chan_regs[0], g_sh)
+      instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::Or.value, out_r, out_r, b_sh)
+      instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::Or.value, out_r, out_r, a_sh)
+
+      [scale_r, mask_ff, sh8, sh16, sh24, g_sh, b_sh, a_sh].each { |r| allocator.free_temp(r) }
+      chan_regs.each { |r| allocator.free_temp(r) }
+      out_r
     end
   end
 end

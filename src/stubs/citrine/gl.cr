@@ -37,6 +37,33 @@ module Citrine
     TRIANGLE_FAN   = Mode::TriangleFan
     QUADS          = Mode::Quads
 
+    # Face culling modes for 3D polygon assembly.
+    CULL_NONE  = 0
+    CULL_BACK  = 1
+    CULL_FRONT = 2
+
+    # Hardware PS2 GS ALPHA_1 blend mode constants.
+    BLEND_NONE       = 0
+    BLEND_ALPHA      = 1
+    BLEND_ADD        = 2
+    BLEND_SUBTRACT   = 3
+    BLEND_FIXED      = 4
+    BLEND_DEST_ALPHA = 5
+    BLEND_PURE_ADD   = 6
+    BLEND_DIFFERENCE = 7
+
+    # GS ALPHA_1 formula selector constants: ((A - B) * C >> 7) + D
+    GS_CS        = 0
+    GS_CD        = 1
+    GS_ZERO      = 2
+    GS_AS        = 0
+    GS_AD        = 1
+    GS_FIX       = 2
+    GS_SRC_COLOR = 0
+    GS_DST_COLOR = 1
+    GS_SRC_ALPHA = 0
+    GS_DST_ALPHA = 1
+
     @@current_mode : Mode = Mode::Triangles
     @@in_begin : Bool = false
     @@current_color : Color = Color::White
@@ -343,6 +370,139 @@ module Citrine
       ensure
         self.end
       end
+    end
+
+    def self.triangle_strip(&block)
+      self.begin(Mode::TriangleStrip)
+      begin
+        yield
+      ensure
+        self.end
+      end
+    end
+
+    def self.triangle_fan(&block)
+      self.begin(Mode::TriangleFan)
+      begin
+        yield
+      ensure
+        self.end
+      end
+    end
+
+    def self.line_loop(&block)
+      self.begin(Mode::LineLoop)
+      begin
+        yield
+      ensure
+        self.end
+      end
+    end
+
+    # Sets active PS2 GS blend preset (`0..7`) with optional hardware `FIX` factor (`0x00..0x80`).
+    def self.blend_mode(mode : Citrine::BlendMode | Int32, fix : Int32 = 0x40) : Nil
+      m = mode.is_a?(Citrine::BlendMode) ? mode.value.to_i32 : mode
+      state_control(8, m, fix)
+      nil
+    end
+
+    # Programs raw PS2 GS `ALPHA_1` register formula: `Cout = ((A - B) * C >> 7) + D` with `FIX` (`0x00..0x80`).
+    def self.blend_func_gs(a : Int32, b : Int32, c : Int32, d : Int32, fix : Int32 = 0x80) : Nil
+      abcd = (a & 3) | ((b & 3) << 2) | ((c & 3) << 4) | ((d & 3) << 6)
+      state_control(0, abcd, fix)
+      nil
+    end
+
+    # Controls 32-bit Z-buffer write mask (`ZBUF_1.ZMSK`: false = read-only depth test for 3D transparency).
+    def self.depth_mask(writable : Bool) : Nil
+      state_control(1, writable ? 1 : 0, 0)
+      nil
+    end
+
+    # Enables or disables hardware Z-testing (`TEST_1.ZTST`: 2 = GEQUAL reversed-Z, 3 = GREATER, 1 = ALWAYS).
+    def self.depth_test(enabled : Bool, ztst : Int32 = 2) : Nil
+      state_control(2, enabled ? 1 : 0, ztst)
+      nil
+    end
+
+    # Controls GS `COLCLAMP` (`true` = saturating 0..255 RGB clamp, `false` = 8-bit modulo color wrap-around).
+    def self.color_clamp(enabled : Bool) : Nil
+      state_control(3, enabled ? 1 : 0, 0)
+      nil
+    end
+
+    # Binds a GS VRAM texture handle (or `0` to unbind) for perspective-correct `STQ` 3D GL primitives.
+    def self.bind_texture(tex : Texture | UInt32 | Int32) : Nil
+      h = tex.is_a?(Texture) ? tex.handle.to_i32 : tex.to_i32
+      state_control(4, h, 0)
+      nil
+    end
+
+    # Unbinds any active texture from the `Citrine::GL` pipeline.
+    def self.unbind_texture : Nil
+      state_control(4, 0, 0)
+      nil
+    end
+
+    # Selects smooth per-vertex Gouraud color/alpha interpolation (`true`) vs flat shading (`false`).
+    def self.shade_model(smooth : Bool) : Nil
+      state_control(5, smooth ? 1 : 0, 0)
+      nil
+    end
+
+    # Selects 3D triangle face culling (`CULL_NONE = 0`, `CULL_BACK = 1`, `CULL_FRONT = 2`).
+    def self.cull_face(mode : Int32) : Nil
+      state_control(6, mode, 0)
+      nil
+    end
+
+    # Configures pixel size (`1..16`) for `GL::POINTS` primitives.
+    def self.point_size(px : Int32) : Nil
+      state_control(7, px, 0)
+      nil
+    end
+
+    # Enables or disables hardware GS `TEST_1` alpha-cutout discarding (`alpha <= aref` updates neither color nor Z-buffer).
+    def self.alpha_test(enabled : Bool, aref : Int32 = 16) : Nil
+      state_control(9, enabled ? 1 : 0, aref)
+      nil
+    end
+
+    # Selects bilinear texture filtering (`true`) vs crisp nearest-neighbor pixel-art sampling (`false`).
+    def self.tex_filter(bilinear : Bool) : Nil
+      state_control(10, bilinear ? 1 : 0, 0)
+      nil
+    end
+
+    # Globally forces crisp nearest-neighbor (`TEX1_1 = 0x00`) texture sampling across all 2D sprites,
+    # 3D models, billboards, particles, and bitmap fonts when `enabled` is `true`.
+    def self.force_nearest_filter(enabled : Bool) : Nil
+      state_control(14, enabled ? 1 : 0, 0)
+      nil
+    end
+
+    # Selects texture coordinate UV clamping (`true` = clamp-to-edge, `false` = repeat tiling).
+    def self.tex_wrap(clamp : Bool) : Nil
+      state_control(11, clamp ? 1 : 0, 0)
+      nil
+    end
+
+    # Configures hardware PS2 GS 3D distance fogging (`FOGCOL 0x3D`, `PRIM.FGE`, and per-vertex `FOG 0x0A`).
+    def self.fog(enabled : Bool, color : Color = Color::Black, start_dist : Number = 2.0_f32, end_dist : Number = 20.0_f32) : Nil
+      state_control(13, start_dist.to_f32.unsafe_as(Int32), end_dist.to_f32.unsafe_as(Int32))
+      state_control(12, enabled ? 1 : 0, color.to_u32.to_i32!)
+      nil
+    end
+
+    # Toggles active 3D hardware fog without changing the previously configured fog color or distance range.
+    def self.fog_enabled(enabled : Bool) : Nil
+      state_control(15, enabled ? 1 : 0, 0)
+      nil
+    end
+
+    # Low-level `NativeId::GLStateControl` dispatcher.
+    def self.state_control(op : Int32, arg0 : Int32 = 0, arg1 : Int32 = 0) : Int32
+      0
     end
 
     # Scoped matrix transformation block (guaranteed push_matrix / pop_matrix pairing)

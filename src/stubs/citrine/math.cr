@@ -62,8 +62,11 @@ module Citrine
     # Computes square root using Babylonian iterative refinement.
     def self.sqrt(x : Float32) : Float32
       return 0.0_f32 if x <= 0.0_f32
-      # Babylonian method / Newton-Raphson
+      # Babylonian method / Newton-Raphson (7 iterations for full Float32 precision)
       guess = x * 0.5_f32 + 0.5_f32
+      guess = (guess + x / guess) * 0.5_f32
+      guess = (guess + x / guess) * 0.5_f32
+      guess = (guess + x / guess) * 0.5_f32
       guess = (guess + x / guess) * 0.5_f32
       guess = (guess + x / guess) * 0.5_f32
       guess = (guess + x / guess) * 0.5_f32

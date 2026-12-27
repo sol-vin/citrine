@@ -547,6 +547,75 @@ module Citrine
             @y = y.to_f32
             @z = z.to_f32
           end
+
+          def self.zero : Vector3
+            Vector3.new(0.0_f32, 0.0_f32, 0.0_f32)
+          end
+
+          def self.one : Vector3
+            Vector3.new(1.0_f32, 1.0_f32, 1.0_f32)
+          end
+
+          def self.up : Vector3
+            Vector3.new(0.0_f32, 1.0_f32, 0.0_f32)
+          end
+
+          def self.down : Vector3
+            Vector3.new(0.0_f32, -1.0_f32, 0.0_f32)
+          end
+
+          def self.right : Vector3
+            Vector3.new(1.0_f32, 0.0_f32, 0.0_f32)
+          end
+
+          def self.left : Vector3
+            Vector3.new(-1.0_f32, 0.0_f32, 0.0_f32)
+          end
+
+          def self.forward : Vector3
+            Vector3.new(0.0_f32, 0.0_f32, -1.0_f32)
+          end
+
+          def self.back : Vector3
+            Vector3.new(0.0_f32, 0.0_f32, 1.0_f32)
+          end
+
+          def +(other : Vector3) : Vector3
+            Vector3.new(@x + other.x, @y + other.y, @z + other.z)
+          end
+
+          def -(other : Vector3) : Vector3
+            Vector3.new(@x - other.x, @y - other.y, @z - other.z)
+          end
+
+          def *(scalar : Float32) : Vector3
+            Vector3.new(@x * scalar.to_f32, @y * scalar.to_f32, @z * scalar.to_f32)
+          end
+
+          def /(scalar : Float32) : Vector3
+            s = scalar.to_f32
+            Vector3.new(@x / s, @y / s, @z / s)
+          end
+
+          def dot(other : Vector3) : Float32
+            @x * other.x + @y * other.y + @z * other.z
+          end
+
+          def cross(other : Vector3) : Vector3
+            Vector3.new(
+              @y * other.z - @z * other.y,
+              @z * other.x - @x * other.z,
+              @x * other.y - @y * other.x
+            )
+          end
+
+          def length_squared : Float32
+            @x * @x + @y * @y + @z * @z
+          end
+
+          def length : Float32
+            Math.sqrt(@x * @x + @y * @y + @z * @z).to_f32
+          end
         end
       CR
       )).clone
@@ -642,8 +711,64 @@ module Citrine
             Citrine.texture_query(@handle, 5)
           end
 
-          def draw(x : Int32, y : Int32, tint : Color = Color::White) : Nil
-            Citrine.draw_texture(@handle, x, y, tint) if @handle > 0
+          def draw(
+            x, y,
+            width = nil, height = nil,
+            rotation = 0.0_f32,
+            origin = nil,
+            scale = 1.0_f32,
+            scale_y = nil,
+            tint : Color = Color::White,
+            flip_x : Bool = false,
+            flip_y : Bool = false,
+            src : Rect? = nil,
+            dest : Rect? = nil
+          ) : Nil
+            return nil if @handle <= 0
+            sx = 0.0_f32
+            sy = 0.0_f32
+            sw = @width.to_f32
+            sh = @height.to_f32
+            if s = src
+              sx = s.x
+              sy = s.y
+              sw = s.width
+              sh = s.height
+            end
+
+            base_w = width ? width.to_f32 : sw
+            base_h = height ? height.to_f32 : sh
+            sc_x = scale.to_f32
+            sc_y = scale_y ? scale_y.to_f32 : sc_x
+            fw = base_w * sc_x
+            fh = base_h * sc_y
+            dx = x.to_f32
+            dy = y.to_f32
+            if d = dest
+              dx = d.x
+              dy = d.y
+              fw = d.width * sc_x
+              fh = d.height * sc_y
+            end
+
+            ox = 0.0_f32
+            oy = 0.0_f32
+            rot = rotation.to_f32
+            if !flip_x && !flip_y && rot == 0.0_f32 && fw == sw && fh == sh
+              Citrine.draw_texture_rec(@handle, sx, sy, sw, sh, dx - ox, dy - oy, tint)
+              return nil
+            end
+
+            flip_flags = 0
+            flip_flags = flip_flags | 1 if flip_x
+            flip_flags = flip_flags | 2 if flip_y
+            Citrine.draw_texture_pro(
+              @handle,
+              sx, sy, sw, sh,
+              dx, dy, fw, fh,
+              rot, ox, oy,
+              tint, flip_flags
+            )
             nil
           end
 
@@ -689,6 +814,21 @@ module Citrine
             nil
           end
 
+          def volume=(vol : Int32) : Int32
+            Citrine.set_sound_volume(@handle, vol) if @handle > 0
+            vol
+          end
+
+          def set_volume(vol : Int32) : Nil
+            Citrine.set_sound_volume(@handle, vol) if @handle > 0
+            nil
+          end
+
+          def pitch=(mult : Float32) : Float32
+            Citrine.set_sound_pitch(@handle, mult) if @handle > 0
+            mult
+          end
+
           def unload : Nil
             if @handle > 0
               Citrine.unload_sound(@handle)
@@ -706,105 +846,158 @@ module Citrine
         class Font
           getter path : String
           getter size : Int32
+          getter line_height : Int32
           getter atlas_width : Int32
           getter atlas_height : Int32
           getter glyph_count : Int32
           getter tex_handle : Int32
           @table : Pointer(Int32)
 
-          def self.load(path : String) : Font
-            Font.new(path)
+          def self.load(path : String, nearest : Bool = false) : Font
+            Font.new(path, nearest)
           end
 
-          def initialize(raw_path : String)
+          def self.default : Font
+            Font.new("", true)
+          end
+
+          def initialize(raw_path : String, nearest : Bool = false)
             eff = raw_path
-            if !File.exists?(eff) && (eff.ends_with?(".ttf") || eff.ends_with?(".otf") || eff.ends_with?(".fnt"))
+            if eff.bytesize > 0 && !File.exists?(eff) && (eff.ends_with?(".ttf") || eff.ends_with?(".otf") || eff.ends_with?(".fnt"))
               eff = eff[0, eff.size - 4] + ".cbf"
             end
             @path = eff
             @size = 16
+            @line_height = 20
             @atlas_width = 0
             @atlas_height = 0
             @glyph_count = 0
             @tex_handle = 0
             @table = Pointer(Int32).malloc(1024, 0)
 
-            return unless File.exists?(@path)
+            return if @path.bytesize == 0
 
-            File.open(@path) do |io|
-              magic = io.read_string(4)
-              return unless magic == "CBF1"
-              _ver = io.read_u16
-              @size = io.read_u16
+            hdr = Bytes.new(16)
+            got_h = File.read_at(@path, 0, hdr, 16)
+            if got_h >= 16 && hdr[0] == 67_u8 && hdr[1] == 66_u8 && hdr[2] == 70_u8 && hdr[3] == 49_u8
+              ver = hdr[4].to_i32 | (hdr[5].to_i32 << 8)
+              @size = hdr[6].to_i32 | (hdr[7].to_i32 << 8)
               @size = 16 if @size <= 0
-              @atlas_width = io.read_u16
-              @atlas_height = io.read_u16
-              @glyph_count = io.read_i32
-              return if @atlas_width <= 0 || @atlas_height <= 0 || @glyph_count <= 0
+              if (ver >> 8) == 2 && (ver & 0xFF) >= 6
+                @line_height = ver & 0xFF
+              else
+                @line_height = (@size * 6) // 5
+              end
+              @atlas_width = hdr[8].to_i32 | (hdr[9].to_i32 << 8)
+              @atlas_height = hdr[10].to_i32 | (hdr[11].to_i32 << 8)
+              @glyph_count = hdr[12].to_i32 | (hdr[13].to_i32 << 8) | (hdr[14].to_i32 << 16) | (hdr[15].to_i32 << 24)
 
-              g_bytes = @glyph_count * 30
-              g_buf = Bytes.new(g_bytes)
-              got_g = io.read_slice(g_buf, g_bytes)
-              return if got_g < g_bytes
+              if @atlas_width > 0 && @atlas_height > 0 && @glyph_count > 0
+                g_bytes = @glyph_count * 30
+                g_buf = Bytes.new(g_bytes)
+                got_g = File.read_at(@path, 16, g_buf, g_bytes)
+                if got_g >= g_bytes
+                  fw = @atlas_width.to_f32
+                  fh = @atlas_height.to_f32
+                  idx = 0
+                  while idx < @glyph_count
+                    off = idx * 30
+                    code = g_buf[off].to_i32 | (g_buf[off + 1].to_i32 << 8) | (g_buf[off + 2].to_i32 << 16) | (g_buf[off + 3].to_i32 << 24)
+                    if code >= 0 && code < 128
+                      u0_bits = g_buf[off + 4].to_i32 | (g_buf[off + 5].to_i32 << 8) | (g_buf[off + 6].to_i32 << 16) | (g_buf[off + 7].to_i32 << 24)
+                      v0_bits = g_buf[off + 8].to_i32 | (g_buf[off + 9].to_i32 << 8) | (g_buf[off + 10].to_i32 << 16) | (g_buf[off + 11].to_i32 << 24)
+                      u0 = Float32.from_bits(u0_bits)
+                      v0 = Float32.from_bits(v0_bits)
+                      gw = g_buf[off + 20].to_i32 | (g_buf[off + 21].to_i32 << 8)
+                      gh = g_buf[off + 22].to_i32 | (g_buf[off + 23].to_i32 << 8)
+                      xo = g_buf[off + 24].to_i32 | (g_buf[off + 25].to_i32 << 8)
+                      xo -= 65536 if xo >= 32768
+                      yo = g_buf[off + 26].to_i32 | (g_buf[off + 27].to_i32 << 8)
+                      yo -= 65536 if yo >= 32768
+                      xa = g_buf[off + 28].to_i32 | (g_buf[off + 29].to_i32 << 8)
 
-              fw = @atlas_width.to_f32
-              fh = @atlas_height.to_f32
-              idx = 0
-              while idx < @glyph_count
-                off = idx * 30
-                code = g_buf[off].to_i32 | (g_buf[off + 1].to_i32 << 8) | (g_buf[off + 2].to_i32 << 16) | (g_buf[off + 3].to_i32 << 24)
-                if code >= 0 && code < 128
-                  u0_bits = g_buf[off + 4].to_i32 | (g_buf[off + 5].to_i32 << 8) | (g_buf[off + 6].to_i32 << 16) | (g_buf[off + 7].to_i32 << 24)
-                  v0_bits = g_buf[off + 8].to_i32 | (g_buf[off + 9].to_i32 << 8) | (g_buf[off + 10].to_i32 << 16) | (g_buf[off + 11].to_i32 << 24)
-                  u0 = Float32.from_bits(u0_bits)
-                  v0 = Float32.from_bits(v0_bits)
-                  gw = g_buf[off + 20].to_i32 | (g_buf[off + 21].to_i32 << 8)
-                  gh = g_buf[off + 22].to_i32 | (g_buf[off + 23].to_i32 << 8)
-                  xo = g_buf[off + 24].to_i32 | (g_buf[off + 25].to_i32 << 8)
-                  xo -= 65536 if xo >= 32768
-                  yo = g_buf[off + 26].to_i32 | (g_buf[off + 27].to_i32 << 8)
-                  yo -= 65536 if yo >= 32768
-                  xa = g_buf[off + 28].to_i32 | (g_buf[off + 29].to_i32 << 8)
+                      base = code << 3
+                      @table[base] = 1
+                      @table[base + 1] = (u0 * fw + 0.5_f32).to_i32
+                      @table[base + 2] = (v0 * fh + 0.5_f32).to_i32
+                      @table[base + 3] = gw
+                      @table[base + 4] = gh
+                      @table[base + 5] = xo
+                      @table[base + 6] = yo
+                      @table[base + 7] = xa
+                    end
+                    idx += 1
+                  end
 
-                  base = code << 3
-                  @table[base] = 1
-                  @table[base + 1] = (u0 * fw + 0.5_f32).to_i32
-                  @table[base + 2] = (v0 * fh + 0.5_f32).to_i32
-                  @table[base + 3] = gw
-                  @table[base + 4] = gh
-                  @table[base + 5] = xo
-                  @table[base + 6] = yo
-                  @table[base + 7] = xa
+                  pix_bytes = @atlas_width * @atlas_height
+                  pixels = Bytes.new(pix_bytes)
+                  got_p = File.read_at(@path, 16 + g_bytes, pixels, pix_bytes)
+                  if got_p >= pix_bytes
+                    clut = Bytes.new(1024)
+                    ci = 0
+                    while ci < 256
+                      dst_i = (ci & ~24) | ((ci & 8) << 1) | ((ci & 16) >> 1)
+                      gs_a = ci == 0 ? 0 : ((ci + 1) >> 1)
+                      co = dst_i << 2
+                      clut[co] = 255_u8
+                      clut[co + 1] = 255_u8
+                      clut[co + 2] = 255_u8
+                      clut[co + 3] = gs_a.to_u8
+                      ci += 1
+                    end
+
+                    bilin = nearest ? 0 : 1
+                    @tex_handle = Citrine.upload_texture_raw(@atlas_width, @atlas_height, 0x13, pixels.to_unsafe, clut.to_unsafe, bilin)
+                    GC.free(clut.to_unsafe.as(Void*))
+                  end
+                  GC.free(pixels.to_unsafe.as(Void*))
                 end
-                idx += 1
+                GC.free(g_buf.to_unsafe.as(Void*))
               end
-
-              pix_bytes = @atlas_width * @atlas_height
-              pixels = Bytes.new(pix_bytes)
-              io.read_slice(pixels, pix_bytes)
-
-              clut = Bytes.new(1024)
-              ci = 0
-              while ci < 256
-                dst_i = (ci & ~24) | ((ci & 8) << 1) | ((ci & 16) >> 1)
-                gs_a = ci == 0 ? 0 : ((ci + 1) >> 1)
-                co = dst_i << 2
-                clut[co] = 255_u8
-                clut[co + 1] = 255_u8
-                clut[co + 2] = 255_u8
-                clut[co + 3] = gs_a.to_u8
-                ci += 1
-              end
-
-              @tex_handle = Citrine.upload_texture_raw(@atlas_width, @atlas_height, 0x13, pixels.to_unsafe, clut.to_unsafe, 1)
-              GC.free(g_buf.to_unsafe.as(Void*))
-              GC.free(pixels.to_unsafe.as(Void*))
-              GC.free(clut.to_unsafe.as(Void*))
             end
+            GC.free(hdr.to_unsafe.as(Void*))
           end
 
           def valid? : Bool
             @tex_handle > 0 && @glyph_count > 0
+          end
+
+          def loaded? : Bool
+            @tex_handle > 0 && @glyph_count > 0
+          end
+
+          def scaled_line_height(target_size : Int32 = @size) : Int32
+            return target_size if @size <= 0
+            ((@line_height.to_f32 * target_size.to_f32) / @size.to_f32 + 0.5_f32).to_i32
+          end
+
+          def measure_slice(text : String, start_i : Int32, end_i : Int32, target_size : Int32 = @size) : Int32
+            return 0 if end_i <= start_i || @size <= 0
+            scale = target_size.to_f32 / @size.to_f32
+            cur_w = 0.0_f32
+            i = start_i
+            while i < end_i
+              c = text.byte_at(i).to_i32
+              if c >= 32 && c < 128
+                base = c << 3
+                adv = @table[base] != 0 ? @table[base + 7] : (@size // 2)
+                cur_w += adv.to_f32 * scale
+              end
+              i += 1
+            end
+            (cur_w + 0.5_f32).to_i32
+          end
+
+          def line_count(text : String) : Int32
+            n = text.bytesize
+            return 0 if n == 0
+            cnt = 1
+            i = 0
+            while i < n
+              cnt += 1 if text.byte_at(i) == 10_u8
+              i += 1
+            end
+            cnt
           end
 
           def measure(text : String, target_size : Int32 = @size) : Int32
@@ -815,11 +1008,11 @@ module Citrine
             i = 0
             n = text.bytesize
             while i < n
-              c = text.byte_at(i)
+              c = text.byte_at(i).to_i32
               if c == 10
                 max_w = cur_w if cur_w > max_w
                 cur_w = 0.0_f32
-              elsif c >= 0 && c < 128
+              elsif c >= 32 && c < 128
                 base = c << 3
                 adv = @table[base] != 0 ? @table[base + 7] : (@size // 2)
                 cur_w += adv.to_f32 * scale
@@ -827,48 +1020,248 @@ module Citrine
               i += 1
             end
             max_w = cur_w if cur_w > max_w
-            max_w.to_i32
+            (max_w + 0.5_f32).to_i32
           end
 
           def draw(text : String, x : Int32, y : Int32, size : Int32 = @size, color : Color = Color::White) : Nil
-            return if @tex_handle <= 0 || text.bytesize == 0 || @size <= 0
+            draw_aligned(text, x, y, size, color, 0, 0)
+          end
+
+          # Zero-allocation multi-line aligned glyph renderer (`align`: 0 = left at `x`, 1 = centered on `x`, 2 = right at `x`).
+          def draw_aligned(
+            text : String,
+            x : Int32,
+            y : Int32,
+            size : Int32 = @size,
+            color : Color = Color::White,
+            align : Int32 = 0,
+            extra_line_gap : Int32 = 0
+          ) : Nil
+            return if text.bytesize == 0 || color.a == 0_u8
+            if @tex_handle <= 0 || @size <= 0
+              dx_fb = align == 1 ? (x - (text.bytesize * 6)) : (align == 2 ? (x - text.bytesize * 12) : x)
+              Citrine.draw_text(text, dx_fb, y, size, color)
+              return nil
+            end
             scale = size.to_f32 / @size.to_f32
-            start_x = x.to_f32
-            pen_x = start_x
+            line_step = (@line_height.to_f32 * scale + extra_line_gap.to_f32)
             pen_y = y.to_f32
-            line_step = size.to_f32 * 1.2_f32
-            i = 0
             n = text.bytesize
-            while i < n
-              c = text.byte_at(i)
-              if c == 10
-                pen_x = start_x
-                pen_y += line_step
-              elsif c >= 0 && c < 128
-                base = c << 3
-                if @table[base] != 0
-                  sx = @table[base + 1]
-                  sy = @table[base + 2]
-                  gw = @table[base + 3]
-                  gh = @table[base + 4]
-                  xo = @table[base + 5]
-                  yo = @table[base + 6]
-                  xa = @table[base + 7]
-                  if c != 32 && gw > 0 && gh > 0
-                    dx = (pen_x + xo.to_f32 * scale).to_i32
-                    dy = (pen_y + yo.to_f32 * scale).to_i32
-                    dw = (gw.to_f32 * scale + 0.5_f32).to_i32
-                    dh = (gh.to_f32 * scale + 0.5_f32).to_i32
-                    dw = 1 if dw < 1
-                    dh = 1 if dh < 1
-                    Citrine.draw_texture_pro(@tex_handle, sx, sy, gw, gh, dx, dy, dw, dh, 0.0_f32, 0.0_f32, 0.0_f32, color, 0)
+            line_start = 0
+
+            while line_start <= n
+              line_end = line_start
+              while line_end < n && text.byte_at(line_end) != 10_u8
+                line_end += 1
+              end
+
+              if line_end > line_start
+                lw = align == 0 ? 0 : measure_slice(text, line_start, line_end, size)
+                pen_x = if align == 1
+                          (x - lw // 2).to_f32
+                        elsif align == 2
+                          (x - lw).to_f32
+                        else
+                          x.to_f32
+                        end
+
+                i = line_start
+                while i < line_end
+                  c = text.byte_at(i).to_i32
+                  if c >= 32 && c < 128
+                    base = c << 3
+                    if @table[base] != 0
+                      sx = @table[base + 1]
+                      sy = @table[base + 2]
+                      gw = @table[base + 3]
+                      gh = @table[base + 4]
+                      xo = @table[base + 5]
+                      yo = @table[base + 6]
+                      xa = @table[base + 7]
+                      if c != 32 && gw > 0 && gh > 0
+                        dx = (pen_x + xo.to_f32 * scale + 0.5_f32).to_i32
+                        dy = (pen_y + yo.to_f32 * scale + 0.5_f32).to_i32
+                        dw = (gw.to_f32 * scale + 0.5_f32).to_i32
+                        dh = (gh.to_f32 * scale + 0.5_f32).to_i32
+                        dw = 1 if dw < 1
+                        dh = 1 if dh < 1
+                        Citrine.draw_texture_pro(@tex_handle, sx, sy, gw, gh, dx, dy, dw, dh, 0.0_f32, 0.0_f32, 0.0_f32, color, 0)
+                      end
+                      pen_x += xa.to_f32 * scale
+                    else
+                      pen_x += (@size // 2).to_f32 * scale
+                    end
                   end
-                  pen_x += xa.to_f32 * scale
-                else
-                  pen_x += (@size // 2).to_f32 * scale
+                  i += 1
                 end
               end
-              i += 1
+
+              break if line_end >= n
+              pen_y += line_step
+              line_start = line_end + 1
+            end
+            nil
+          end
+
+          # Draws centered text rotated around `(cx, cy)` by `angle_deg` degrees using GS hardware rotated quads.
+          def draw_rotated(
+            text : String,
+            cx : Int32,
+            cy : Int32,
+            angle_deg : Float32,
+            size : Int32 = @size,
+            color : Color = Color::White
+          ) : Nil
+            return if @tex_handle <= 0 || text.bytesize == 0 || @size <= 0 || color.a == 0_u8
+            scale = size.to_f32 / @size.to_f32
+            line_step = @line_height.to_f32 * scale
+            total_lines = line_count(text)
+            total_h = total_lines.to_f32 * line_step
+            local_y = -total_h * 0.5_f32
+            n = text.bytesize
+            line_start = 0
+
+            while line_start <= n
+              line_end = line_start
+              while line_end < n && text.byte_at(line_end) != 10_u8
+                line_end += 1
+              end
+
+              if line_end > line_start
+                lw = measure_slice(text, line_start, line_end, size).to_f32
+                local_x = -lw * 0.5_f32
+                i = line_start
+                while i < line_end
+                  c = text.byte_at(i).to_i32
+                  if c >= 32 && c < 128
+                    base = c << 3
+                    if @table[base] != 0
+                      sx = @table[base + 1]
+                      sy = @table[base + 2]
+                      gw = @table[base + 3]
+                      gh = @table[base + 4]
+                      xo = @table[base + 5]
+                      yo = @table[base + 6]
+                      xa = @table[base + 7]
+                      if c != 32 && gw > 0 && gh > 0
+                        dw = (gw.to_f32 * scale + 0.5_f32).to_i32
+                        dh = (gh.to_f32 * scale + 0.5_f32).to_i32
+                        dw = 1 if dw < 1
+                        dh = 1 if dh < 1
+                        ox = -(local_x + xo.to_f32 * scale)
+                        oy = -(local_y + yo.to_f32 * scale)
+                        Citrine.draw_texture_pro(@tex_handle, sx, sy, gw, gh, cx, cy, dw, dh, angle_deg, ox, oy, color, 0)
+                      end
+                      local_x += xa.to_f32 * scale
+                    else
+                      local_x += (@size // 2).to_f32 * scale
+                    end
+                  end
+                  i += 1
+                end
+              end
+
+              break if line_end >= n
+              local_y += line_step
+              line_start = line_end + 1
+            end
+            nil
+          end
+
+          # Per-character smooth HSV rainbow text renderer (`align`: 0 = left, 1 = centered, 2 = right).
+          def draw_rainbow(
+            text : String,
+            x : Int32,
+            y : Int32,
+            size : Int32 = @size,
+            time : Float32 = 0.0_f32,
+            alpha : UInt8 = 255_u8,
+            align : Int32 = 0,
+            freq : Float32 = 0.08_f32,
+            speed : Float32 = 0.85_f32
+          ) : Nil
+            return if @tex_handle <= 0 || text.bytesize == 0 || @size <= 0 || alpha == 0_u8
+            scale = size.to_f32 / @size.to_f32
+            line_step = @line_height.to_f32 * scale
+            pen_y = y.to_f32
+            n = text.bytesize
+            line_start = 0
+            char_idx = 0
+
+            while line_start <= n
+              line_end = line_start
+              while line_end < n && text.byte_at(line_end) != 10_u8
+                line_end += 1
+              end
+
+              if line_end > line_start
+                lw = align == 0 ? 0 : measure_slice(text, line_start, line_end, size)
+                pen_x = if align == 1
+                          (x - lw // 2).to_f32
+                        elsif align == 2
+                          (x - lw).to_f32
+                        else
+                          x.to_f32
+                        end
+
+                i = line_start
+                while i < line_end
+                  c = text.byte_at(i).to_i32
+                  if c >= 32 && c < 128
+                    base = c << 3
+                    if @table[base] != 0
+                      sx = @table[base + 1]
+                      sy = @table[base + 2]
+                      gw = @table[base + 3]
+                      gh = @table[base + 4]
+                      xo = @table[base + 5]
+                      yo = @table[base + 6]
+                      xa = @table[base + 7]
+                      if c != 32 && gw > 0 && gh > 0
+                        hue = (time * speed + char_idx.to_f32 * freq) * 6.0_f32
+                        h_fl = hue.floor
+                        hue -= (h_fl - (h_fl.to_i32 // 6 * 6).to_f32)
+                        while hue >= 6.0_f32
+                          hue -= 6.0_f32
+                        end
+                        while hue < 0.0_f32
+                          hue += 6.0_f32
+                        end
+                        sec = hue.to_i32
+                        f = hue - sec.to_f32
+                        # sat = 0.80, val = 1.0 -> min_c = 51, span = 204
+                        up = (51.0_f32 + 204.0_f32 * f).to_i32.clamp(51, 255).to_u8
+                        dn = (255.0_f32 - 204.0_f32 * f).to_i32.clamp(51, 255).to_u8
+                        col = case sec
+                              when 0 then Color.new(255_u8, up, 51_u8, alpha)
+                              when 1 then Color.new(dn, 255_u8, 51_u8, alpha)
+                              when 2 then Color.new(51_u8, 255_u8, up, alpha)
+                              when 3 then Color.new(51_u8, dn, 255_u8, alpha)
+                              when 4 then Color.new(up, 51_u8, 255_u8, alpha)
+                              else        Color.new(255_u8, 51_u8, dn, alpha)
+                              end
+
+                        dx = (pen_x + xo.to_f32 * scale + 0.5_f32).to_i32
+                        dy = (pen_y + yo.to_f32 * scale + 0.5_f32).to_i32
+                        dw = (gw.to_f32 * scale + 0.5_f32).to_i32
+                        dh = (gh.to_f32 * scale + 0.5_f32).to_i32
+                        dw = 1 if dw < 1
+                        dh = 1 if dh < 1
+                        Citrine.draw_texture_pro(@tex_handle, sx, sy, gw, gh, dx, dy, dw, dh, 0.0_f32, 0.0_f32, 0.0_f32, col, 0)
+                      end
+                      pen_x += xa.to_f32 * scale
+                    else
+                      pen_x += (@size // 2).to_f32 * scale
+                    end
+                  end
+                  char_idx += 1
+                  i += 1
+                end
+              end
+
+              break if line_end >= n
+              pen_y += line_step
+              line_start = line_end + 1
             end
             nil
           end
@@ -878,10 +1271,8 @@ module Citrine
               Citrine.unload_texture(@tex_handle)
               @tex_handle = 0
             end
-            if @glyph_count > 0
-              GC.free(@table.as(Void*))
-              @glyph_count = 0
-            end
+            GC.free(@table.as(Void*))
+            @glyph_count = 0
             nil
           end
         end

@@ -1276,7 +1276,12 @@ module Citrine
             emitter.label(lbl)
           end
 
-          # QW1: TEX1_1 (0x14) -> 0x60 if bilinear flag set, 0x40 (MMIN=LINEAR) when downscaling, else 0x00
+          # QW1: TEX1_1 (0x14) -> 0x00 if force_nearest active; else 0x60 if bilinear flag set, 0x40 when downscaling, else 0x00
+          emitter.li(T1, Citrine::Runtime::MemoryMap::GL_STATE_BSS_BASE)
+          emitter.lw(T1, 0x6C, T1)
+          emitter.move(T2, ZERO)
+          emitter.bnez(T1, "gt_dt_tex1_st")
+          emitter.nop
           emitter.lw(T1, 0, S2)
           emitter.andi(T1, T1, 4)
           emitter.bnez(T1, "gt_dt_tex1_full")

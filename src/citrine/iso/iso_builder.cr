@@ -1,5 +1,6 @@
 require "file_utils"
 require "./elf_builder"
+require "./overlay_builder"
 require "./sound_irx_builder"
 require "./citrine_io_irx_builder"
 require "./pak_builder"
@@ -207,6 +208,34 @@ module Citrine
         boot_screen: boot_screen
       )
 
+      # Compile & package any registered dynamic MIPS R5900 code overlays (COV1) against resident CITRINE.ELF symbols
+      cbc_profile = Citrine::ISO::ProgramProfile.from_cbc(cbc_bytes)
+      merged_overlays = Hash(String, Citrine::ISO::OverlaySpec).new
+      manifest.overlays.each do |ov|
+        merged_overlays[ov.target_name.downcase] = ov
+      end
+      cbc_profile.overlay_specs.each do |(oid, otgt, osrc)|
+        clean_t = otgt.gsub('\\', '/').lstrip('/')
+        merged_overlays[clean_t.downcase] ||= Citrine::ISO::OverlaySpec.new(oid, clean_t, osrc)
+      end
+
+      unless merged_overlays.empty?
+        host_syms = extract_elf_symbols(elf_data)
+        if host_syms.empty?
+          host_syms = ElfBuilder.last_host_labels
+        end
+        merged_overlays.values.sort_by(&.id).each do |ov_spec|
+          next if extra_files.keys.any? { |k| k.downcase == ov_spec.target_name.downcase }
+          built_ovl = Citrine::ISO::OverlayBuilder.build(
+            ov_spec.id,
+            ov_spec.target_name,
+            ov_spec.source_path,
+            host_syms
+          )
+          extra_files[ov_spec.target_name] = built_ovl.bytes
+        end
+      end
+
       system_cnf = "BOOT2 = cdrom0:\\CITRINE.ELF;1\r\nVER = 1.00\r\nVMODE = NTSC\r\n".to_slice
 
       # Plan non-system assets (zones, GTA-style replicas, default ASSETS.PAK, side_by_side LBA order, and loose files)
@@ -398,6 +427,9 @@ module Citrine
         replica_count: replica_count,
         replica_bytes: replica_bytes
       )
+      if manifest.require_contiguous_zones || manifest.zones.any?(&.contiguous)
+        @@last_layout_report.not_nil!.verify_contiguous_zones!(manifest)
+      end
 
       # Write ISO9660 image
       FileUtils.mkdir_p(File.dirname(output_path))
@@ -677,6 +709,58 @@ module Citrine
       if name_bytes.size.even?
         io.write_byte(0_u8)
       end
+    end
+
+    # Extracts global function symbols directly from `CITRINE.ELF`'s `.symtab` + `.strtab` sections
+    # so `OverlayBuilder` always links against the exact `elf_data` addresses placed on the ISO.
+    private def extract_elf_symbols(elf_bytes : Bytes) : Hash(String, UInt32)
+      syms = Hash(String, UInt32).new
+      return syms if elf_bytes.size < 52
+      return syms unless elf_bytes[0, 4] == Bytes[0x7F, 0x45, 0x4C, 0x46]
+
+      shoff = IO::ByteFormat::LittleEndian.decode(UInt32, elf_bytes[32, 4]).to_i32
+      shentsize = IO::ByteFormat::LittleEndian.decode(UInt16, elf_bytes[46, 2]).to_i32
+      shnum = IO::ByteFormat::LittleEndian.decode(UInt16, elf_bytes[48, 2]).to_i32
+      return syms if shoff <= 0 || shentsize < 40 || shoff + shnum * shentsize > elf_bytes.size
+
+      symtab_off = 0
+      symtab_sz = 0
+      strtab_idx = -1
+
+      shnum.times do |i|
+        base = shoff + i * shentsize
+        sh_type = IO::ByteFormat::LittleEndian.decode(UInt32, elf_bytes[base + 4, 4])
+        if sh_type == 2_u32 # SHT_SYMTAB
+          symtab_off = IO::ByteFormat::LittleEndian.decode(UInt32, elf_bytes[base + 16, 4]).to_i32
+          symtab_sz = IO::ByteFormat::LittleEndian.decode(UInt32, elf_bytes[base + 20, 4]).to_i32
+          strtab_idx = IO::ByteFormat::LittleEndian.decode(UInt32, elf_bytes[base + 24, 4]).to_i32
+          break
+        end
+      end
+
+      return syms if symtab_off <= 0 || symtab_sz <= 0 || strtab_idx < 0 || strtab_idx >= shnum
+      str_base = shoff + strtab_idx * shentsize
+      str_off = IO::ByteFormat::LittleEndian.decode(UInt32, elf_bytes[str_base + 16, 4]).to_i32
+      str_sz = IO::ByteFormat::LittleEndian.decode(UInt32, elf_bytes[str_base + 20, 4]).to_i32
+      return syms if str_off <= 0 || str_off + str_sz > elf_bytes.size || symtab_off + symtab_sz > elf_bytes.size
+
+      pos = symtab_off
+      limit = symtab_off + symtab_sz
+      while pos + 16 <= limit
+        st_name = IO::ByteFormat::LittleEndian.decode(UInt32, elf_bytes[pos, 4]).to_i32
+        st_val = IO::ByteFormat::LittleEndian.decode(UInt32, elf_bytes[pos + 4, 4])
+        if st_name > 0 && st_name < str_sz && st_val > 0_u32
+          s_start = str_off + st_name
+          nul = elf_bytes[s_start, str_sz - st_name].index(0_u8) || 0
+          if nul > 0
+            name = String.new(elf_bytes[s_start, nul])
+            syms[name] = st_val
+          end
+        end
+        pos += 16
+      end
+
+      syms
     end
 
     private def write_cue_sheet(output_path : String, audio_tracks : Array(String))

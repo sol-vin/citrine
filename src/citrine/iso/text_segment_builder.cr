@@ -125,9 +125,9 @@ module Citrine
         emitter.ori(T1, T1, 0x8080)
         emitter.sw(T1, MemoryMap::SPRAM_ANALOG_NEUTRAL, T0)
 
-        # Enable COP1 FPU in COP0 Status (CU1 = bit 29 = 0x20000000)
+        # Enable COP1 FPU (CU1 = bit 29) and COP2 VU0 Macro Mode (CU2 = bit 30) in COP0 Status (0x60000000)
         emitter.emit((0x10_u32 << 26) | (0_u32 << 21) | (8_u32 << 16) | (12_u32 << 11))
-        emitter.lui(T1, 0x2000)
+        emitter.lui(T1, 0x6000)
         emitter.or_(T0, T0, T1)
         emitter.emit((0x10_u32 << 26) | (4_u32 << 21) | (8_u32 << 16) | (12_u32 << 11))
         emitter.nop
@@ -297,6 +297,9 @@ module Citrine
             [16, 20, 24, 28, 36, 40, 44, 48].each do |off|
               emitter.sw(ZERO, off, T0)
             end
+            emitter.li(T1, 0x80808080_u32)
+            emitter.sw(T1, MemoryMap::SPRAM_ANALOG_NEUTRAL, T0)
+            emitter.sw(T1, MemoryMap::SPRAM_PAD2_ANALOG, T0)
 
             emitter.li(A0, @rodata.entering_main_addr)
             emitter.call("debug_puts")

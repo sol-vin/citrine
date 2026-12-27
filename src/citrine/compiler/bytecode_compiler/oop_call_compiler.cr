@@ -366,8 +366,8 @@ module Citrine
         base_cls_info : ClassInfo? = nil
         exp_args_probe = node.args.any?(&.is_a?(Crystal::Splat)) ? expand_splat_args(node.args) : node.args
         named_cnt_probe = node.named_args.try(&.size) || 0
-        if recv_type
-          clean_recv = recv_type.split("(").first.strip
+        if clean_rt = strip_nilable_type(recv_type)
+          clean_recv = clean_rt.split("(").first.strip
           clean_recv = clean_recv[2..-1] if clean_recv.starts_with?("::")
           base_cls_info = @classes[clean_recv]? || @classes[clean_recv.split("::").last]?
           curr_cls : String? = clean_recv
@@ -498,7 +498,7 @@ module Citrine
       end
 
       if prop_offset
-        addr_val = CLASS_PROP_BASE + (prop_offset.to_u32 * 4)
+        addr_val = @class_prop_base + (prop_offset.to_u32 * 4)
         if node.name.ends_with?("=") && node.args.size == 1
           val_reg = compile_node(node.args[0], allocator, instructions, fn)
           addr_reg = allocator.alloc_temp

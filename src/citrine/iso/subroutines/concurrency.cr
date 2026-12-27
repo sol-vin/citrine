@@ -103,10 +103,30 @@ module Citrine
           emitter.nop
 
           emitter.label("fib_args_done")
-          # Initial PC = citrine_func_table + (func_idx * 8)
+          # Initial PC = citrine_func_table (or active overlay func_table when A0 & 0x8000 != 0) + ((func_idx & 0x7FFF) * 8)
+          emitter.andi(T8, A0, Citrine::Runtime::MemoryMap::OVERLAY_FN_TAG_BIT.to_i32)
+          emitter.beqz(T8, "fib_host_ftab")
+          emitter.nop
+          emitter.lui(T8, (Citrine::Runtime::MemoryMap::OVERLAY_META_ADDR >> 16).to_i32)
+          emitter.lw(T9, 0x00, T8)
+          emitter.li(T7, Citrine::Runtime::MemoryMap::OVERLAY_HDR_MAGIC)
+          emitter.bne(T9, T7, "fib_no_slot")
+          emitter.nop
+          emitter.lw(T9, 0x04, T8)
+          emitter.beqz(T9, "fib_no_slot")
+          emitter.nop
+          emitter.lw(T6, 0x2C, T8) # ovl_func_table
+          emitter.andi(T7, A0, 0x7FFF)
+          emitter.sll(T7, T7, 3)
+          emitter.addu(T6, T6, T7)
+          emitter.j("fib_pc_ready")
+          emitter.nop
+
+          emitter.label("fib_host_ftab")
           emitter.la(T6, "citrine_func_table")
           emitter.sll(T7, A0, 3)
           emitter.addu(T6, T6, T7)
+          emitter.label("fib_pc_ready")
 
           emitter.la(T7, "citrine_fiber_exit")
 

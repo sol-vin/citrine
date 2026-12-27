@@ -233,7 +233,7 @@ module Citrine
         s_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
         seq_b = allocator.alloc_contiguous(2)
         instructions << Instruction.encode_abc(Opcode::Move, seq_b, s_reg, 0_u8)
-        fld_idx = recv_type.try(&.starts_with?("Slice")) == true ? 0_u16 : 2_u16 # 0(slice)=ptr, 8(arr)=data_ptr
+        fld_idx = (recv_type == "Bytes" || recv_type.try(&.starts_with?("Slice")) == true) ? 0_u16 : 2_u16 # 0(slice)=ptr, 8(arr)=data_ptr
         instructions << Instruction.encode_load_int((seq_b + 1).to_u8, fld_idx)
         instructions << Instruction.new(Instruction.call_native_raw(dest, seq_b, NativeId::ObjectGetField))
         allocator.free_temp(s_reg)
@@ -438,7 +438,7 @@ module Citrine
             return dest
           end
 
-          if clean_vtype.starts_with?("Slice")
+          if clean_vtype == "Bytes" || clean_vtype.starts_with?("Slice")
             get_op = pointer_get_op(bracket_recv_type)
             s_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
             idx_reg = compile_node(node.args[0], allocator, instructions, fn)
@@ -587,7 +587,7 @@ module Citrine
             return dest
           end
 
-          if clean_vtype.starts_with?("Slice")
+          if clean_vtype == "Bytes" || clean_vtype.starts_with?("Slice")
             set_op = case pointer_element_stride(bracket_recv_type)
                      when 1 then NativeId::PointerSetU8
                      when 2 then NativeId::PointerSetU16

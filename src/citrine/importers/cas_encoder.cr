@@ -123,11 +123,33 @@ module Citrine
                             end
 
         resampled_sound = SoundAsset.new(target_sr, config.channels, 16, resampled_samples)
-        adpcm_blocks = SoundImporter.encode_raw_blocks(resampled_sound, loop_audio: config.loop_audio)
+        raw_blocks = SoundImporter.encode_raw_blocks(resampled_sound, loop_audio: config.loop_audio)
 
-        total_blocks = (adpcm_blocks.size // 16).to_u32
+        orig_blocks = (raw_blocks.size // 16).to_u32
+        orig_samples = orig_blocks * 28_u32
+        duration_ms = ((orig_samples.to_f64 / target_sr.to_f64) * 1000.0).round.to_u32
+
+        # Pad ADPCM stream to an exact multiple of `chunk_sectors * 2048` (16 KB = 1,024 ADPCM blocks)
+        # and scrub any mid-bank End flags (`bit 0`) so SPU2 hardware double-buffering never loops mid-bank
+        # or reads past EOF into adjacent disc files.
+        chunk_bytes = Math.max(config.chunk_sectors.to_i, 1) * 2048
+        padded_size = ((Math.max(raw_blocks.size, 16) + chunk_bytes - 1) // chunk_bytes) * chunk_bytes
+        adpcm_blocks = Bytes.new(padded_size, 0_u8)
+        adpcm_blocks[0, raw_blocks.size].copy_from(raw_blocks) if raw_blocks.size > 0
+
+        total_blocks = (padded_size // 16).to_u32
         total_samples = total_blocks * 28_u32
-        duration_ms = ((total_samples.to_f64 / target_sr.to_f64) * 1000.0).round.to_u32
+        raw_block_cnt = raw_blocks.size // 16
+        (raw_block_cnt...total_blocks.to_i).each do |bi|
+          adpcm_blocks[bi * 16] = 0x0C_u8
+        end
+        total_blocks.to_i.times do |bi|
+          adpcm_blocks[bi * 16 + 1] = 0x02_u8
+        end
+        if total_blocks > 0
+          adpcm_blocks[1] = config.loop_audio ? 0x06_u8 : 0x02_u8
+          adpcm_blocks[(total_blocks.to_i - 1) * 16 + 1] = config.loop_audio ? 0x03_u8 : 0x01_u8
+        end
 
         flags = 0_u16
         flags |= 0x0001_u16 if config.loop_audio

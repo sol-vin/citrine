@@ -115,6 +115,76 @@ struct Vector3
     @y = y.to_f32
     @z = z.to_f32
   end
+
+  def self.zero : Vector3
+    Vector3.new(0.0_f32, 0.0_f32, 0.0_f32)
+  end
+
+  def self.one : Vector3
+    Vector3.new(1.0_f32, 1.0_f32, 1.0_f32)
+  end
+
+  def self.up : Vector3
+    Vector3.new(0.0_f32, 1.0_f32, 0.0_f32)
+  end
+
+  def self.down : Vector3
+    Vector3.new(0.0_f32, -1.0_f32, 0.0_f32)
+  end
+
+  def self.right : Vector3
+    Vector3.new(1.0_f32, 0.0_f32, 0.0_f32)
+  end
+
+  def self.left : Vector3
+    Vector3.new(-1.0_f32, 0.0_f32, 0.0_f32)
+  end
+
+  def self.forward : Vector3
+    Vector3.new(0.0_f32, 0.0_f32, -1.0_f32)
+  end
+
+  def self.back : Vector3
+    Vector3.new(0.0_f32, 0.0_f32, 1.0_f32)
+  end
+
+  def +(other : Vector3) : Vector3
+    Vector3.new(@x + other.x, @y + other.y, @z + other.z)
+  end
+
+  def -(other : Vector3) : Vector3
+    Vector3.new(@x - other.x, @y - other.y, @z - other.z)
+  end
+
+  def *(scalar : Number) : Vector3
+    s = scalar.to_f32
+    Vector3.new(@x * s, @y * s, @z * s)
+  end
+
+  def /(scalar : Number) : Vector3
+    s = scalar.to_f32
+    Vector3.new(@x / s, @y / s, @z / s)
+  end
+
+  def dot(other : Vector3) : Float32
+    @x * other.x + @y * other.y + @z * other.z
+  end
+
+  def cross(other : Vector3) : Vector3
+    Vector3.new(
+      @y * other.z - @z * other.y,
+      @z * other.x - @x * other.z,
+      @x * other.y - @y * other.x
+    )
+  end
+
+  def length_squared : Float32
+    @x * @x + @y * @y + @z * @z
+  end
+
+  def length : Float32
+    ::Math.sqrt(@x * @x + @y * @y + @z * @z).to_f32
+  end
 end
 
 # 3D Camera descriptor for Graphics Synthesizer perspective rendering.
@@ -286,6 +356,12 @@ struct Texture
     Texture.new(h, w, ht)
   end
 
+  # Creates a 32-bit RGBA texture directly in GS VRAM from `width * height` PS2-alpha (`0x00..0x80`) packed words.
+  def self.create_rgba32(width : Int32, height : Int32, pixels : Pointer(UInt32), bilinear : Bool = false) : Texture
+    h = Citrine.upload_texture_raw(width, height, 0, pixels, Pointer(UInt32).null, bilinear ? 1 : 0)
+    Texture.new(h, width, height)
+  end
+
   # Returns the number of free 256-byte GS VRAM blocks remaining in the texture pool (`0..7424`).
   def self.vram_free_blocks : Int32
     Citrine.texture_query(0_u32, 7)
@@ -307,7 +383,7 @@ struct Texture
     Citrine.texture_query(@handle, 5)
   end
 
-  # Draws this texture in 2D mode with optional rotation, origin anchor, scale, tint, and palette.
+  # Draws this texture in 2D mode with optional width/height, rotation, origin anchor, scale, source crop, tint, and palette.
   def draw(
     x : Number, y : Number,
     width : Number? = nil, height : Number? = nil,
@@ -322,13 +398,70 @@ struct Texture
     dest : Rect? = nil,
     palette : Palette | UInt32? = nil,
   )
-    Citrine::Draw2D.draw_texture(
-      self, x, y,
-      width: width, height: height,
-      rotation: rotation, origin: origin,
-      scale: scale, scale_y: scale_y,
-      tint: tint, flip_x: flip_x, flip_y: flip_y,
-      src: src, dest: dest, palette: palette
+    if pal = palette
+      pal_id = pal.is_a?(Palette) ? pal.handle : pal
+      Citrine.set_palette(pal_id)
+    end
+
+    sx = src ? src.x : 0.0_f32
+    sy = src ? src.y : 0.0_f32
+    sw = src ? src.width : @width.to_f32
+    sh = src ? src.height : @height.to_f32
+
+    base_w = width ? width.to_f32 : sw
+    base_h = height ? height.to_f32 : sh
+    sc_x = scale.to_f32
+    sc_y = scale_y ? scale_y.to_f32 : sc_x
+    fw = (dest ? dest.width : base_w) * sc_x
+    fh = (dest ? dest.height : base_h) * sc_y
+    dx = dest ? dest.x : x.to_f32
+    dy = dest ? dest.y : y.to_f32
+
+    ox = 0.0_f32
+    oy = 0.0_f32
+    if orig = origin
+      if orig.is_a?(Vector2)
+        ox = orig.x
+        oy = orig.y
+      elsif orig == :center
+        ox = fw * 0.5_f32
+        oy = fh * 0.5_f32
+      elsif orig == :top_center
+        ox = fw * 0.5_f32
+      elsif orig == :top_right
+        ox = fw
+      elsif orig == :center_left
+        oy = fh * 0.5_f32
+      elsif orig == :center_right
+        ox = fw
+        oy = fh * 0.5_f32
+      elsif orig == :bottom_left
+        oy = fh
+      elsif orig == :bottom_center
+        ox = fw * 0.5_f32
+        oy = fh
+      elsif orig == :bottom_right
+        ox = fw
+        oy = fh
+      end
+    end
+
+    rot = rotation.to_f32
+    if !flip_x && !flip_y && rot == 0.0_f32 && fw == sw && fh == sh
+      Citrine.draw_texture_rec(@handle, sx, sy, sw, sh, dx - ox, dy - oy, tint)
+      return
+    end
+
+    flip_flags = 0_u8
+    flip_flags |= 1_u8 if flip_x
+    flip_flags |= 2_u8 if flip_y
+
+    Citrine.draw_texture_pro(
+      @handle,
+      sx, sy, sw, sh,
+      dx, dy, fw, fh,
+      rot, ox, oy,
+      tint, flip_flags
     )
   end
 
@@ -398,20 +531,53 @@ end
 class Font
   getter path : String
   getter size : Int32
+  getter line_height : Int32
   getter atlas_width : Int32
   getter atlas_height : Int32
   getter glyph_count : Int32
   getter tex_handle : UInt32
 
-  def self.load(path : String) : Font
+  def self.load(path : String, nearest : Bool = false) : Font
+    _ = nearest
     Font.new(path)
   end
 
-  def initialize(@path : String, @size : Int32 = 16, @atlas_width : Int32 = 256, @atlas_height : Int32 = 256, @glyph_count : Int32 = 95, @tex_handle : UInt32 = 1_u32)
+  def self.default : Font
+    Font.new("", 16, 0, 0, 0, 0_u32, 20)
+  end
+
+  def initialize(
+    @path : String,
+    @size : Int32 = 16,
+    @atlas_width : Int32 = 256,
+    @atlas_height : Int32 = 256,
+    @glyph_count : Int32 = 95,
+    @tex_handle : UInt32 = 1_u32,
+    @line_height : Int32 = 20,
+  )
   end
 
   def valid? : Bool
     @tex_handle > 0_u32 && @glyph_count > 0
+  end
+
+  def loaded? : Bool
+    @tex_handle > 0_u32 && @glyph_count > 0
+  end
+
+  def scaled_line_height(target_size : Int32 = @size) : Int32
+    return target_size if @size <= 0
+    ((@line_height.to_f32 * target_size.to_f32) / @size.to_f32 + 0.5_f32).to_i32
+  end
+
+  def measure_slice(text : String, start_i : Int32, end_i : Int32, target_size : Int32 = @size) : Int32
+    len = end_i - start_i
+    len <= 0 ? 0 : (len * target_size) // 2
+  end
+
+  def line_count(text : String) : Int32
+    return 0 if text.empty?
+    text.count('\n') + 1
   end
 
   def measure(text : String, target_size : Int32 = @size) : Int32
@@ -420,6 +586,52 @@ class Font
 
   def draw(text : String, x : Number, y : Number, size : Number = @size, color : Color = Color::White) : Nil
     Citrine.draw_text(text, x.to_i32, y.to_i32, size.to_i32, color)
+    nil
+  end
+
+  def draw_aligned(
+    text : String,
+    x : Int32,
+    y : Int32,
+    size : Int32 = @size,
+    color : Color = Color::White,
+    align : Int32 = 0,
+    extra_line_gap : Int32 = 0,
+  ) : Nil
+    _ = align
+    _ = extra_line_gap
+    Citrine.draw_text(text, x, y, size, color)
+    nil
+  end
+
+  def draw_rotated(
+    text : String,
+    cx : Int32,
+    cy : Int32,
+    angle_deg : Float32,
+    size : Int32 = @size,
+    color : Color = Color::White,
+  ) : Nil
+    Citrine.draw_text_rotated(text, cx, cy, size, angle_deg, 0.0_f32, 0.0_f32, color)
+    nil
+  end
+
+  def draw_rainbow(
+    text : String,
+    x : Int32,
+    y : Int32,
+    size : Int32 = @size,
+    time : Float32 = 0.0_f32,
+    alpha : UInt8 = 255_u8,
+    align : Int32 = 0,
+    freq : Float32 = 0.08_f32,
+    speed : Float32 = 0.85_f32,
+  ) : Nil
+    _ = time
+    _ = align
+    _ = freq
+    _ = speed
+    Citrine.draw_text(text, x, y, size, Color.new(255_u8, 220_u8, 80_u8, alpha))
     nil
   end
 
@@ -566,6 +778,58 @@ module Citrine
     0_u32
   end
 
+  # Harvests a non-zero 32-bit seed from the PS2 Mechacon Real-Time Clock (sceCdReadClock),
+  # IOP 36.864 MHz GetSystemTime, EE COP0 Count, H-Blank Timer 1, GS_CSR, and SPRAM entropy pool.
+  def self.rtc_seed(force_refresh : Int32 = 0) : UInt32
+    Random::Secure.rand(UInt32) | 1_u32
+  end
+
+  # Registers a source file to be compiled into a dynamically loadable MIPS R5900 code overlay (`COV1`).
+  def self.register_overlay(id : Int32, disc_path : String, source_cr : String) : Int32
+    id
+  end
+
+  # Dynamically streams & mounts a `COV1` code overlay into `0x002C0000` (unloading any prior overlay first),
+  # synchronizes R5900 D-Cache & I-Cache, and invokes `__ovl_init(seed)`. Returns 1 on success, 0 on error.
+  def self.overlay_load(disc_path : String, seed : UInt32 = 0_u32) : Int32
+    0
+  end
+
+  # Invokes `__ovl_shutdown`, reaps overlay fibers, frees overlay GS VRAM textures, rewinds the overlay
+  # Tier-2 VM Context Arena, and wipes/traps `.ovl_text`, `.ovl_rodata`, and `.ovl_bss` from PS2 RAM.
+  def self.overlay_unload : Int32
+    0
+  end
+
+  # Dispatches an operation to the currently mounted overlay (0=step, 1=draw, 2=active_id, 3=code_bytes, 4=rodata_bytes).
+  def self.overlay_call(op : Int32) : Int32
+    0
+  end
+
+  def self.overlay_step : Int32
+    overlay_call(0)
+  end
+
+  def self.overlay_draw : Int32
+    overlay_call(1)
+  end
+
+  def self.overlay_active_id : Int32
+    overlay_call(2)
+  end
+
+  def self.overlay_loaded? : Bool
+    overlay_call(2) != 0
+  end
+
+  def self.overlay_code_bytes : Int32
+    overlay_call(3)
+  end
+
+  def self.overlay_rodata_bytes : Int32
+    overlay_call(4)
+  end
+
   # Performs an optical CDVD seek and times completion latency for entropy generation.
   def self.cdvd_seek_entropy(lba : UInt32 = 0_u32) : UInt32
     0_u32
@@ -611,6 +875,42 @@ module Citrine
 
   # Clears the active backbuffer with specified solid `color`.
   def self.clear_background(color : Color)
+  end
+
+  # Hardware PlayStation 2 Graphics Synthesizer `ALPHA_1` (`((A - B) * C >> 7) + D`) blend modes.
+  {% unless @type.has_constant?("BlendMode") %}
+    enum BlendMode : UInt8
+      Opaque      = 0 # ABE=0: Cs (solid opaque write)
+      Alpha       = 1 # ((Cs - Cd) * As >> 7) + Cd (standard source-alpha transparency)
+      Additive    = 2 # ((Cs -  0) * As >> 7) + Cd (source-alpha weighted additive light)
+      Subtractive = 3 # (( 0 - Cs) * As >> 7) + Cd (CMY subtractive filter absorption)
+      FixedMix    = 4 # ((Cs - Cd) * FIX >> 7) + Cd (hardware constant FIX X-ray mix)
+      DestAlpha   = 5 # ((Cs - Cd) * Ad >> 7) + Cd (framebuffer destination-alpha mask)
+      PureAdd     = 6 # ((Cs -  0) * 0x80 >> 7) + Cd (1.0x unattenuated pure additive)
+      Difference  = 7 # ((Cd - Cs) * As >> 7) + Cs (solarized difference / interference)
+    end
+  {% end %}
+
+  # Configures Graphics Synthesizer alpha blending mode (0=opaque, 1=alpha, 2=additive, 3=subtractive, 4=fixed, 5=dest_alpha, 6=pure_add, 7=difference).
+  def self.set_blend_mode(mode : BlendMode | Int32)
+  end
+
+  # Toggles Z-buffer write mask (`ZBUF_1.ZMSK`: true = normal Z write, false = read-only Z test for translucent 3D geometry).
+  def self.set_depth_mask(writable : Bool)
+  end
+
+  # Clears the 32-bit hardware Z-buffer (ZBUF_1 PSMZ32) and enables reversed-Z depth testing.
+  def self.clear_depth_buffer
+  end
+
+  # Submits a batched Gouraud-shaded Z-buffered 3D triangle mesh via a 32-byte SoA descriptor.
+  def self.draw_batch_3d(batch_desc_ptr : Pointer(UInt32)) : Int32
+    0
+  end
+
+  # Submits a perspective-correct STQ hardware-textured Z-buffered 3D triangle mesh with near-plane clipping.
+  def self.draw_tex_batch_3d(tex : Texture | UInt32 | Int32, batch_desc_ptr : Pointer(UInt32)) : Int32
+    0
   end
 
   # Draws a 2D rotated rectangle with custom pivot origin.
@@ -895,6 +1195,10 @@ module Citrine
 
   def self.cdvd_read_sectors(lba : Int32, count : Int32, dest_ptr : Pointer(UInt8)) : Int32
     count * 2048
+  end
+
+  def self.fs_size(path : String) : Int32
+    0
   end
 
   def self.fs_read_chunk(path : String, offset : Int32, dest_ptr : Pointer(UInt8), count : Int32) : Int32
@@ -1376,6 +1680,14 @@ module Citrine
   end
 
   class DiscZoneBuilder
+    def contiguous!(enabled : Bool = true); end
+
+    def contiguous(enabled : Bool = true); end
+
+    def overlay(id : Int32, source : String, target : String? = nil); end
+
+    def overlay(target : String); end
+
     def place(*paths : String); end
 
     def include_files(*paths : String); end
@@ -1390,6 +1702,12 @@ module Citrine
   end
 
   class DiscLayoutBuilder
+    def media(kind : Symbol | String); end
+
+    def contiguous_zones!(enabled : Bool = true); end
+
+    def contiguous_zones(enabled : Bool = true); end
+
     def pack_by_default(enabled : Bool = true); end
 
     def default_pack(name : String); end
@@ -1400,12 +1718,17 @@ module Citrine
 
     def replicate(path : String, across : Array(Symbol) | Array(String) = [] of Symbol); end
 
-    def zone(name : Symbol | String, pack : String? = nil, &block : DiscZoneBuilder -> Nil)
+    def zone(name : Symbol | String, pack : String? = nil, contiguous : Bool = false, &block : DiscZoneBuilder -> Nil)
       b = DiscZoneBuilder.new
       with b yield b
     end
 
-    def zone(name : Symbol | String, pack : String? = nil); end
+    def zone(name : Symbol | String, pack : String? = nil, contiguous : Bool = false); end
+
+    def room(name : Symbol | String, pack : String? = nil, &block : DiscZoneBuilder -> Nil)
+      b = DiscZoneBuilder.new
+      with b yield b
+    end
   end
 
   def self.disc_layout(&block : DiscLayoutBuilder -> Nil) : Nil

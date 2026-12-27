@@ -213,16 +213,24 @@ module Citrine
           (rt.to_u32 << 16) | (rd.to_u32 << 11) | (sa.to_u32 << 6) | 0x03_u32
 
           # --- COP2 / VU0 Macro Mode ---
+        when "lqc2"
+          ft = parse_vu_vf(args[0])
+          offset, base = parse_offset_base(args[1])
+          (0x36_u32 << 26) | (base.to_u32 << 21) | (ft.to_u32 << 16) | (offset & 0xFFFF).to_u32
+        when "sqc2"
+          ft = parse_vu_vf(args[0])
+          offset, base = parse_offset_base(args[1])
+          (0x3E_u32 << 26) | (base.to_u32 << 21) | (ft.to_u32 << 16) | (offset & 0xFFFF).to_u32
         when "qmfc2"
           # qmfc2 $rt, vf_s
           rt = parse_gpr(args[0])
           vs = parse_vu_vf(args[1])
-          (0x12_u32 << 26) | (rt.to_u32 << 16) | (vs.to_u32 << 11)
+          (0x12_u32 << 26) | (0x01_u32 << 21) | (rt.to_u32 << 16) | (vs.to_u32 << 11)
         when "qmtc2"
-          # qmtc2 $rt, vf_s
+          # qmtc2 $rt, vf_d
           rt = parse_gpr(args[0])
           vs = parse_vu_vf(args[1])
-          (0x12_u32 << 26) | (0x04_u32 << 21) | (rt.to_u32 << 16) | (vs.to_u32 << 11)
+          (0x12_u32 << 26) | (0x05_u32 << 21) | (rt.to_u32 << 16) | (vs.to_u32 << 11)
         when "cfc2"
           rt = parse_gpr(args[0])
           vi = parse_vu_vi(args[1])
@@ -246,6 +254,20 @@ module Citrine
           vs = parse_vu_vf(args[1])
           vt = parse_vu_vf(args[2])
           encode_vu0_macro(0x2A, vd, vs, vt, 0x0F)
+        when "vaddx.xyzw", "vaddx"
+          vd = parse_vu_vf(args[0])
+          vs = parse_vu_vf(args[1])
+          vt = parse_vu_vf(args[2])
+          encode_vu0_macro(0x00, vd, vs, vt, 0x0F)
+        when "vmulx.xyzw", "vmulx"
+          vd = parse_vu_vf(args[0])
+          vs = parse_vu_vf(args[1])
+          vt = parse_vu_vf(args[2])
+          encode_vu0_macro(0x18, vd, vs, vt, 0x0F)
+        when "vabs.xyzw", "vabs"
+          vt = parse_vu_vf(args[0])
+          vs = parse_vu_vf(args[1])
+          encode_vu0_macro(0x3D, 0x07, vs, vt, 0x0F)
         when "vmula.xyzw", "vmula"
           vs = parse_vu_vf(args[0])
           vt = parse_vu_vf(args[1])
@@ -265,6 +287,8 @@ module Citrine
           vs = parse_vu_vf(args[1])
           vt = parse_vu_vf(args[2])
           encode_vu0_macro(0x2F, vd, vs, vt, 0x0F)
+        when "vnop"
+          encode_vu0_macro(0x3F, 0x0B, 0, 0, 0x00)
         else
           raise "Citrine::MIPS::Assembler: Unrecognized assembly instruction '#{mnemonic}' in '#{line}'"
         end

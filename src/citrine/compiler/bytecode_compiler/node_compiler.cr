@@ -170,7 +170,7 @@ module Citrine
 
     private def emit_bss_slot_read(prop_key : String, allocator : RegisterAllocator, instructions : Array(Instruction)) : UInt8
       prop_offset = @class_prop_offsets[prop_key] ||= @class_prop_offsets.size
-      addr_val = CLASS_PROP_BASE + (prop_offset.to_u32 * 4)
+      addr_val = @class_prop_base + (prop_offset.to_u32 * 4)
       addr_reg = emit_int32_const_reg(addr_val.to_i32!, allocator, instructions)
       idx_reg = emit_int32_const_reg(0, allocator, instructions)
       dest = emit_native_call(NativeId::PointerGet, [addr_reg, idx_reg], allocator, instructions)
@@ -181,7 +181,7 @@ module Citrine
 
     private def emit_bss_slot_write(prop_key : String, val_reg : UInt8, allocator : RegisterAllocator, instructions : Array(Instruction), result_dest : UInt8? = nil) : UInt8
       prop_offset = @class_prop_offsets[prop_key] ||= @class_prop_offsets.size
-      addr_val = CLASS_PROP_BASE + (prop_offset.to_u32 * 4)
+      addr_val = @class_prop_base + (prop_offset.to_u32 * 4)
       addr_reg = emit_int32_const_reg(addr_val.to_i32!, allocator, instructions)
       idx_reg = emit_int32_const_reg(0, allocator, instructions)
       out = emit_native_call(NativeId::PointerSet, [addr_reg, idx_reg, val_reg], allocator, instructions, result_dest)

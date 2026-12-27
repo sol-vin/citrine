@@ -15,13 +15,15 @@ module Citrine
 
       # Harvester reading unsynchronized hardware counters and controller jitter
       def self.harvest_entropy : UInt32
-        # 0. Live SPRAM entropy pool (0x700000E0) continuously updated by EndDrawing & pad poll
+        # 0. Live PS2 Mechacon Real-Time Clock + IOP GetSystemTime + SPRAM entropy pool
+        rtc_val = Citrine.rtc_seed(0)
         pool_ptr = Pointer(UInt32).new(0x700000E0_u32)
         spram_val = pool_ptr[0]
         if spram_val == 0_u32
           seed_ptr = Pointer(UInt32).new(0x70000034_u32)
           spram_val = seed_ptr[0]
         end
+        frame_val = Pointer(UInt32).new(0x70000004_u32)[0]
 
         # 1. SPRAM Controller button & analog jitter (0x70000010, 0x70000018)
         pad_ptr = Pointer(UInt32).new(0x70000010_u32)
@@ -41,7 +43,7 @@ module Citrine
         cdvd_jitter = ((tick ^ (tick >> 13)) & 0xFFFF_u32) &* 1103515245_u32
 
         # Combine all physical entropy sources
-        raw_sample = spram_val ^ cpu_cycles ^ pad_jitter ^ (edge_jitter << 16) ^ cdvd_jitter ^ tick
+        raw_sample = rtc_val ^ spram_val ^ frame_val ^ cpu_cycles ^ pad_jitter ^ (edge_jitter << 16) ^ cdvd_jitter ^ tick
 
         # Non-linear cryptographic bit diffusion (SplitMix32 permutation)
         z = @@entropy_pool &+ raw_sample &+ 0x9E3779B9_u32

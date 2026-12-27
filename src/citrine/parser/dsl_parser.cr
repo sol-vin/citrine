@@ -77,6 +77,8 @@ module Citrine
 
     private def process_top_level(node : Crystal::ASTNode, program : ParsedProgram, namespace : Array(String) = [] of String)
       case node
+      when Crystal::VisibilityModifier
+        process_top_level(node.exp, program, namespace)
       when Crystal::Expressions
         i = 0
         while i < node.expressions.size

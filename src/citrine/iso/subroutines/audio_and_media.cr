@@ -199,7 +199,8 @@ module Citrine
           emitter.jr(RA)
           emitter.addiu(SP, SP, 48)
         when "Citrine_SpuVoiceControl"
-          # A0=voice(1..23), A1=op(0=stop,1=play), A2=spu_addr, A3=loop_addr, 16(SP)=pitch, 20(SP)=vol -> V0=1/0
+          # Raw voice mode: A0=voice(1..23), A1=op(0=stop,1=play,2=vol,3=pitch), A2=spu_addr, A3=loop_addr, 16(SP)=pitch, 20(SP)=vol
+          # Handle mode:    A0=sfx_handle(0x4001..0x4040), A1=2(set_vol 0..255 in A2) or A1=3(set_pitch mult_f32_or_reg in A2)
           emitter.addiu(SP, SP, -48)
           emitter.sw(RA, 44, SP)
           emitter.sw(S0, 40, SP)
@@ -208,6 +209,74 @@ module Citrine
           emitter.sw(A2, 28, SP)
           emitter.sw(A3, 24, SP)
 
+          # Check if A0 is an SFX handle (0x4001..0x4040) for per-handle volume/pitch updates
+          emitter.addiu(T0, A0, -(SPU_SFX_HANDLE_TAG + 1))
+          emitter.sltiu(T1, T0, 64)
+          emitter.beqz(T1, "spuv_raw_voice")
+          emitter.nop
+
+          emitter.sll(T0, T0, 4)
+          emitter.lui(T1, PERIPH_UPPER)
+          emitter.li(T2, 0xCC00)
+          emitter.addu(T2, T1, T2)
+          emitter.addu(T0, T2, T0) # slot_ptr
+          emitter.lw(T3, 0, T0)
+          emitter.beqz(T3, "spuv_fail")
+          emitter.nop
+
+          emitter.ori(T4, ZERO, 2)
+          emitter.bne(A1, T4, "spuv_chk_hpitch")
+          emitter.nop
+          # op == 2: set handle volume (0..255 in A2)
+          emitter.move(T5, A2)
+          emitter.bgez(T5, "spuv_vlo_ok"); emitter.nop; emitter.move(T5, ZERO); emitter.label("spuv_vlo_ok")
+          emitter.slti(T6, T5, 256); emitter.bnez(T6, "spuv_vhi_ok"); emitter.nop; emitter.ori(T5, ZERO, 255); emitter.label("spuv_vhi_ok")
+          emitter.sb(T5, 11, T0)  # store cur_vol (0..255)
+          emitter.lbu(T7, 10, T0) # last_voice
+          emitter.blez(T7, "spuv_ok_fast")
+          emitter.nop
+          emitter.sw(T7, 36, SP) # voice = last_voice
+          emitter.sll(T8, T5, 6); emitter.srl(T9, T5, 2); emitter.or_(T8, T8, T9)
+          emitter.sw(T8, 68, SP) # vol = 0..0x3FFF
+          emitter.j("spuv_raw_voice")
+          emitter.nop
+
+          emitter.label("spuv_chk_hpitch")
+          emitter.ori(T4, ZERO, 3)
+          emitter.bne(A1, T4, "spuv_fail")
+          emitter.nop
+          # op == 3: set handle pitch (IEEE-754 float multiplier or raw pitch_reg in A2)
+          emitter.lhu(T5, 12, T0) # base_pitch_reg
+          emitter.lui(T6, 0x0080)
+          emitter.sltu(T7, A2, T6)
+          emitter.bnez(T7, "spuv_p_raw")
+          emitter.nop
+          emitter.mtc1(T5, F1); emitter.cvt_s_w(F1, F1)
+          emitter.mtc1(A2, F2)
+          emitter.mul_s(F1, F1, F2)
+          emitter.cvt_w_s(F1, F1); emitter.mfc1(T5, F1)
+          emitter.j("spuv_p_clamp")
+          emitter.nop
+          emitter.label("spuv_p_raw")
+          emitter.move(T5, A2)
+          emitter.label("spuv_p_clamp")
+          emitter.slti(T6, T5, 64); emitter.beqz(T6, "spuv_plo_ok"); emitter.nop; emitter.ori(T5, ZERO, 64); emitter.label("spuv_plo_ok")
+          emitter.li(T6, 0x3FFF); emitter.slt(T7, T6, T5); emitter.beqz(T7, "spuv_phi_ok"); emitter.nop; emitter.move(T5, T6); emitter.label("spuv_phi_ok")
+          emitter.sh(T5, 8, T0)   # cur_pitch_reg
+          emitter.lbu(T7, 10, T0) # last_voice
+          emitter.blez(T7, "spuv_ok_fast")
+          emitter.nop
+          emitter.sw(T7, 36, SP) # voice = last_voice
+          emitter.sw(T5, 64, SP) # pitch = cur_pitch_reg
+          emitter.j("spuv_raw_voice")
+          emitter.nop
+
+          emitter.label("spuv_ok_fast")
+          emitter.ori(V0, ZERO, 1)
+          emitter.j("spuv_ret")
+          emitter.nop
+
+          emitter.label("spuv_raw_voice")
           emitter.call("cio_ensure_cio")
           emitter.beqz(V0, "spuv_fail")
           emitter.nop
@@ -425,14 +494,13 @@ module Citrine
           emitter.lw(T3, 52, SP) # loop_flag
           emitter.sw(T1, 0, S2)
           emitter.sw(T2, 4, S2)
-          emitter.sh(S5, 8, S2)
-          emitter.sh(ZERO, 10, S2)
-          emitter.move(T4, ZERO)
-          emitter.beqz(T3, "lsnd_st_loop")
-          emitter.nop
-          emitter.move(T4, T1)
-          emitter.label("lsnd_st_loop")
-          emitter.sw(T4, 12, S2)
+          emitter.sh(S5, 8, S2)    # cur_pitch_reg
+          emitter.sb(ZERO, 10, S2) # last_voice = 0
+          emitter.ori(T4, ZERO, 255)
+          emitter.sb(T4, 11, S2) # cur_vol = 255
+          emitter.sh(S5, 12, S2) # base_pitch_reg
+          emitter.sltu(T4, ZERO, T3)
+          emitter.sh(T4, 14, S2) # is_loop (0 or 1)
 
           emitter.move(A0, S6)
           emitter.call("Citrine_PointerFree")
@@ -480,7 +548,7 @@ module Citrine
           emitter.beqz(T3, "usnd_fail")
           emitter.nop
 
-          emitter.lhu(A0, 10, S0) # last_voice
+          emitter.lbu(A0, 10, S0) # last_voice
           emitter.blez(A0, "usnd_reclaim")
           emitter.nop
           emitter.move(A1, ZERO) # stop
@@ -492,37 +560,37 @@ module Citrine
 
           emitter.label("usnd_reclaim")
           emitter.lui(T1, PERIPH_UPPER)
-          emitter.lw(T3, 0, S0) # spu_addr
-          emitter.lw(T4, 4, S0) # aligned_size
-          emitter.addu(T5, T3, T4)
-          emitter.lw(T6, 0x0130, T1)
-          emitter.bne(T5, T6, "usnd_clr_slot")
-          emitter.nop
-          emitter.sw(T3, 0x0130, T1) # LIFO bump reclaim!
-
-          emitter.label("usnd_clr_slot")
           emitter.sw(ZERO, 0, S0)
           emitter.sw(ZERO, 4, S0)
           emitter.sw(ZERO, 8, S0)
           emitter.sw(ZERO, 12, S0)
 
-          # If all 64 slots are now free, reset cursor cleanly to SPU_SFX_POOL_BASE
+          # Recompute spu_sfx_next_addr as max(SPU_SFX_POOL_BASE, max(spu_addr + aligned_size))
+          # across all 64 slots so FIFO or arbitrary-order room sound unloading reclaims 100%
+          # of transient room SPU2 RAM even while persistent boot sounds remain resident!
+          emitter.li(T6, SPU_SFX_POOL_BASE)
           emitter.li(T2, 0xCC00)
           emitter.addu(T2, T1, T2)
           emitter.ori(T3, ZERO, 64)
-          emitter.label("usnd_chk_empty")
-          emitter.blez(T3, "usnd_reset_all")
+          emitter.label("usnd_max_scan")
+          emitter.blez(T3, "usnd_store_max")
           emitter.nop
           emitter.lw(T4, 0, T2)
-          emitter.bnez(T4, "usnd_ok")
+          emitter.beqz(T4, "usnd_max_next")
           emitter.nop
+          emitter.lw(T5, 4, T2)
+          emitter.addu(T4, T4, T5)
+          emitter.sltu(T7, T6, T4)
+          emitter.beqz(T7, "usnd_max_next")
+          emitter.nop
+          emitter.move(T6, T4)
+          emitter.label("usnd_max_next")
           emitter.addiu(T2, T2, 16)
           emitter.addiu(T3, T3, -1)
-          emitter.j("usnd_chk_empty")
+          emitter.j("usnd_max_scan")
           emitter.nop
-          emitter.label("usnd_reset_all")
-          emitter.li(T4, SPU_SFX_POOL_BASE)
-          emitter.sw(T4, 0x0130, T1)
+          emitter.label("usnd_store_max")
+          emitter.sw(T6, 0x0130, T1)
 
           emitter.label("usnd_ok")
           emitter.ori(V0, ZERO, 1)
@@ -576,13 +644,21 @@ module Citrine
           emitter.divu(T3, T5)
           emitter.mfhi(A0)
           emitter.addiu(A0, A0, 2) # voice 2..21
-          emitter.sh(A0, 10, S0)   # remember last_voice
+          emitter.sb(A0, 10, S0)   # remember last_voice (u8 at +10, preserving cur_vol at +11!)
 
           emitter.ori(A1, ZERO, 1) # op = PLAY
-          emitter.lw(A3, 12, S0)   # loop_addr
-          emitter.lhu(T6, 8, S0)   # pitch_reg
+          emitter.move(A3, ZERO)
+          emitter.lhu(T6, 14, S0) # is_loop
+          emitter.beqz(T6, "psnd_loop_rdy")
+          emitter.nop
+          emitter.move(A3, A2) # loop_addr = spu_addr
+          emitter.label("psnd_loop_rdy")
+          emitter.lhu(T6, 8, S0) # cur_pitch_reg
           emitter.sw(T6, 16, SP)
-          emitter.ori(T6, ZERO, 0x3FFF)
+          emitter.lbu(T6, 11, S0) # cur_vol (0..255) -> 0..0x3FFF
+          emitter.sll(T7, T6, 6)
+          emitter.srl(T8, T6, 2)
+          emitter.or_(T6, T7, T8)
           emitter.sw(T6, 20, SP)
           emitter.call("Citrine_SpuVoiceControl")
           emitter.j("psnd_ret")
@@ -637,9 +713,9 @@ module Citrine
           emitter.nop
           emitter.ori(T1, ZERO, 32768)
           emitter.label("psnd_cas_sz_ok")
-          emitter.li(T2, 32767)
+          emitter.li(T2, 16383)
           emitter.addu(T1, T1, T2)
-          emitter.srl(A1, T1, 15)  # num_banks = ceil(adpcm_bytes / 32768)
+          emitter.srl(A1, T1, 14)  # num_banks = ceil(adpcm_bytes / 16384) (CasConfig 8-sector 16 KB banks!)
           emitter.addiu(A0, S1, 1) # ADPCM starts at disc_lba + 1!
           emitter.call("Citrine_AudioPlayLbaStream")
           emitter.j("psnd_ret")
@@ -684,10 +760,10 @@ module Citrine
           emitter.li(T2, 0xCC00)
           emitter.addu(T2, T1, T2)
           emitter.addu(T0, T2, T0)
-          emitter.lhu(A0, 10, T0) # last_voice
+          emitter.lbu(A0, 10, T0) # last_voice
           emitter.blez(A0, "stsnd_done")
           emitter.nop
-          emitter.sh(ZERO, 10, T0)
+          emitter.sb(ZERO, 10, T0)
           emitter.move(A1, ZERO)
           emitter.move(A2, ZERO)
           emitter.move(A3, ZERO)
