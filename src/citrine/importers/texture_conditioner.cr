@@ -173,6 +173,16 @@ module Citrine
         p
       end
 
+      # Smallest power-of-two `>= val` clamped to `[min_dim, max_dim]` so pixel-art textures never round down.
+      def self.ceil_pot(val : Int32, min_dim : Int32 = 16, max_dim : Int32 = 512) : Int32
+        clamped = val.clamp(min_dim, max_dim)
+        p = min_dim
+        while p < clamped && (p << 1) <= max_dim
+          p <<= 1
+        end
+        p
+      end
+
       def self.choose_pot_size(
         src_w : Int32,
         src_h : Int32,
@@ -358,6 +368,7 @@ module Citrine
         crop : CropRect? = nil,
         alpha_cutout : Bool = false,
         trim_transparent : Bool = false,
+        nearest_scale : Bool = false,
       ) : ConditionedInfo
         src_w, src_h = probe_image_size(input_path)
         eff_crop = crop || (trim_transparent ? detect_opaque_crop(input_path) : nil)
@@ -366,19 +377,22 @@ module Citrine
 
         pot_w, pot_h = if explicit_width && explicit_height
                          {nearest_pot(explicit_width, min_dim, 512), nearest_pot(explicit_height, min_dim, 512)}
+                       elsif nearest_scale && eff_src_w <= max_dim && eff_src_h <= max_dim
+                         {ceil_pot(eff_src_w, min_dim, max_dim), ceil_pot(eff_src_h, min_dim, max_dim)}
                        else
                          choose_pot_size(eff_src_w, eff_src_h, max_dim: max_dim, min_dim: min_dim)
                        end
 
+        scale_flag = nearest_scale ? "neighbor" : "lanczos"
         filters = ["format=rgba"]
         if cr = eff_crop
           filters << "crop=#{cr.width}:#{cr.height}:#{cr.x}:#{cr.y}"
         end
         case fit_mode
         when FitMode::Stretch
-          filters << "scale=#{pot_w}:#{pot_h}:flags=lanczos"
+          filters << "scale=#{pot_w}:#{pot_h}:flags=#{scale_flag}"
         when FitMode::ContainPad
-          filters << "scale=#{pot_w}:#{pot_h}:force_original_aspect_ratio=decrease:flags=lanczos"
+          filters << "scale=#{pot_w}:#{pot_h}:force_original_aspect_ratio=decrease:flags=#{scale_flag}"
           filters << "pad=#{pot_w}:#{pot_h}:(ow-iw)/2:(oh-ih)/2:color=0x00000000"
         end
 
@@ -612,17 +626,22 @@ module Citrine
         prefix : String = "sky",
         face_dim : Int32 = 256,
         yaw_rad : Float32 = 0.0_f32,
+        nearest_sample : Bool = false,
       ) : Array(Tuple(String, ConditionedInfo))
         dim = nearest_pot(face_dim, 32, 512)
         src_w, src_h = probe_image_size(input_path)
-        dec_w = ::Math.min(1024, ::Math.max(256, src_w))
-        dec_h = ::Math.min(512, ::Math.max(128, src_h))
+        dec_w, dec_h = if nearest_sample
+                         {src_w.clamp(16, 2048), src_h.clamp(16, 1024)}
+                       else
+                         {::Math.min(1024, ::Math.max(256, src_w)), ::Math.min(512, ::Math.max(128, src_h))}
+                       end
 
         out_rgba = IO::Memory.new(dec_w * dec_h * 4)
+        sflag = nearest_sample ? "neighbor" : "lanczos"
         args = [
           "-nostdin", "-v", "error",
           "-i", input_path,
-          "-vf", "scale=#{dec_w}:#{dec_h}:flags=lanczos",
+          "-vf", "format=rgba,scale=#{dec_w}:#{dec_h}:flags=#{sflag}",
           "-frames:v", "1",
           "-f", "rawvideo",
           "-pix_fmt", "rgba",
@@ -670,31 +689,42 @@ module Citrine
               u -= u.floor
               v = (::Math.acos(ndy.to_f64).to_f32 * inv_pi).clamp(0.0_f32, 1.0_f32)
 
-              # Bilinear sample from decoded equirectangular RGBA (wrap X, clamp Y)
-              fx = u * dec_w.to_f32 - 0.5_f32
-              fy = (v * (dec_h - 1).to_f32).clamp(0.0_f32, (dec_h - 1).to_f32)
-              x0 = fx.floor.to_i
-              tx = fx - x0.to_f32
-              x0_w = x0 % dec_w
-              x0_w += dec_w if x0_w < 0
-              x1_w = (x0_w + 1) % dec_w
-
-              y0 = fy.floor.to_i.clamp(0, dec_h - 1)
-              y1 = ::Math.min(dec_h - 1, y0 + 1)
-              ty = fy - y0.to_f32
-
-              o00 = (y0 * dec_w + x0_w) << 2
-              o10 = (y0 * dec_w + x1_w) << 2
-              o01 = (y1 * dec_w + x0_w) << 2
-              o11 = (y1 * dec_w + x1_w) << 2
-
               dst = (py * dim + px) << 2
-              3.times do |ch|
-                c0 = pano[o00 + ch].to_f32 + (pano[o10 + ch].to_f32 - pano[o00 + ch].to_f32) * tx
-                c1 = pano[o01 + ch].to_f32 + (pano[o11 + ch].to_f32 - pano[o01 + ch].to_f32) * tx
-                face_rgba[dst + ch] = (c0 + (c1 - c0) * ty).round.clamp(0.0_f32, 255.0_f32).to_u8
+              if nearest_sample
+                nx = (u * dec_w.to_f32).floor.to_i % dec_w
+                nx += dec_w if nx < 0
+                ny = (v * dec_h.to_f32).floor.to_i.clamp(0, dec_h - 1)
+                so = (ny * dec_w + nx) << 2
+                face_rgba[dst] = pano[so]
+                face_rgba[dst + 1] = pano[so + 1]
+                face_rgba[dst + 2] = pano[so + 2]
+                face_rgba[dst + 3] = 255_u8
+              else
+                # Bilinear sample from decoded equirectangular RGBA (wrap X, clamp Y)
+                fx = u * dec_w.to_f32 - 0.5_f32
+                fy = (v * (dec_h - 1).to_f32).clamp(0.0_f32, (dec_h - 1).to_f32)
+                x0 = fx.floor.to_i
+                tx = fx - x0.to_f32
+                x0_w = x0 % dec_w
+                x0_w += dec_w if x0_w < 0
+                x1_w = (x0_w + 1) % dec_w
+
+                y0 = fy.floor.to_i.clamp(0, dec_h - 1)
+                y1 = ::Math.min(dec_h - 1, y0 + 1)
+                ty = fy - y0.to_f32
+
+                o00 = (y0 * dec_w + x0_w) << 2
+                o10 = (y0 * dec_w + x1_w) << 2
+                o01 = (y1 * dec_w + x0_w) << 2
+                o11 = (y1 * dec_w + x1_w) << 2
+
+                3.times do |ch|
+                  c0 = pano[o00 + ch].to_f32 + (pano[o10 + ch].to_f32 - pano[o00 + ch].to_f32) * tx
+                  c1 = pano[o01 + ch].to_f32 + (pano[o11 + ch].to_f32 - pano[o01 + ch].to_f32) * tx
+                  face_rgba[dst + ch] = (c0 + (c1 - c0) * ty).round.clamp(0.0_f32, 255.0_f32).to_u8
+                end
+                face_rgba[dst + 3] = 255_u8
               end
-              face_rgba[dst + 3] = 255_u8
             end
           end
 

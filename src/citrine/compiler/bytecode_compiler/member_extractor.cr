@@ -75,7 +75,7 @@ module Citrine
               cls_info.methods[m_name] = m_def
               fn_name = "#{cls_info.name}##{m_name}"
               args = [Crystal::Arg.new("self")] + m_def.args.reject { |a| a.name == "self" }
-              new_def = Crystal::Def.new(fn_name, args, m_def.body, block_arg: m_def.block_arg)
+              new_def = Crystal::Def.new(fn_name, args, m_def.body, return_type: m_def.return_type, block_arg: m_def.block_arg)
               @program_defs[fn_name] = new_def
             end
           end
@@ -85,7 +85,7 @@ module Citrine
             mod_info.methods.each do |m_name, m_def|
               cls_info.class_methods[m_name] = m_def
               fn_name = "#{cls_info.name}.#{m_name}"
-              new_def = Crystal::Def.new(fn_name, m_def.args, m_def.body, block_arg: m_def.block_arg)
+              new_def = Crystal::Def.new(fn_name, m_def.args, m_def.body, return_type: m_def.return_type, block_arg: m_def.block_arg)
               @program_defs[fn_name] = new_def
               @program_defs["#{cls_info.name}::#{m_name}"] = new_def
             end
@@ -93,7 +93,10 @@ module Citrine
         when Crystal::Def
           if ret = child.return_type
             ret_s = normalize_type_name(ret.to_s)
-            cls_info.method_return_types[child.name] = ret_s
+            if cls_info.name.includes?("::") && !ret_s.includes?("::") && cls_info.name.ends_with?("::#{ret_s}")
+              ret_s = cls_info.name
+            end
+            cls_info.method_return_types[child.name] = ret_s unless child.receiver
           end
           extra_block_args = if (barg = child.block_arg) && !barg.name.empty?
                                [Crystal::Arg.new(barg.name, restriction: barg.restriction)]
@@ -105,7 +108,7 @@ module Citrine
           elsif child.receiver
             cls_info.class_methods[child.name] = child
             fn_name = "#{cls_info.name}.#{child.name}"
-            new_def = Crystal::Def.new(fn_name, child.args + extra_block_args, child.body, block_arg: child.block_arg)
+            new_def = Crystal::Def.new(fn_name, child.args + extra_block_args, child.body, return_type: child.return_type, block_arg: child.block_arg)
             register_overloaded_def(fn_name, child.args + extra_block_args, new_def)
             register_overloaded_def("#{cls_info.name}::#{child.name}", child.args + extra_block_args, new_def)
           else
@@ -136,7 +139,7 @@ module Citrine
                           existing_nodes = child.body.is_a?(Crystal::Expressions) ? child.body.as(Crystal::Expressions).expressions : [child.body]
                           Crystal::Expressions.new(init_assigns + existing_nodes)
                         end
-            new_def = Crystal::Def.new(fn_name, args, full_body, block_arg: child.block_arg)
+            new_def = Crystal::Def.new(fn_name, args, full_body, return_type: child.return_type, block_arg: child.block_arg)
             cls_info.methods[child.name] = new_def
             register_overloaded_def(fn_name, converted_args, new_def)
           end
@@ -152,14 +155,14 @@ module Citrine
                   cls_info.methods[m_name] = m_def
                   fn_name = "#{cls_info.name}##{m_name}"
                   args = [Crystal::Arg.new("self")] + m_def.args.reject { |a| a.name == "self" }
-                  new_def = Crystal::Def.new(fn_name, args, m_def.body, block_arg: m_def.block_arg)
+                  new_def = Crystal::Def.new(fn_name, args, m_def.body, return_type: m_def.return_type, block_arg: m_def.block_arg)
                   @program_defs[fn_name] = new_def
                 end
               else
                 mod_info.methods.each do |m_name, m_def|
                   cls_info.class_methods[m_name] = m_def
                   fn_name = "#{cls_info.name}.#{m_name}"
-                  new_def = Crystal::Def.new(fn_name, m_def.args, m_def.body, block_arg: m_def.block_arg)
+                  new_def = Crystal::Def.new(fn_name, m_def.args, m_def.body, return_type: m_def.return_type, block_arg: m_def.block_arg)
                   @program_defs[fn_name] = new_def
                   @program_defs["#{cls_info.name}::#{m_name}"] = new_def
                 end
@@ -325,7 +328,7 @@ module Citrine
                         else
                           [] of Crystal::Arg
                         end
-          eff_def = extra_bargs.empty? ? child : Crystal::Def.new(child.name, child.args + extra_bargs, child.body, block_arg: child.block_arg)
+          eff_def = extra_bargs.empty? ? child : Crystal::Def.new(child.name, child.args + extra_bargs, child.body, return_type: child.return_type, block_arg: child.block_arg)
           fn_name = "#{mod_name}.#{child.name}"
           register_overloaded_def(fn_name, eff_def.args, eff_def)
           register_overloaded_def("#{mod_name}::#{child.name}", eff_def.args, eff_def)

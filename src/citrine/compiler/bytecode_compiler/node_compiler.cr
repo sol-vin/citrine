@@ -307,9 +307,7 @@ module Citrine
     end
 
     private def is_struct_type_name?(val_type : String?) : Bool
-      return false unless val_type
-      clean_t = strip_nilable_type(val_type)
-      (@classes[clean_t]?.try(&.is_struct) == true) || (@classes[clean_t.split("::").last]?.try(&.is_struct) == true)
+      resolve_class_info(val_type).try(&.is_struct) == true
     end
 
     private def should_copy_struct_rhs?(rhs : Crystal::ASTNode, val_type : String?) : Bool

@@ -13,6 +13,18 @@ module Citrine
     ) : UInt8
       dest = allocator.alloc_temp
 
+      # Crystal parses `arr[idx].field = val` as a setter Call (`name: "field="`, `obj: Call("[]")`).
+      # Rewrite indexed struct field writes so they mutate in-place via `ArraySet` writeback with 0 heap bytes.
+      if node.name.ends_with?("=") && node.name.bytesize > 1 &&
+         node.name != "[]=" && node.name != "==" && node.name != "!=" &&
+         node.name != "<=" && node.name != ">=" && node.name != "===" &&
+         node.args.size == 1 && (icall = node.obj).is_a?(Crystal::Call) &&
+         icall.name == "[]" && icall.obj && icall.args.size == 1 &&
+         is_struct_type_name?(infer_expr_type(icall))
+        allocator.free_temp(dest)
+        return compile_indexed_struct_field_write(icall, node.name[0...-1], node.args[0], nil, allocator, instructions, fn)
+      end
+
       if node.name == "asm" && (node.obj.nil? || node.obj.to_s == "Citrine")
         asm_lines = [] of String
         node.args.each do |arg|

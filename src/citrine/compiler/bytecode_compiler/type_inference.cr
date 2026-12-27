@@ -362,6 +362,25 @@ module Citrine
       nil
     end
 
+    private def resolve_class_info(name : String?) : ClassInfo?
+      return nil unless name
+      clean = strip_nilable_type(name).split("(").first.strip
+      clean = clean[2..-1] if clean.starts_with?("::")
+      return nil if clean.empty?
+      if direct = @classes[clean]?
+        return direct
+      end
+      short = clean.split("::").last
+      if by_short = @classes[short]?
+        return by_short
+      end
+      suffix = "::#{short}"
+      @classes.each do |k, v|
+        return v if k.ends_with?(suffix)
+      end
+      nil
+    end
+
     private def user_type_defines_method?(recv_node : Crystal::ASTNode?, method_name : String, depth : Int32 = 0) : Bool
       rt = if recv_node
              infer_expr_type(recv_node, depth + 1)
@@ -377,7 +396,7 @@ module Citrine
       seen = Set(String).new
       while curr && !seen.includes?(curr)
         seen << curr
-        if cls = (@classes[curr]? || @classes[curr.split("::").last]?)
+        if cls = resolve_class_info(curr)
           return true if cls.methods.has_key?(method_name) ||
                          cls.field_types.has_key?(method_name) ||
                          cls.method_return_types.has_key?(method_name) ||
@@ -823,11 +842,18 @@ module Citrine
           end
         end
         return normalize_type_name(obj_s) unless obj_s.empty?
-      when "malloc", "open"
+      when "malloc"
         if obj_s == "GC" || obj_s.ends_with?("::GC")
           return "Pointer(Void)"
         end
         return obj_s.starts_with?("Pointer") ? obj_s : "Pointer(Int32)"
+      when "open"
+        if obj_s.starts_with?("Pointer")
+          if blk = node.block
+            return infer_expr_type(blk.body, depth + 1)
+          end
+          return obj_s
+        end
       when "malloc_atomic"
         return "Pointer(UInt8)"
       when "box"
@@ -969,7 +995,7 @@ module Citrine
         seen_cls = Set(String).new
         while curr && !seen_cls.includes?(curr)
           seen_cls << curr
-          cls_info = @classes[curr]? || @classes[curr.split("::").last]?
+          cls_info = resolve_class_info(curr)
           if cls_info
             if mrt = cls_info.method_return_types[node.name]?
               return normalize_type_name(mrt)
@@ -979,7 +1005,8 @@ module Citrine
             end
             if (m_def = cls_info.methods[node.name]?) && node.args.size <= m_def.args.size
               if rt = m_def.return_type
-                return normalize_type_name(rt.to_s)
+                rt_s = normalize_type_name(rt.to_s)
+                return resolve_class_info(rt_s).try(&.name) || rt_s
               end
               return infer_expr_type(m_def.body, depth + 1)
             end
@@ -988,11 +1015,19 @@ module Citrine
         end
       end
 
-      # Free function lookup
+      # Free function / class method lookup
       cand_fn = obj_s.empty? ? node.name : "#{obj_s}.#{node.name}"
-      if def_node = (@program_defs[cand_fn]? || @program_defs[node.name]?)
+      def_node = @program_defs[cand_fn]?
+      if def_node.nil? && !obj_s.empty?
+        if resolved_cls = resolve_class_info(obj_s)
+          def_node = @program_defs["#{resolved_cls.name}.#{node.name}"]?
+        end
+      end
+      def_node ||= @program_defs[node.name]? if obj_s.empty?
+      if def_node
         if rt = def_node.return_type
-          return normalize_type_name(rt.to_s)
+          rt_s = normalize_type_name(rt.to_s)
+          return resolve_class_info(rt_s).try(&.name) || rt_s
         end
         return infer_expr_type(def_node.body, depth)
       end

@@ -369,8 +369,8 @@ module Citrine
         if clean_rt = strip_nilable_type(recv_type)
           clean_recv = clean_rt.split("(").first.strip
           clean_recv = clean_recv[2..-1] if clean_recv.starts_with?("::")
-          base_cls_info = @classes[clean_recv]? || @classes[clean_recv.split("::").last]?
-          curr_cls : String? = clean_recv
+          base_cls_info = resolve_class_info(clean_recv)
+          curr_cls : String? = base_cls_info ? base_cls_info.name : clean_recv
           seen_cls = Set(String).new
           while curr_cls && !seen_cls.includes?(curr_cls)
             seen_cls << curr_cls
@@ -378,7 +378,7 @@ module Citrine
               matched_method = found_m
               break
             end
-            curr_cls = (@classes[curr_cls]? || @classes[curr_cls.split("::").last]?).try(&.superclass_name)
+            curr_cls = resolve_class_info(curr_cls).try(&.superclass_name)
           end
         end
 

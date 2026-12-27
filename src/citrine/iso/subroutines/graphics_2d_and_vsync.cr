@@ -160,20 +160,31 @@ module Citrine
           emitter.ori(T2, ZERO, 1)
           emitter.sw(T2, 24, T1)
           emitter.sw(ZERO, 28, T1)
-          emitter.sll(T2, A0, 4)
-          emitter.andi(T2, T2, 0xFFFF)
-          emitter.sll(T3, A1, 4)
-          emitter.sll(T3, T3, 16)
+
+          # Convert A0, A1, A2, A3 from Int32 or IEEE-754 Float32 to 12.4 GS subpixels
+          emitter.li(T7, 0x7FFFFFFF_u32)
+          emitter.li(T8, 0x00800000_u32)
+          emitter.li(T9, 0x41800000_u32) # 16.0_f32
+          emitter.mtc1(T9, F2)
+          [A0, A1, A2, A3].each_with_index do |creg, ci|
+            emitter.and_(T9, creg, T7); emitter.sltu(T9, T9, T8); emitter.beqz(T9, "dln_flt_#{ci}"); emitter.nop
+            emitter.sll(creg, creg, 4); emitter.j("dln_cl_#{ci}"); emitter.nop
+            emitter.label("dln_flt_#{ci}")
+            emitter.mtc1(creg, F1); emitter.mul_s(F1, F1, F2); emitter.cvt_w_s(F1, F1); emitter.mfc1(creg, F1)
+            emitter.label("dln_cl_#{ci}")
+            emitter.bgez(creg, "dln_ok_#{ci}"); emitter.nop; emitter.move(creg, ZERO); emitter.label("dln_ok_#{ci}")
+          end
+
+          emitter.andi(T2, A0, 0xFFFF)
+          emitter.sll(T3, A1, 16)
           emitter.or_(T2, T2, T3)
           emitter.sw(T2, 32, T1)
           emitter.sw(ZERO, 36, T1)
           emitter.ori(T2, ZERO, 0x0D)
           emitter.sw(T2, 40, T1)
           emitter.sw(ZERO, 44, T1)
-          emitter.sll(T2, A2, 4)
-          emitter.andi(T2, T2, 0xFFFF)
-          emitter.sll(T3, A3, 4)
-          emitter.sll(T3, T3, 16)
+          emitter.andi(T2, A2, 0xFFFF)
+          emitter.sll(T3, A3, 16)
           emitter.or_(T2, T2, T3)
           emitter.sw(T2, 48, T1)
           emitter.sw(ZERO, 52, T1)
@@ -366,11 +377,23 @@ module Citrine
           emitter.ori(T2, ZERO, 1)
           emitter.sw(T2, 24, T1)
           emitter.sw(ZERO, 28, T1)
+          # Convert A0, A1, A2, A3, T5, T6 from Int32 or IEEE-754 Float32 to 12.4 GS subpixels
+          emitter.li(T7, 0x7FFFFFFF_u32)
+          emitter.li(T8, 0x00800000_u32)
+          emitter.li(T9, 0x41800000_u32) # 16.0_f32
+          emitter.mtc1(T9, F2)
+          [A0, A1, A2, A3, T5, T6].each_with_index do |creg, ci|
+            emitter.and_(T9, creg, T7); emitter.sltu(T9, T9, T8); emitter.beqz(T9, "dtri_flt_#{ci}"); emitter.nop
+            emitter.sll(creg, creg, 4); emitter.j("dtri_cl_#{ci}"); emitter.nop
+            emitter.label("dtri_flt_#{ci}")
+            emitter.mtc1(creg, F1); emitter.mul_s(F1, F1, F2); emitter.cvt_w_s(F1, F1); emitter.mfc1(creg, F1)
+            emitter.label("dtri_cl_#{ci}")
+            emitter.bgez(creg, "dtri_ok_#{ci}"); emitter.nop; emitter.move(creg, ZERO); emitter.label("dtri_ok_#{ci}")
+          end
+
           # v1 -> XYZ3 (0x0D)
-          emitter.sll(T2, A0, 4)
-          emitter.andi(T2, T2, 0xFFFF)
-          emitter.sll(T3, A1, 4)
-          emitter.sll(T3, T3, 16)
+          emitter.andi(T2, A0, 0xFFFF)
+          emitter.sll(T3, A1, 16)
           emitter.or_(T2, T2, T3)
           emitter.sw(T2, 32, T1)
           emitter.sw(ZERO, 36, T1)
@@ -378,10 +401,8 @@ module Citrine
           emitter.sw(T2, 40, T1)
           emitter.sw(ZERO, 44, T1)
           # v2 -> XYZ3 (0x0D)
-          emitter.sll(T2, A2, 4)
-          emitter.andi(T2, T2, 0xFFFF)
-          emitter.sll(T3, A3, 4)
-          emitter.sll(T3, T3, 16)
+          emitter.andi(T2, A2, 0xFFFF)
+          emitter.sll(T3, A3, 16)
           emitter.or_(T2, T2, T3)
           emitter.sw(T2, 48, T1)
           emitter.sw(ZERO, 52, T1)
@@ -389,10 +410,8 @@ module Citrine
           emitter.sw(T2, 56, T1)
           emitter.sw(ZERO, 60, T1)
           # v3 -> XYZ2 (0x05, drawing kick)
-          emitter.sll(T2, T5, 4)
-          emitter.andi(T2, T2, 0xFFFF)
-          emitter.sll(T3, T6, 4)
-          emitter.sll(T3, T3, 16)
+          emitter.andi(T2, T5, 0xFFFF)
+          emitter.sll(T3, T6, 16)
           emitter.or_(T2, T2, T3)
           emitter.sw(T2, 64, T1)
           emitter.sw(ZERO, 68, T1)

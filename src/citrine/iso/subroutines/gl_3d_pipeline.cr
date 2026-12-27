@@ -1880,9 +1880,15 @@ module Citrine
           emitter.lw(T8, 0x58, S0)
           emitter.beqz(T8, "glet3d_nfog_#{k}")
           emitter.nop
+          emitter.mul_s(F6, F1, F1)
+          emitter.mul_s(F7, F2, F2)
+          emitter.add_s(F6, F6, F7)
+          emitter.mul_s(F7, F3, F3)
+          emitter.add_s(F6, F6, F7)
+          emitter.sqrt_s(F6, F6)     # radial 3D Euclidean camera distance sqrt(xc^2 + yc^2 + zc^2)
           emitter.lwc1(F4, 0x68, S0) # fog_end
           emitter.lwc1(F5, 0x64, S0) # fog_inv_range
-          emitter.sub_s(F4, F4, F3)  # fog_end - zc
+          emitter.sub_s(F4, F4, F6)  # fog_end - radial_dist
           emitter.mul_s(F4, F4, F5)
           emitter.cvt_w_s(F4, F4)
           emitter.mfc1(T6, F4)

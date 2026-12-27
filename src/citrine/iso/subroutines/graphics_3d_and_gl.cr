@@ -851,6 +851,72 @@ module Citrine
           emitter.nop
           emitter.sw(V0, 112, SP) # cur_mesh
 
+          # Fast per-submesh AABB camera-space frustum rejection using Mesh#bounds at 24(V0)
+          emitter.lw(T3, 24, V0)
+          emitter.lui(T4, 0x0004)
+          emitter.sltu(T4, T3, T4)
+          emitter.bnez(T4, "#{lbl_m}_aabb_in")
+          emitter.nop
+          emitter.lwc1(F1, 0, T3)  # min_x
+          emitter.lwc1(F2, 4, T3)  # min_y
+          emitter.lwc1(F3, 8, T3)  # min_z
+          emitter.lwc1(F4, 12, T3) # max_x
+          emitter.lwc1(F5, 16, T3) # max_y
+          emitter.lwc1(F6, 20, T3) # max_z
+          emitter.c_lt_s(F4, F1)
+          emitter.bc1t("#{lbl_m}_aabb_in")
+          emitter.nop
+          emitter.lui(T4, 0x3F00); emitter.mtc1(T4, F15)           # 0.5f
+          emitter.add_s(F7, F1, F4); emitter.mul_s(F7, F7, F15)    # cx
+          emitter.sub_s(F10, F4, F1); emitter.mul_s(F10, F10, F15) # ex
+          emitter.add_s(F8, F2, F5); emitter.mul_s(F8, F8, F15)    # cy
+          emitter.sub_s(F11, F5, F2); emitter.mul_s(F11, F11, F15) # ey
+          emitter.add_s(F9, F3, F6); emitter.mul_s(F9, F9, F15)    # cz
+          emitter.sub_s(F12, F6, F3); emitter.mul_s(F12, F12, F15) # ez
+
+          # 1. Near plane: max_zc = zc_c + (|F28|*ex + |F29|*ey + |F30|*ez) < near (0.234375f) -> cull
+          emitter.mul_s(F1, F28, F7); emitter.add_s(F1, F1, F31)
+          emitter.mul_s(F2, F29, F8); emitter.add_s(F1, F1, F2)
+          emitter.mul_s(F2, F30, F9); emitter.add_s(F1, F1, F2)
+          emitter.abs_s(F3, F28); emitter.mul_s(F3, F3, F10)
+          emitter.abs_s(F4, F29); emitter.mul_s(F4, F4, F11); emitter.add_s(F3, F3, F4)
+          emitter.abs_s(F4, F30); emitter.mul_s(F4, F4, F12); emitter.add_s(F3, F3, F4)
+          emitter.add_s(F13, F1, F3) # F13 = max_zc
+          emitter.lui(T4, 0x3E70); emitter.mtc1(T4, F14)
+          emitter.c_lt_s(F13, F14)
+          emitter.bc1t("#{lbl_m}_next_mesh")
+          emitter.nop
+
+          # 2. Left/Right planes: gx * max_zc < |xc_c| - (|F20|*ex + |F21|*ey + |F22|*ez) -> cull
+          emitter.mul_s(F1, F20, F7); emitter.add_s(F1, F1, F23)
+          emitter.mul_s(F2, F21, F8); emitter.add_s(F1, F1, F2)
+          emitter.mul_s(F2, F22, F9); emitter.add_s(F1, F1, F2)
+          emitter.abs_s(F1, F1)
+          emitter.abs_s(F3, F20); emitter.mul_s(F3, F3, F10)
+          emitter.abs_s(F4, F21); emitter.mul_s(F4, F4, F11); emitter.add_s(F3, F3, F4)
+          emitter.abs_s(F4, F22); emitter.mul_s(F4, F4, F12); emitter.add_s(F3, F3, F4)
+          emitter.sub_s(F1, F1, F3)
+          emitter.lwc1(F2, 0x834, S7); emitter.mul_s(F2, F2, F13)
+          emitter.c_lt_s(F2, F1)
+          emitter.bc1t("#{lbl_m}_next_mesh")
+          emitter.nop
+
+          # 3. Top/Bottom planes: gy * max_zc < |yc_c| - (|F24|*ex + |F25|*ey + |F26|*ez) -> cull
+          emitter.mul_s(F1, F24, F7); emitter.add_s(F1, F1, F27)
+          emitter.mul_s(F2, F25, F8); emitter.add_s(F1, F1, F2)
+          emitter.mul_s(F2, F26, F9); emitter.add_s(F1, F1, F2)
+          emitter.abs_s(F1, F1)
+          emitter.abs_s(F3, F24); emitter.mul_s(F3, F3, F10)
+          emitter.abs_s(F4, F25); emitter.mul_s(F4, F4, F11); emitter.add_s(F3, F3, F4)
+          emitter.abs_s(F4, F26); emitter.mul_s(F4, F4, F12); emitter.add_s(F3, F3, F4)
+          emitter.sub_s(F1, F1, F3)
+          emitter.lwc1(F2, 0x838, S7); emitter.mul_s(F2, F2, F13)
+          emitter.c_lt_s(F2, F1)
+          emitter.bc1t("#{lbl_m}_next_mesh")
+          emitter.nop
+
+          emitter.label("#{lbl_m}_aabb_in")
+
           # Resolve material defaults: color = base_tint, tex_handle = 0, cull = 0 (None), blend = 0 (Opaque)
           emitter.lw(S5, 96, SP)
           emitter.bnez(S5, "#{lbl_m}_tint_nz")
