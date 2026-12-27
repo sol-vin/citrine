@@ -187,5 +187,171 @@ module Citrine
         Citrine.draw_rectangle(x + 1, y + 1, fill_w, h - 2, fill_col)
       end
     end
+
+    # Unified D-Pad + Left Analog Stick discrete menu navigation helper with auto-repeat cooldown.
+    class Nav
+      getter dx : Int32
+      getter dy : Int32
+      property repeat_delay : Float32
+      property stick_threshold : Float32
+      @cooldown : Float32
+
+      def initialize(@repeat_delay : Float32 = 0.18_f32, @stick_threshold : Float32 = 0.55_f32)
+        @dx = 0
+        @dy = 0
+        @cooldown = 0.0_f32
+      end
+
+      def reset! : Nil
+        @dx = 0
+        @dy = 0
+        @cooldown = 0.0_f32
+        nil
+      end
+
+      # Polls D-Pad rising edges and Left-Stick deflection (Port 0 & Port 1).
+      # Returns `true` on frames where a discrete step `(@dx, @dy)` occurred.
+      def poll(dt : Float32) : Bool
+        @dx = 0
+        @dy = 0
+        @cooldown -= dt if @cooldown > 0.0_f32
+
+        up_edge = Citrine.button_pressed?(0, Button::Up) || Citrine.button_pressed?(1, Button::Up)
+        dn_edge = Citrine.button_pressed?(0, Button::Down) || Citrine.button_pressed?(1, Button::Down)
+        lt_edge = Citrine.button_pressed?(0, Button::Left) || Citrine.button_pressed?(1, Button::Left)
+        rt_edge = Citrine.button_pressed?(0, Button::Right) || Citrine.button_pressed?(1, Button::Right)
+
+        if up_edge
+          @dy = -1
+        elsif dn_edge
+          @dy = 1
+        end
+        if lt_edge
+          @dx = -1
+        elsif rt_edge
+          @dx = 1
+        end
+
+        if @dx != 0 || @dy != 0
+          @cooldown = @repeat_delay
+          return true
+        end
+
+        lx0 = Citrine.get_analog(0, 0)
+        lx1 = Citrine.get_analog(1, 0)
+        ly0 = Citrine.get_analog(0, 1)
+        ly1 = Citrine.get_analog(1, 1)
+        lx = lx0.abs >= lx1.abs ? lx0 : lx1
+        ly = ly0.abs >= ly1.abs ? ly0 : ly1
+
+        up_hold = Citrine.button_down?(0, Button::Up) || Citrine.button_down?(1, Button::Up) || ly < -@stick_threshold
+        dn_hold = Citrine.button_down?(0, Button::Down) || Citrine.button_down?(1, Button::Down) || ly > @stick_threshold
+        lt_hold = Citrine.button_down?(0, Button::Left) || Citrine.button_down?(1, Button::Left) || lx < -@stick_threshold
+        rt_hold = Citrine.button_down?(0, Button::Right) || Citrine.button_down?(1, Button::Right) || lx > @stick_threshold
+
+        if !up_hold && !dn_hold && !lt_hold && !rt_hold
+          @cooldown = 0.0_f32
+          return false
+        end
+
+        if @cooldown <= 0.0_f32
+          if up_hold
+            @dy = -1
+          elsif dn_hold
+            @dy = 1
+          elsif lt_hold
+            @dx = -1
+          elsif rt_hold
+            @dx = 1
+          end
+          if @dx != 0 || @dy != 0
+            @cooldown = @repeat_delay
+            return true
+          end
+        end
+        false
+      end
+    end
+
+    # 2D `cols x rows` focus grid (with an optional extra index such as a header Close `[X]` button at `cols * rows`).
+    class FocusGrid
+      getter cols : Int32
+      getter rows : Int32
+      property has_extra_top_right : Bool
+      property wrap : Bool
+      property index : Int32
+      getter nav : Nav
+
+      def initialize(
+        @cols : Int32,
+        @rows : Int32,
+        @has_extra_top_right : Bool = false,
+        initial : Int32 = 0,
+        @wrap : Bool = true,
+      )
+        @index = initial
+        @nav = Nav.new
+      end
+
+      def grid_count : Int32
+        @cols * @rows
+      end
+
+      def extra_index : Int32
+        @cols * @rows
+      end
+
+      def reset!(idx : Int32 = 0) : Nil
+        @index = idx
+        @nav.reset!
+      end
+
+      # Updates `@index` from DualShock 2 D-Pad / Left Stick and returns `true` when focus moved.
+      def update(dt : Float32) : Bool
+        return false unless @nav.poll(dt)
+        old = @index
+        gc = @cols * @rows
+        if @has_extra_top_right && @index == gc
+          if @nav.dy > 0 || @nav.dx < 0
+            @index = @cols - 1
+          elsif @nav.dy < 0 && @wrap
+            @index = gc - 1
+          end
+        else
+          row = @index // @cols
+          col = @index % @cols
+          if @nav.dy < 0
+            if row == 0 && @has_extra_top_right
+              @index = gc
+            elsif row > 0
+              @index = (row - 1) * @cols + col
+            elsif @wrap
+              @index = (@rows - 1) * @cols + col
+            end
+          elsif @nav.dy > 0
+            if row + 1 < @rows
+              @index = (row + 1) * @cols + col
+            elsif @wrap
+              @index = col
+            end
+          elsif @nav.dx < 0
+            if col > 0
+              @index = row * @cols + (col - 1)
+            elsif @wrap
+              @index = row * @cols + (@cols - 1)
+            end
+          elsif @nav.dx > 0
+            if @has_extra_top_right && row == 0 && col == @cols - 1
+              @index = gc
+            elsif col + 1 < @cols
+              @index = row * @cols + (col + 1)
+            elsif @wrap
+              @index = row * @cols
+            end
+          end
+        end
+        @index != old
+      end
+    end
   end
 end

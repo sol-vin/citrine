@@ -31,6 +31,11 @@ module Citrine
       when Crystal::Assign
         compile_assign_node(node, allocator, instructions, fn)
       when Crystal::OpAssign
+        if (tcall = node.target).is_a?(Crystal::Call) && tcall.name != "[]" && tcall.args.empty? &&
+           (icall = tcall.obj).is_a?(Crystal::Call) && icall.name == "[]" && icall.obj && icall.args.size == 1 &&
+           is_struct_type_name?(infer_expr_type(icall))
+          return compile_indexed_struct_field_write(icall, tcall.name, node.value, node.op, allocator, instructions, fn)
+        end
         call = Crystal::Call.new(node.target, node.op, node.value)
         assign = Crystal::Assign.new(node.target, call)
         compile_node(assign, allocator, instructions, fn)
@@ -301,16 +306,73 @@ module Citrine
       dest
     end
 
+    private def is_struct_type_name?(val_type : String?) : Bool
+      return false unless val_type
+      clean_t = strip_nilable_type(val_type)
+      (@classes[clean_t]?.try(&.is_struct) == true) || (@classes[clean_t.split("::").last]?.try(&.is_struct) == true)
+    end
+
+    private def should_copy_struct_rhs?(rhs : Crystal::ASTNode, val_type : String?) : Bool
+      return false unless is_struct_type_name?(val_type)
+      if rhs.is_a?(Crystal::Call) && (rhs.name == "new" || rhs.name == "[]" || rhs.name == "+" || rhs.name == "-" || rhs.name == "*" || rhs.name == "/" || rhs.name == "cross")
+        return false
+      end
+      true
+    end
+
+    # Compiles `arr[idx].field = val` and `arr[idx].field op= val` on `Array(Struct)` with single evaluation
+    # and zero-heap-byte in-place `ArraySet` writeback into the existing heap struct slot.
+    private def compile_indexed_struct_field_write(
+      icall : Crystal::Call,
+      field_name : String,
+      rhs_expr : Crystal::ASTNode,
+      op : String?,
+      allocator : RegisterAllocator,
+      instructions : Array(Instruction),
+      fn : CompiledFunction,
+    ) : UInt8
+      uid = (@inline_counter += 1)
+      av = Crystal::Var.new("__st_arr_#{uid}")
+      iv = Crystal::Var.new("__st_idx_#{uid}")
+      ev = Crystal::Var.new("__st_el_#{uid}")
+      rv = Crystal::Var.new("__st_res_#{uid}")
+
+      computed_rhs = if op_s = op
+                       Crystal::Call.new(Crystal::Call.new(ev.clone, field_name), op_s, [rhs_expr.clone])
+                     else
+                       rhs_expr.clone
+                     end
+
+      seq = Crystal::Expressions.new([
+        Crystal::Assign.new(av.clone, icall.obj.not_nil!.clone).as(Crystal::ASTNode),
+        Crystal::Assign.new(iv.clone, icall.args[0].clone).as(Crystal::ASTNode),
+        Crystal::Assign.new(ev.clone, Crystal::Call.new(av.clone, "[]", [iv.clone.as(Crystal::ASTNode)])).as(Crystal::ASTNode),
+        Crystal::Assign.new(rv.clone, computed_rhs).as(Crystal::ASTNode),
+        Crystal::Call.new(ev.clone, "#{field_name}=", [rv.clone.as(Crystal::ASTNode)]).as(Crystal::ASTNode),
+        Crystal::Call.new(av.clone, "[]=", [iv.clone.as(Crystal::ASTNode), ev.clone.as(Crystal::ASTNode)]).as(Crystal::ASTNode),
+        rv.clone.as(Crystal::ASTNode),
+      ])
+      compile_node(seq, allocator, instructions, fn)
+    end
+
     private def compile_assign_node(node : Crystal::Assign, allocator : RegisterAllocator, instructions : Array(Instruction), fn : CompiledFunction) : UInt8
       if node.target.is_a?(Crystal::InstanceVar) && (cls = @current_class) && (self_reg = @current_self_reg)
-        if !@allow_struct_escape && !cls.is_struct && is_struct_expression?(node.value)
+        if !cls.is_struct && (is_scratch_only_struct_expression?(node.value) || (!@allow_struct_escape && is_struct_expression?(node.value)))
           compile_error("Safety Error: Value struct '#{node.value}' cannot escape to persistent class field '#{node.target}'. Allocate as a class or convert to heap object.", node)
         end
         clean_ivar = node.target.to_s.gsub(/^@/, "")
-        if inf_ivar = infer_expr_type(node.value)
+        inf_ivar = infer_expr_type(node.value)
+        if inf_ivar
           cls.field_types[clean_ivar] ||= inf_ivar
         end
-        val_reg = compile_node(node.value, allocator, instructions, fn)
+        raw_val_reg = compile_node(node.value, allocator, instructions, fn)
+        val_reg = if should_copy_struct_rhs?(node.value, inf_ivar || cls.field_types[clean_ivar]?)
+                    cp = emit_native_call(NativeId::StructCopy, [raw_val_reg], allocator, instructions)
+                    allocator.free_temp(raw_val_reg)
+                    cp
+                  else
+                    raw_val_reg
+                  end
         f_reg = emit_int32_const_reg(cls.field_index(node.target.to_s), allocator, instructions)
         ret_dest = emit_native_call(NativeId::ObjectSetField, [self_reg, f_reg, val_reg], allocator, instructions)
         allocator.free_temp(f_reg)
@@ -319,15 +381,23 @@ module Citrine
       end
 
       if node.target.is_a?(Crystal::ClassVar)
-        if !@allow_struct_escape && is_struct_expression?(node.value)
+        if is_scratch_only_struct_expression?(node.value) || (!@allow_struct_escape && is_struct_expression?(node.value))
           compile_error("Safety Error: Value struct '#{node.value}' cannot escape to persistent class variable '#{node.target}'. Allocate as a class or convert to heap object.", node)
         end
-        val_reg = compile_node(node.value, allocator, instructions, fn)
+        inf_cv = infer_expr_type(node.value)
+        raw_val_reg = compile_node(node.value, allocator, instructions, fn)
+        val_reg = if should_copy_struct_rhs?(node.value, inf_cv)
+                    cp = emit_native_call(NativeId::StructCopy, [raw_val_reg], allocator, instructions)
+                    allocator.free_temp(raw_val_reg)
+                    cp
+                  else
+                    raw_val_reg
+                  end
         cvar_name = node.target.to_s
         raw_scope = @current_class.try(&.name) || @current_namespace || fn.name.split("#").first.split(".").first
         scope = raw_scope.split("::").last
         prop_key = "#{scope}::#{cvar_name}"
-        if inf_cv = infer_expr_type(node.value)
+        if inf_cv
           @class_var_types[prop_key] ||= inf_cv
           @class_var_types["#{raw_scope}::#{cvar_name}"] ||= inf_cv
         end
@@ -345,6 +415,11 @@ module Citrine
 
       if node.target.is_a?(Crystal::Call)
         target_call = node.target.as(Crystal::Call)
+        if target_call.name != "[]" && target_call.args.empty? &&
+           (icall = target_call.obj).is_a?(Crystal::Call) && icall.name == "[]" && icall.obj && icall.args.size == 1 &&
+           is_struct_type_name?(infer_expr_type(icall))
+          return compile_indexed_struct_field_write(icall, target_call.name, node.value, nil, allocator, instructions, fn)
+        end
         set_call = if target_call.name == "[]"
                      Crystal::Call.new(target_call.obj, "[]=", target_call.args + [node.value])
                    else
@@ -379,7 +454,7 @@ module Citrine
                 end
       local_reg = allocator.allocate_local(target_name)
 
-      eff_val_reg = if val_type && @classes[val_type]?.try(&.is_struct) && node.value.is_a?(Crystal::Var)
+      eff_val_reg = if should_copy_struct_rhs?(node.value, val_type || @var_types[target_name]?)
                       copy_dest = emit_native_call(NativeId::StructCopy, [val_reg], allocator, instructions)
                       allocator.free_temp(val_reg)
                       copy_dest

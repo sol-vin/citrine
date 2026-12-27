@@ -225,7 +225,7 @@ module Citrine
       when NativeId::GSDrawTexBatch3D
         compile_error("Citrine.draw_tex_batch_3d requires 2 arguments: (tex_handle, batch_desc_ptr)", node) if argc != 2
       when NativeId::OverlayLoad
-        compile_error("Citrine.overlay_load requires 2 arguments: (disc_path, seed)", node) if argc != 2
+        compile_error("Citrine.overlay_load requires 1 or 2 arguments: (disc_path[, state_or_seed])", node) if argc != 1 && argc != 2
       when NativeId::OverlayUnload
         compile_error("Citrine.overlay_unload takes no arguments", node) if argc != 0
       when NativeId::OverlayCall
@@ -272,6 +272,23 @@ module Citrine
           short_name = vtype.split("::").last
           return false if BUILTIN_VALUE_STRUCTS.includes?(short_name)
           return true if @classes[vtype]?.try(&.is_struct) || @classes[short_name]?.try(&.is_struct)
+        end
+      end
+      false
+    end
+
+    private def is_scratch_only_struct_expression?(node : Crystal::ASTNode) : Bool
+      case node
+      when Crystal::Call
+        if node.name == "new" && (recv = node.obj)
+          name = recv.to_s
+          short_name = name.split("::").last
+          return true if @classes[name]?.try(&.scratch_only) || @classes[short_name]?.try(&.scratch_only)
+        end
+      when Crystal::Var
+        if vtype = @var_types[node.name]?
+          short_name = vtype.split("::").last
+          return true if @classes[vtype]?.try(&.scratch_only) || @classes[short_name]?.try(&.scratch_only)
         end
       end
       false

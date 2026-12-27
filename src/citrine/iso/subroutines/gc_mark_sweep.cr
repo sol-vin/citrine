@@ -251,10 +251,10 @@ module Citrine
           emitter.ori(A1, A1, (MM::EXC_SAVED_REGS_LIMIT & 0xFFFF).to_i32)
           emitter.call("gc_mark_range")
 
-          # Root the runtime-owned VFS DISC.TOC heap cache pointer stored at PERIPH_BSS_BASE + 0x0104 (0x002B0104)
+          # Root runtime-owned VFS DISC.TOC pointer (0x002B0104) & active overlay shared state (0x002B0158)
           emitter.lui(A0, (MM::PERIPH_BSS_BASE >> 16).to_i32)
           emitter.ori(A0, A0, ((MM::PERIPH_BSS_BASE & 0xFFFF) + 0x0104).to_i32)
-          emitter.addiu(A1, A0, 4)
+          emitter.addiu(A1, A0, 0x5C)
           emitter.call("gc_mark_range")
 
           # Root active overlay .ovl_bss (0x003C0000..+bss_bytes) ONLY while an overlay is mounted

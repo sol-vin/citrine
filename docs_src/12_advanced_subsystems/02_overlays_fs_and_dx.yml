@@ -1,0 +1,72 @@
+id: OVERLAYS_FS_AND_DX
+title: Dynamic COV1 Overlays, Managed VFS & Ergonomic DX Subsystems
+summary: Typed GC-safe room overlays, contiguous disc layouts, zero-pointer VFS readers, SpriteSheet, SoundGroup, and UI FocusGrid.
+track: 12_advanced_subsystems
+overview: |
+  Citrine provides high-level, 100% GC-managed abstractions so full multi-level PlayStation 2 games never need
+  raw `Pointer.malloc` or `GC.free` calls in gameplay code.
+related_sources:
+  - "src/stubs/citrine/overlay.cr"
+  - "src/stubs/citrine/fs.cr"
+  - "src/stubs/citrine/system.cr"
+  - "src/stubs/citrine/ui.cr"
+  - "src/stubs/citrine/audio.cr"
+sections:
+  - id: cov1_overlays_and_disc_layout
+    title: "Typed COV1 Overlays & Contiguous Disc Layout"
+    summary: require "citrine/overlay" + Citrine.disc_layout
+    content: |
+      Inherit from `Citrine::OverlayScene(State)` and export with `Citrine.export_overlay(RoomScene, State)` to compile
+      each room as a dynamically loaded native MIPS R5900 `COV1` overlay (`0x002B8000..0x002F8000`).
+      Unloading an overlay automatically reclaims `:room` GS VRAM textures, SPU2 `.vag` SFX (`0x4001..0x4040`),
+      cooperative fibers, and heap objects.
+
+      Pair overlays with `Citrine.disc_layout` (`rooms "src/rooms/r*.cr"`) in `main.cr` to pack every room into a
+      single zero-gap physical LBA `.PAK` block ordered `[COV1 .OVL -> Static Assets -> .CAS Audio Stream]`.
+    examples:
+      - |
+        ```crystal
+        require "citrine"
+        require "citrine/overlay"
+
+        class GameState
+          property next_room : Int32 = -1
+        end
+
+        class HubScene < Citrine::OverlayScene(GameState)
+          def update(dt : Float32) : Nil
+          end
+
+          def draw : Nil
+          end
+        end
+
+        Citrine.export_overlay(HubScene, GameState)
+        ```
+  - id: managed_vfs_and_binary_reader
+    title: "Managed VFS & Structured Binary Reader (Citrine::FS)"
+    summary: require "citrine/fs"
+    content: |
+      Read raw bytes, UTF-8 text, or structured little-endian binary formats (`.cseq`, level tables, dialog scripts)
+      from `.PAK` archives or `cdrom0:` using GC-managed `Bytes` with zero raw pointers:
+    examples:
+      - |
+        ```crystal
+        require "citrine/fs"
+
+        reader = Citrine::FS.open_reader("r30/timeline.cseq")
+        if reader.magic?(0x51455343_u32)
+          version = reader.read_u16
+          tracks  = reader.read_u16
+        end
+        ```
+  - id: spritesheet_soundgroup_and_ui_nav
+    title: "SpriteSheet, SoundGroup, System Telemetry & UI::FocusGrid"
+    summary: require "citrine/ui", "citrine/audio", "citrine/system"
+    content: |
+      Ergonomic helpers eliminate repetitive boilerplate across 2D HUDs, DualShock menus, and SPU2 audio pools:
+      - `tex.sheet(cols, rows)` draws grid cells by index with optional centering and tint.
+      - `Font#draw_centered` and `Font#draw_right` align kerning-aware `.cbf` bitmap text without manual measurement math.
+      - `Citrine::Audio::SoundGroup` manages round-robin (`play_next`) and random (`play_random`) `.vag` voice pools, while `Sound#duration` inspects hardware SPU2 ADPCM sample duration in seconds.
+      - `Citrine::UI::Nav` and `Citrine::UI::FocusGrid` unify D-Pad and Left Analog Stick edge-triggered menu/keypad navigation.
+      - `Citrine::System` reports live CPU work/frame microseconds, GIF QWC, and Heap/VRAM/SPU2 memory counters without SPRAM pointer peeks.

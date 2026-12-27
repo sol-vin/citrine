@@ -61,6 +61,7 @@ module Citrine
     property included_module_ids : Array(UInt32) = [] of UInt32
     property is_abstract : Bool = false
     property is_struct : Bool = false
+    property scratch_only : Bool = false
     property abstract_methods : Set(String) = Set(String).new
     getter fields : Hash(String, Int32)
     getter field_types : Hash(String, String)

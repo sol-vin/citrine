@@ -17,6 +17,8 @@ module Citrine
     @@camera3d_def : Crystal::ClassDef? = nil
     @@rect_def : Crystal::ClassDef? = nil
     @@texture_def : Crystal::ClassDef? = nil
+    @@sprite_sheet_def : Crystal::ClassDef? = nil
+    @@random_def : Crystal::ClassDef? = nil
     @@sound_def : Crystal::ClassDef? = nil
     @@font_def : Crystal::ClassDef? = nil
     @@video_stream_def : Crystal::ClassDef? = nil
@@ -772,9 +774,162 @@ module Citrine
             nil
           end
 
+          def sheet(cols : Int32, rows : Int32 = 1) : SpriteSheet
+            SpriteSheet.new(self, cols, rows)
+          end
+
           def unload : Nil
             Citrine.unload_texture(@handle) if @handle > 0
             nil
+          end
+        end
+      CR
+      )).clone
+    end
+
+    def self.sprite_sheet_def : Crystal::ClassDef
+      (@@sprite_sheet_def ||= parse_class_def(<<-'CR'
+        struct SpriteSheet
+          getter texture : Texture
+          getter cols : Int32
+          getter rows : Int32
+          getter cell_width : Int32
+          getter cell_height : Int32
+          getter frame_count : Int32
+
+          def initialize(@texture : Texture, cols : Int32 = 1, rows : Int32 = 1)
+            c = cols > 0 ? cols : 1
+            r = rows > 0 ? rows : 1
+            @cols = c
+            @rows = r
+            @cell_width = @texture.width > 0 ? (@texture.width // c) : 0
+            @cell_height = @texture.height > 0 ? (@texture.height // r) : 0
+            @frame_count = c * r
+          end
+
+          def self.load(path : String, cols : Int32 = 1, rows : Int32 = 1) : SpriteSheet
+            SpriteSheet.new(Texture.load(path), cols, rows)
+          end
+
+          def valid? : Bool
+            @texture.valid? && @cell_width > 0 && @cell_height > 0
+          end
+
+          def frame_rect(frame : Int32) : Rect
+            f = frame
+            f = 0 if f < 0
+            f = f % @frame_count if @frame_count > 0
+            col = f % @cols
+            row = f // @cols
+            Rect.new(
+              (col * @cell_width).to_f32,
+              (row * @cell_height).to_f32,
+              @cell_width.to_f32,
+              @cell_height.to_f32
+            )
+          end
+
+          def draw(
+            frame : Int32,
+            x, y,
+            width = nil,
+            height = nil,
+            tint : Color = Color::White,
+            flip_x : Bool = false,
+            flip_y : Bool = false
+          ) : Nil
+            return nil if @texture.handle <= 0 || @cell_width <= 0 || @cell_height <= 0
+            f = frame
+            f = 0 if f < 0
+            f = f % @frame_count if @frame_count > 0
+            sx = ((f % @cols) * @cell_width).to_f32
+            sy = ((f // @cols) * @cell_height).to_f32
+            sw = @cell_width.to_f32
+            sh = @cell_height.to_f32
+            dw = width ? width.to_f32 : sw
+            dh = height ? height.to_f32 : sh
+            dx = x.to_f32
+            dy = y.to_f32
+            if !flip_x && !flip_y && dw == sw && dh == sh
+              Citrine.draw_texture_rec(@texture.handle, sx, sy, sw, sh, dx, dy, tint)
+            else
+              flags = (flip_x ? 1 : 0) | (flip_y ? 2 : 0)
+              Citrine.draw_texture_pro(@texture.handle, sx, sy, sw, sh, dx, dy, dw, dh, 0.0_f32, 0.0_f32, 0.0_f32, tint, flags)
+            end
+            nil
+          end
+
+          def unload : Nil
+            @texture.unload
+          end
+        end
+      CR
+      )).clone
+    end
+
+    def self.random_def : Crystal::ClassDef
+      (@@random_def ||= parse_class_def(<<-'CR'
+        class Random
+          property state : Int32
+
+          def initialize(seed : Int32 = 0)
+            s = seed != 0 ? seed : Citrine.rtc_seed(0)
+            s = 0x5A17C3E9 if s == 0
+            @state = s
+          end
+
+          def self.default : Random
+            Random.new(0)
+          end
+
+          def next_u32 : Int32
+            x = @state
+            x = 0x5A17C3E9 if x == 0
+            x = x ^ (x << 13)
+            x = x ^ ((x >> 17) & 0x7FFF)
+            x = x ^ (x << 5)
+            @state = x
+            x
+          end
+
+          def next_float : Float32
+            (next_u32 & 0x00FFFFFF).to_f32 / 16777216.0_f32
+          end
+
+          def next_bool : Bool
+            (next_u32 & 1) != 0
+          end
+
+          def next_int(min : Int32, max : Int32) : Int32
+            return min if max <= min
+            span = (max - min) + 1
+            min + ((next_u32 & 0x7FFFFFFF) % span)
+          end
+
+          def rand : Float32
+            next_float
+          end
+
+          def rand(max : Int32) : Int32
+            return 0 if max <= 1
+            (next_u32 & 0x7FFFFFFF) % max
+          end
+
+          def rand(min : Float32, max : Float32) : Float32
+            min + (max - min) * next_float
+          end
+
+          def self.rand : Float32
+            ((Citrine.rand & 0x00FFFFFF).to_f32) / 16777216.0_f32
+          end
+
+          def self.rand(max : Int32) : Int32
+            return 0 if max <= 1
+            (Citrine.rand & 0x7FFFFFFF) % max
+          end
+
+          def self.next_float : Float32
+            ((Citrine.rand & 0x00FFFFFF).to_f32) / 16777216.0_f32
           end
         end
       CR
@@ -804,8 +959,14 @@ module Citrine
             @handle > 0
           end
 
-          def play : Nil
-            Citrine.play_sound(@handle) if @handle > 0
+          def duration : Float32
+            @handle > 0 ? Citrine.sound_duration(@handle) : 0.0_f32
+          end
+
+          def play(vol : Int32 = -1) : Nil
+            return nil if @handle <= 0
+            Citrine.set_sound_volume(@handle, vol) if vol >= 0
+            Citrine.play_sound(@handle)
             nil
           end
 
@@ -852,6 +1013,7 @@ module Citrine
           getter glyph_count : Int32
           getter tex_handle : Int32
           @table : Pointer(Int32)
+          @allocated : Bool
 
           def self.load(path : String, nearest : Bool = false) : Font
             Font.new(path, nearest)
@@ -874,6 +1036,7 @@ module Citrine
             @glyph_count = 0
             @tex_handle = 0
             @table = Pointer(Int32).malloc(1024, 0)
+            @allocated = true
 
             return if @path.bytesize == 0
 
@@ -1025,6 +1188,33 @@ module Citrine
 
           def draw(text : String, x : Int32, y : Int32, size : Int32 = @size, color : Color = Color::White) : Nil
             draw_aligned(text, x, y, size, color, 0, 0)
+          end
+
+          def draw_centered(
+            text : String,
+            cx : Int32,
+            y : Int32,
+            size : Int32 = @size,
+            color : Color = Color::White,
+            shadow : Bool = false,
+            extra_line_gap : Int32 = 0
+          ) : Nil
+            if shadow && color.a > 0_u8
+              sh_a = ((color.a.to_i32 * 3) // 4).to_u8
+              draw_aligned(text, cx + 1, y + 1, size, Color.new(0_u8, 0_u8, 0_u8, sh_a), 1, extra_line_gap)
+            end
+            draw_aligned(text, cx, y, size, color, 1, extra_line_gap)
+          end
+
+          def draw_right(
+            text : String,
+            rx : Int32,
+            y : Int32,
+            size : Int32 = @size,
+            color : Color = Color::White,
+            extra_line_gap : Int32 = 0
+          ) : Nil
+            draw_aligned(text, rx, y, size, color, 2, extra_line_gap)
           end
 
           # Zero-allocation multi-line aligned glyph renderer (`align`: 0 = left at `x`, 1 = centered on `x`, 2 = right at `x`).
@@ -1271,9 +1461,16 @@ module Citrine
               Citrine.unload_texture(@tex_handle)
               @tex_handle = 0
             end
-            GC.free(@table.as(Void*))
+            if @allocated
+              GC.free(@table.as(Void*))
+              @allocated = false
+            end
             @glyph_count = 0
             nil
+          end
+
+          def finalize
+            unload
           end
         end
       CR
@@ -1547,6 +1744,15 @@ module Citrine
         fn_name.starts_with?("Texture#") ||
         fn_name.starts_with?("Texture.") ||
         fn_name.starts_with?("Texture::") ||
+        fn_name.starts_with?("SpriteSheet#") ||
+        fn_name.starts_with?("SpriteSheet.") ||
+        fn_name.starts_with?("SpriteSheet::") ||
+        fn_name.starts_with?("Random#") ||
+        fn_name.starts_with?("Random.") ||
+        fn_name.starts_with?("Random::") ||
+        fn_name.starts_with?("Sound#") ||
+        fn_name.starts_with?("Sound.") ||
+        fn_name.starts_with?("Sound::") ||
         fn_name.starts_with?("Font#") ||
         fn_name.starts_with?("Font.") ||
         fn_name.starts_with?("Font::") ||

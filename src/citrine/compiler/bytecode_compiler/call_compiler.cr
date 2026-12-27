@@ -89,6 +89,30 @@ module Citrine
           res_reg = emit_native_call(NativeId::RtcSeed, [z_reg], allocator, instructions, dest)
           allocator.free_temp(z_reg)
           return res_reg
+        elsif node.name == "overlay_load" && node.args.size == 1
+          path_r = compile_node(node.args[0], allocator, instructions, fn)
+          z_r = emit_int32_const_reg(0, allocator, instructions)
+          res_reg = emit_native_call(NativeId::OverlayLoad, [path_r, z_r], allocator, instructions, dest)
+          allocator.free_temp(path_r)
+          allocator.free_temp(z_r)
+          return res_reg
+        elsif node.name == "overlay_shared_state" && node.args.empty?
+          op_reg = emit_int32_const_reg(5, allocator, instructions)
+          res_reg = emit_native_call(NativeId::OverlayCall, [op_reg], allocator, instructions, dest)
+          allocator.free_temp(op_reg)
+          return res_reg
+        elsif node.name == "system_metric" && node.args.size == 1
+          op_reg = compile_node(node.args[0], allocator, instructions, fn)
+          res_reg = emit_native_call(NativeId::OverlayCall, [op_reg], allocator, instructions, dest)
+          allocator.free_temp(op_reg)
+          return res_reg
+        elsif node.name == "sound_duration" && node.args.size == 1
+          id_r = compile_node(node.args[0], allocator, instructions, fn)
+          op_r = emit_int32_const_reg(4, allocator, instructions)
+          z_r = emit_int32_const_reg(0, allocator, instructions)
+          res_reg = emit_native_call(NativeId::SpuVoiceControl, [id_r, op_r, z_r, z_r, z_r, z_r], allocator, instructions, dest)
+          [id_r, op_r, z_r].each { |r| allocator.free_temp(r) }
+          return res_reg
         elsif node.name == "overlay_step"
           op_reg = emit_int32_const_reg(0, allocator, instructions)
           res_reg = emit_native_call(NativeId::OverlayCall, [op_reg], allocator, instructions, dest)

@@ -124,8 +124,16 @@ module Citrine
         program.structs["Camera3D"] = StdlibPrelude.camera3d_def
       end
 
-      if StdlibPrelude.program_mentions?(program, "Rect") && !program.structs.has_key?("Rect")
+      uses_sprite_sheet = StdlibPrelude.program_mentions?(program, "SpriteSheet") ||
+                          StdlibPrelude.program_mentions?(program, ".sheet(")
+
+      if (StdlibPrelude.program_mentions?(program, "Rect") || uses_sprite_sheet) && !program.structs.has_key?("Rect")
         program.structs["Rect"] = StdlibPrelude.rect_def
+      end
+
+      if StdlibPrelude.program_mentions?(program, "Random") && !program.structs.has_key?("Random")
+        program.structs["Random"] = StdlibPrelude.random_def
+        program.structs["Citrine::Random"] ||= program.structs["Random"]
       end
 
       uses_video_stream = StdlibPrelude.program_mentions?(program, "VideoStream")
@@ -140,10 +148,15 @@ module Citrine
         program.structs["Citrine::Font"] ||= program.structs["Font"]
       end
 
-      uses_texture = uses_video_stream || StdlibPrelude.program_mentions?(program, "Texture")
+      uses_texture = uses_video_stream || uses_sprite_sheet || StdlibPrelude.program_mentions?(program, "Texture")
       if uses_texture && !program.structs.has_key?("Texture")
         program.structs["Texture"] = StdlibPrelude.texture_def
         program.structs["Citrine::Texture"] ||= program.structs["Texture"]
+      end
+
+      if uses_sprite_sheet && !program.structs.has_key?("SpriteSheet")
+        program.structs["SpriteSheet"] = StdlibPrelude.sprite_sheet_def
+        program.structs["Citrine::SpriteSheet"] ||= program.structs["SpriteSheet"]
       end
 
       if StdlibPrelude.program_mentions?(program, "Sound") && !program.structs.has_key?("Sound")

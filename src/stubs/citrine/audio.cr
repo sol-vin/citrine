@@ -237,31 +237,40 @@ module Citrine
     struct Sound
       property handle : UInt32
       property path : String
+      property bus : Bus
 
-      def initialize(@handle : UInt32, @path : String = "")
+      def initialize(@handle : UInt32, @path : String = "", @bus : Bus = Bus::SFX)
       end
 
       # Loads a `.vag` SPU2 4-bit ADPCM sound effect into SPU2 RAM (`0x24000..0x1FFFFF`).
-      def self.load(path : String) : Sound
+      def self.load(path : String, bus : Bus = Bus::SFX) : Sound
         eff = path
         h = Citrine.load_sound(eff)
         if h == 0_u32 && (eff.ends_with?(".wav") || eff.ends_with?(".ogg") || eff.ends_with?(".mp3"))
           eff = eff[0, eff.bytesize - 4] + ".vag"
           h = Citrine.load_sound(eff)
         end
-        Sound.new(h, eff)
+        Sound.new(h, eff, bus)
       end
 
       def valid? : Bool
         @handle > 0_u32
       end
 
-      # Plays this sound effect with volume, pitch, and stereo panning (-1.0 to 1.0)
+      # Exact playback duration in seconds computed directly from the loaded SPU2 VAGp descriptor.
+      def duration : Float32
+        @handle > 0_u32 ? Citrine.sound_duration(@handle) : 0.0_f32
+      end
+
+      # Plays this sound effect with bus-attenuated volume, pitch, and stereo panning (-1.0 to 1.0)
       def play(volume : Number = 1.0, pitch : Number = 1.0, pan : Number = 0.0) : Nil
-        eff_vol = Audio.compute_effective_volume(Bus::SFX, volume)
+        return if @handle == 0_u32
+        eff_vol = Audio.compute_effective_volume(@bus, volume)
         return if eff_vol <= 0
         Citrine.set_sound_volume(@handle, eff_vol)
-        Citrine.set_sound_pitch(@handle, pitch.to_f32)
+        if pitch.to_f32 != 1.0_f32
+          Citrine.set_sound_pitch(@handle, pitch.to_f32)
+        end
         Citrine.play_sound(@handle)
       end
 
@@ -293,11 +302,110 @@ module Citrine
       end
 
       def unload : Nil
-        Citrine.unload_sound(@handle)
+        if @handle > 0_u32
+          Citrine.unload_sound(@handle)
+          @handle = 0_u32
+        end
       end
 
       def playing? : Bool
-        true
+        @handle > 0_u32
+      end
+    end
+
+    # Managed collection of related `.vag` clips (footsteps, voice lines, randomized impacts)
+    # supporting round-robin `#play_next`, non-repeating `#play_random`, `#play(idx)`, and `#stop_all`.
+    class SoundGroup
+      getter clips : Array(Sound)
+      property bus : Bus
+      property cursor : Int32
+      @last_rand : Int32
+
+      def initialize(@bus : Bus = Bus::SFX)
+        @clips = [] of Sound
+        @cursor = 0
+        @last_rand = -1
+      end
+
+      def self.load(paths : Array(String), bus : Bus = Bus::SFX) : SoundGroup
+        grp = SoundGroup.new(bus)
+        i = 0
+        while i < paths.size
+          grp.add(paths[i])
+          i += 1
+        end
+        grp
+      end
+
+      def add(path : String) : Sound
+        s = Sound.load(path, @bus)
+        @clips << s
+        s
+      end
+
+      def size : Int32
+        @clips.size
+      end
+
+      def empty? : Bool
+        @clips.empty?
+      end
+
+      def [](idx : Int32) : Sound
+        @clips[idx]
+      end
+
+      def duration(idx : Int32) : Float32
+        return 0.0_f32 if idx < 0 || idx >= @clips.size
+        @clips[idx].duration
+      end
+
+      # Plays clip `idx` and returns its duration in seconds.
+      def play(idx : Int32, volume : Number = 1.0, pitch : Number = 1.0) : Float32
+        return 0.0_f32 if idx < 0 || idx >= @clips.size
+        s = @clips[idx]
+        s.play(volume: volume, pitch: pitch)
+        s.duration
+      end
+
+      # Plays the next clip in round-robin order and returns its duration in seconds.
+      def play_next(volume : Number = 1.0, pitch : Number = 1.0) : Float32
+        n = @clips.size
+        return 0.0_f32 if n == 0
+        idx = @cursor % n
+        @cursor = idx + 1
+        play(idx, volume, pitch)
+      end
+
+      # Plays a pseudo-random clip (avoiding immediate back-to-back repeats when `size > 1`).
+      def play_random(volume : Number = 1.0, pitch : Number = 1.0) : Float32
+        n = @clips.size
+        return 0.0_f32 if n == 0
+        idx = (Citrine.rand & 0x7FFFFFFF) % n
+        if n > 1 && idx == @last_rand
+          idx = (idx + 1) % n
+        end
+        @last_rand = idx
+        play(idx, volume, pitch)
+      end
+
+      def stop_all : Nil
+        i = 0
+        while i < @clips.size
+          @clips[i].stop
+          i += 1
+        end
+        nil
+      end
+
+      def unload : Nil
+        i = 0
+        while i < @clips.size
+          @clips[i].unload
+          i += 1
+        end
+        @clips.clear
+        nil
       end
     end
 
@@ -600,9 +708,16 @@ module Citrine
     # -----------------------------------------------------------------------
 
     # Loads SPU2 sound effect sample from disc into sound memory and returns Sound object
-    def self.load_sound(path : String) : Sound
-      handle = Citrine.load_sound(path)
-      Sound.new(handle, path)
+    def self.load_sound(path : String, bus : Bus = Bus::SFX) : Sound
+      Sound.load(path, bus)
+    end
+
+    def self.load_sfx(path : String) : Sound
+      Sound.load(path, Bus::SFX)
+    end
+
+    def self.load_voice(path : String) : Sound
+      Sound.load(path, Bus::Voice)
     end
 
     # Fires a one-shot sound effect by path or handle
@@ -771,8 +886,8 @@ module Citrine
     end
 
     private def self.probe_cas_duration(path : String) : Float32
-      hdr = Pointer(UInt8).malloc(32)
-      got = Citrine.fs_read_chunk(path, 0, hdr, 32)
+      hdr = Bytes.new(32)
+      got = File.read_at(path, 0, hdr, 32)
       dur_sec = 0.0_f32
       if got >= 28 && hdr[0] == 0x43_u8 && hdr[1] == 0x41_u8 && hdr[2] == 0x53_u8
         dur_ms = hdr[24].to_u32 | (hdr[25].to_u32 << 8) | (hdr[26].to_u32 << 16) | (hdr[27].to_u32 << 24)
@@ -780,7 +895,6 @@ module Citrine
         flags = hdr[6].to_u32 | (hdr[7].to_u32 << 8)
         @@music_loop = (flags & 1_u32) != 0_u32
       end
-      GC.free(hdr.as(Void*))
       dur_sec
     end
 

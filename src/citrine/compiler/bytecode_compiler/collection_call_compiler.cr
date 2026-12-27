@@ -697,7 +697,15 @@ module Citrine
       # --- 7. Core Array / Collection Operations ---
       if (node.name == "push" || node.name == "<<") && node.obj && node.args.size == 1
         arr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
-        val_reg = compile_node(node.args[0], allocator, instructions, fn)
+        raw_val_reg = compile_node(node.args[0], allocator, instructions, fn)
+        elem_t = infer_expr_type(node.args[0]) || unwrap_element_type(recv_type)
+        val_reg = if should_copy_struct_rhs?(node.args[0], elem_t)
+                    cp = emit_native_call(NativeId::StructCopy, [raw_val_reg], allocator, instructions)
+                    allocator.free_temp(raw_val_reg)
+                    cp
+                  else
+                    raw_val_reg
+                  end
         seq_base = allocator.alloc_contiguous(2)
         instructions << Instruction.encode_abc(Opcode::Move, seq_base, arr_reg, 0_u8)
         instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, val_reg, 0_u8)
@@ -786,6 +794,48 @@ module Citrine
           allocator.free_temp(arr_reg)
           return dest
         end
+      end
+
+      if node.name == "sample" && node.obj && node.args.size <= 1
+        arr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+        sz_r = allocator.alloc_temp
+        zero_r = allocator.alloc_temp
+        gt_r = allocator.alloc_temp
+        instructions << Instruction.new(Instruction.call_native_raw(sz_r, arr_reg, NativeId::ArraySize))
+        instructions << Instruction.encode_load_int(zero_r, 0_u16)
+        instructions << Instruction.encode_load_nil(dest)
+        instructions << Instruction.encode_cmp(CompareSubOp::Gt, gt_r, sz_r, zero_r)
+        j_empty = instructions.size
+        instructions << Instruction.encode_jump_if_false(gt_r, 0_i16)
+
+        idx_r = allocator.alloc_temp
+        if rng_arg = node.args.first?
+          # Call `rng.rand(sz)` if custom RNG provided
+          tmp_sz_var = "__smp_sz_#{instructions.size}"
+          sz_loc = allocator.allocate_local(tmp_sz_var)
+          @var_types[tmp_sz_var] = "Int32"
+          instructions << Instruction.encode_abc(Opcode::Move, sz_loc, sz_r, 0_u8)
+          rcall = Crystal::Call.new(rng_arg.clone, "rand", [Crystal::Var.new(tmp_sz_var).as(Crystal::ASTNode)])
+          r_out = compile_node(rcall, allocator, instructions, fn)
+          instructions << Instruction.encode_abc(Opcode::Move, idx_r, r_out, 0_u8)
+          allocator.free_temp(r_out)
+        else
+          seed_r = allocator.alloc_temp
+          mask_r = emit_int32_const_reg(0x7FFF_FFFF, allocator, instructions)
+          instructions << Instruction.new(Instruction.call_native_raw(seed_r, zero_r, NativeId::RtcSeed))
+          instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::And.value, seed_r, seed_r, mask_r)
+          instructions << Instruction.encode_rrr(Opcode::DivMod, DivModSubOp::ModS32.value, idx_r, seed_r, sz_r)
+          allocator.free_temp(seed_r)
+          allocator.free_temp(mask_r)
+        end
+
+        seq_b = allocator.alloc_contiguous(2)
+        instructions << Instruction.encode_abc(Opcode::Move, seq_b, arr_reg, 0_u8)
+        instructions << Instruction.encode_abc(Opcode::Move, (seq_b + 1).to_u8, idx_r, 0_u8)
+        instructions << Instruction.new(Instruction.call_native_raw(dest, seq_b, NativeId::ArrayGet))
+        instructions[j_empty] = Instruction.encode_jump_if_false(gt_r, (instructions.size - j_empty - 1).to_i16)
+        [arr_reg, sz_r, zero_r, gt_r, idx_r, seq_b, (seq_b + 1).to_u8].each { |r| allocator.free_temp(r) }
+        return dest
       end
 
       if node.name == "first" && node.obj && node.args.empty?

@@ -19,6 +19,7 @@ module Citrine
     property vm_contexts : Hash(String, VmContextDef)
     property active_context_name : String?
     property boot_screen : Bool = true
+    property scratch_only_structs : Set(String) = Set(String).new
 
     def initialize(@filename : String? = nil)
       @defs = {} of String => Crystal::Def
@@ -83,6 +84,20 @@ module Citrine
         i = 0
         while i < node.expressions.size
           child = node.expressions[i]
+          if child.is_a?(Crystal::Annotation) && (child.path.to_s == "ScratchOnly" || child.path.to_s == "NoHeapEscape")
+            if (next_c = node.expressions[i + 1]?) && next_c.is_a?(Crystal::ClassDef)
+              sname = next_c.name.to_s
+              program.scratch_only_structs << sname
+              unless namespace.empty?
+                (0...namespace.size).each do |ni|
+                  program.scratch_only_structs << (namespace[ni..-1] + [sname]).join("::")
+                end
+              end
+            end
+            i += 1
+            next
+          end
+
           if child.is_a?(Crystal::Annotation) && child.path.to_s == "Context"
             ctx_names = child.args.map { |a| extract_name(a) }.compact
             ctx_names = ["default"] if ctx_names.empty?

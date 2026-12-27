@@ -32,16 +32,15 @@ sections:
       - Every V-Blank (`Citrine.begin_drawing` / `Citrine.end_drawing`), the bump pointer is reset back to base in O(1) time.
       - **Zero memory leaks and zero GC pauses**.
       
-      ### Struct Allocation Guarantee
-      In Citrine, all `struct` instances are allocated in Tier 1 scratch memory:
-      ```crystal
-      struct Particle
-        property x : Float32, y : Float32
-      end
-      
-      p = Particle.new # Allocated in Tier 1 scratch pool
-      ```
-      Struct instances are automatically reclaimed at VSync without manual freeing or GC tracking.
+      ### Automatic Struct Scratch-to-Heap Promotion & Value Semantics
+      In Citrine, temporary `struct` instances allocate in Tier 1 scratch memory (`0x00400000`) in 2 CPU cycles.
+      When a user-defined `struct` is stored in an instance variable (`@hero = Hero.new`), class variable,
+      `Array(MyStruct)`, or `Hash(K, MyStruct)`, the runtime write barrier (`Citrine_PromoteScratchValue`)
+      automatically promotes it to the GC-managed heap with value-copy isolation on assignment and
+      zero-allocation in-place `arr[i].field += delta` element mutation!
+
+      To enforce strict frame-local scratch allocation at compile time for ultra-hot math temporaries,
+      annotate the struct with `@[ScratchOnly]`.
     examples:
       - |
         ```crystal

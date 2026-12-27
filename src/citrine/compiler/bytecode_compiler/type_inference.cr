@@ -618,8 +618,10 @@ module Citrine
         end
       elsif (obj_s.empty? || obj_s == "Citrine") && ["rtc_seed", "cpu_cycles", "cdvd_seek_entropy"].includes?(node.name)
         return "UInt32"
-      elsif (obj_s.empty? || obj_s == "Citrine") && ["draw_tex_batch_3d", "overlay_load", "overlay_unload", "overlay_call", "overlay_step", "overlay_draw", "overlay_active_id", "overlay_code_bytes", "overlay_rodata_bytes", "register_overlay", "fs_size", "fs_read_chunk"].includes?(node.name)
+      elsif (obj_s.empty? || obj_s == "Citrine") && ["draw_tex_batch_3d", "overlay_load", "overlay_unload", "overlay_call", "overlay_step", "overlay_draw", "overlay_active_id", "overlay_code_bytes", "overlay_rodata_bytes", "overlay_shared_state", "system_metric", "register_overlay", "fs_size", "fs_read_chunk"].includes?(node.name)
         return "Int32"
+      elsif (obj_s.empty? || obj_s == "Citrine") && node.name == "sound_duration"
+        return "Float32"
       elsif (obj_s.empty? || obj_s == "Citrine") && node.name == "overlay_loaded?"
         return "Bool"
       elsif (obj_s == "Model" || obj_s == "Citrine::Model") && node.name == "load"
@@ -686,10 +688,17 @@ module Citrine
         return "UDPSocket"
       elsif (obj_s == "TCPSocket" || obj_s == "TcpSocket" || obj_s == "Net::TcpSocket" || obj_s == "Citrine::Net::TcpSocket") && node.name == "new"
         return "TCPSocket"
+      elsif (obj_s == "Random" || obj_s == "Citrine::Random") && node.name == "rand"
+        return node.args.size == 1 && !is_float_type?(infer_expr_type(node.args[0], depth)) ? "Int32" : "Float32"
       end
 
       if node.obj
         sock_t = infer_expr_type(node.obj, depth)
+        if sock_t == "Random" || sock_t == "Citrine::Random"
+          if node.name == "rand"
+            return node.args.size == 1 && !is_float_type?(infer_expr_type(node.args[0], depth)) ? "Int32" : "Float32"
+          end
+        end
         if sock_t == "UDPSocket" || sock_t == "UdpSocket" || sock_t == "Net::UdpSocket" || sock_t == "Citrine::Net::UdpSocket"
           case node.name
           when "receive"                          then return "String"
@@ -835,7 +844,7 @@ module Citrine
           return unwrap_element_type(arg_t)
         end
         return nil
-      when "[]", "[]?", "first", "last", "pop", "delete", "delete_at", "find", "begin", "end", "fetch", "receive", "try_receive", "value"
+      when "[]", "[]?", "first", "last", "sample", "pop", "delete", "delete_at", "find", "begin", "end", "fetch", "receive", "try_receive", "value"
         recv_t = infer_expr_type(node.obj, depth)
         if recv_t == "String" && (node.name == "[]" || node.name == "[]?")
           if node.args.size == 2 || node.args.first?.is_a?(Crystal::RangeLiteral) || infer_expr_type(node.args.first?, depth).try(&.starts_with?("Range"))

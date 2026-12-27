@@ -137,25 +137,29 @@ module Citrine
         @allocated = true
       end
 
+      private def self.decode_i32_le(buf : Bytes, off : Int32) : Int32
+        buf[off].to_i32 | (buf[off + 1].to_i32 << 8) | (buf[off + 2].to_i32 << 16) | (buf[off + 3].to_i32 << 24)
+      end
+
+      private def self.decode_f32_le(buf : Bytes, off : Int32) : Float32
+        Float32.from_bits(decode_i32_le(buf, off))
+      end
+
       # Loads a `.ccol` binary collision world directly from disc / `.PAK`, sizing capacity to exact file contents
       # plus `extra_dynamic_slots` for runtime-spawned props/projectiles.
       def self.load(path : String, extra_dynamic_slots : Int32 = 32) : CollisionWorld3D
-        fsize = Citrine.fs_size(path)
+        fsize = File.size(path)
         return CollisionWorld3D.new(64, 0) if fsize < 16
 
-        raw = Pointer(UInt8).malloc((fsize + 15) & ~15)
-        got = Citrine.fs_read_chunk(path, 0, raw, fsize)
+        raw = Bytes.new(fsize)
+        got = File.read_at(path, 0, raw, fsize)
         if got < 16 || raw[0] != 0x43_u8 || raw[1] != 0x43_u8 || raw[2] != 0x4F_u8 || raw[3] != 0x4C_u8
-          GC.free(raw.as(Void*))
           return CollisionWorld3D.new(64, 0)
         end
 
-        raw_f32 = raw.as(Pointer(Float32))
-        raw_i32 = raw.as(Pointer(Int32))
-
         c_cnt = (raw[6].to_i32 | (raw[7].to_i32 << 8))
         t_cnt = (raw[8].to_i32 | (raw[9].to_i32 << 8))
-        tri_off = raw[12].to_i32 | (raw[13].to_i32 << 8) | (raw[14].to_i32 << 16) | (raw[15].to_i32 << 24)
+        tri_off = decode_i32_le(raw, 12)
 
         w = CollisionWorld3D.new(c_cnt + extra_dynamic_slots, t_cnt)
 
@@ -168,9 +172,7 @@ module Citrine
           uid = raw[off + 2].to_i32 | (raw[off + 3].to_i32 << 8)
           layer = raw[off + 4].to_i32 | (raw[off + 5].to_i32 << 8)
           mask = raw[off + 6].to_i32 | (raw[off + 7].to_i32 << 8)
-
-          f_base = (off + 8) >> 2
-          tag_word = raw_i32[(off + 40) >> 2]
+          tag_word = decode_i32_le(raw, off + 40)
 
           ib = ci * COL_I32_STRIDE
           fb = ci * COL_F32_STRIDE
@@ -181,8 +183,8 @@ module Citrine
           w.raw_set_col_i32(ib + 4, tag_word)
           w.raw_set_col_i32(ib + 5, 0)
 
-          8.times { |fi| w.raw_set_col_f32(fb + fi, raw_f32[f_base + fi]) }
-          w.raw_set_col_f32(fb + 8, raw_f32[(off + 44) >> 2])
+          8.times { |fi| w.raw_set_col_f32(fb + fi, decode_f32_le(raw, off + 8 + (fi << 2))) }
+          w.raw_set_col_f32(fb + 8, decode_f32_le(raw, off + 44))
           ci += 1
         end
         w.raw_set_counts(c_cnt, 0)
@@ -191,17 +193,14 @@ module Citrine
         while ti < t_cnt
           off = tri_off + ti * 40
           break if off + 40 > got
-          tf_base = off >> 2
           layer = raw[off + 36].to_i32 | (raw[off + 37].to_i32 << 8)
           mask = raw[off + 38].to_i32 | (raw[off + 39].to_i32 << 8)
           tb = ti * TRI_F32_STRIDE
-          9.times { |fi| w.raw_set_tri_f32(tb + fi, raw_f32[tf_base + fi]) }
+          9.times { |fi| w.raw_set_tri_f32(tb + fi, decode_f32_le(raw, off + (fi << 2))) }
           w.raw_set_tri_i32(ti, layer | (mask << 16))
           ti += 1
         end
         w.raw_set_counts(ci, ti)
-
-        GC.free(raw.as(Void*))
         w
       end
 
@@ -250,6 +249,10 @@ module Citrine
           @triangle_count = 0
         end
         nil
+      end
+
+      def finalize
+        free!
       end
 
       def add_aabb(
@@ -1085,6 +1088,10 @@ module Citrine
           @allocated = false
         end
         nil
+      end
+
+      def finalize
+        free!
       end
 
       def spawn(

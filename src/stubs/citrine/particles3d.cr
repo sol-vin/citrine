@@ -265,6 +265,10 @@ module Citrine
         nil
       end
 
+      def finalize
+        free!
+      end
+
       private def rand_f32 : Float32
         x = @rng_state
         x ^= x << 13

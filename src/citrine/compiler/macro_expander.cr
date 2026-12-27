@@ -390,6 +390,7 @@ module Citrine
         "bake_pack",
         "bake_spu2_sound",
         "disc_layout",
+        "export_overlay",
         "zone_id",
         "album_track_count",
         "disc_files",
@@ -451,6 +452,8 @@ module Citrine
         expand_bake_pack(call)
       when "disc_layout"
         expand_disc_layout(call)
+      when "export_overlay"
+        expand_export_overlay(call)
       when "zone_id"
         expand_zone_id(call)
       when "bake_spu2_sound"
@@ -1577,6 +1580,47 @@ module Citrine
                 end
               end
             end)
+          when "rooms"
+            next if stmt.args.empty?
+            glob_rel = extract_macro_str(stmt.args[0])
+            assets_dir = "assets/rooms"
+            pack_prefix = "R"
+            ovl_dir = "ovl"
+            start_id = 1
+            stmt.named_args.try(&.each do |na|
+              case na.name
+              when "assets_dir"  then assets_dir = extract_macro_str(na.value).gsub('\\', '/').rstrip('/')
+              when "pack_prefix" then pack_prefix = extract_macro_str(na.value)
+              when "ovl_dir"     then ovl_dir = extract_macro_str(na.value).gsub('\\', '/').strip('/')
+              when "start_id"    then start_id = na.value.to_s.to_i? || 1
+              end
+            end)
+            base_dir = @filename ? File.dirname(@filename.not_nil!) : Dir.current
+            abs_glob = File.expand_path(glob_rel, base_dir).gsub('\\', '/')
+            matched_files = Dir.glob(abs_glob).select { |p| File.file?(p) }.sort!
+            matched_files.each_with_index do |full_src, idx|
+              norm_src = full_src.gsub('\\', '/')
+              stem = File.basename(norm_src, ".cr")
+              short_tag = stem.includes?("_") ? stem.split("_").first : stem
+              pack_name = sprintf("%s%02d.PAK", pack_prefix, idx)
+              oid = start_id + idx
+              clean_ov_tgt = "#{ovl_dir}/#{short_tag}.ovl"
+              zspec = manifest.ensure_zone(stem, pack_name)
+              zspec.contiguous = true
+              manifest.add_overlay(oid, clean_ov_tgt, norm_src)
+              zspec.overlay_target = clean_ov_tgt
+              zspec.place_patterns << "#{assets_dir}/#{stem}/**"
+              zspec.stream_patterns << "#{assets_dir}/#{stem}/*.cas"
+              emitted_calls << Crystal::Call.new(
+                Crystal::Path.new(["Citrine"]),
+                "register_overlay",
+                [
+                  Crystal::NumberLiteral.new(oid),
+                  Crystal::StringLiteral.new(clean_ov_tgt),
+                  Crystal::StringLiteral.new(norm_src),
+                ] of Crystal::ASTNode
+              )
+            end
           when "zone", "room"
             next if stmt.args.empty?
             zname = extract_macro_str(stmt.args[0])
@@ -1654,6 +1698,122 @@ module Citrine
       end
       emitted_calls << Crystal::NilLiteral.new
       Crystal::Expressions.new(emitted_calls)
+    end
+
+    # Declarative COV1 dynamic code overlay entrypoint generator:
+    #   Citrine.export_overlay(MyRoomScene)
+    #   Citrine.export_overlay(MyRoomScene, MySharedState)
+    private def expand_export_overlay(call : Crystal::Call) : Crystal::ASTNode
+      return Crystal::Nop.new if call.args.empty?
+      scene_type = call.args[0].to_s.strip
+      state_type = call.args.size >= 2 ? call.args[1].to_s.strip : nil
+
+      code = if st = state_type
+               <<-CR
+               module CitrineOverlayExportHost
+                 @@scene : #{scene_type}? = nil
+
+                 def self.init(state : #{st}) : Int32
+                   sc = #{scene_type}.new(state)
+                   sc.enter
+                   @@scene = sc
+                   1
+                 end
+
+                 def self.step : Int32
+                   if sc = @@scene
+                     sc.update(Citrine.get_delta_time)
+                   end
+                   1
+                 end
+
+                 def self.draw : Int32
+                   if sc = @@scene
+                     sc.draw
+                   end
+                   1
+                 end
+
+                 def self.shutdown : Int32
+                   if sc = @@scene
+                     sc.exit
+                   end
+                   @@scene = nil
+                   1
+                 end
+               end
+
+               def __ovl_init(state : #{st}) : Int32
+                 CitrineOverlayExportHost.init(state)
+               end
+
+               def __ovl_step : Int32
+                 CitrineOverlayExportHost.step
+               end
+
+               def __ovl_draw : Int32
+                 CitrineOverlayExportHost.draw
+               end
+
+               def __ovl_shutdown : Int32
+                 CitrineOverlayExportHost.shutdown
+               end
+               CR
+             else
+               <<-CR
+               module CitrineOverlayExportHost
+                 @@scene : #{scene_type}? = nil
+
+                 def self.init(seed : UInt32) : Int32
+                   _ = seed
+                   sc = #{scene_type}.new
+                   sc.enter
+                   @@scene = sc
+                   1
+                 end
+
+                 def self.step : Int32
+                   if sc = @@scene
+                     sc.update(Citrine.get_delta_time)
+                   end
+                   1
+                 end
+
+                 def self.draw : Int32
+                   if sc = @@scene
+                     sc.draw
+                   end
+                   1
+                 end
+
+                 def self.shutdown : Int32
+                   if sc = @@scene
+                     sc.exit
+                   end
+                   @@scene = nil
+                   1
+                 end
+               end
+
+               def __ovl_init(seed : UInt32) : Int32
+                 CitrineOverlayExportHost.init(seed)
+               end
+
+               def __ovl_step : Int32
+                 CitrineOverlayExportHost.step
+               end
+
+               def __ovl_draw : Int32
+                 CitrineOverlayExportHost.draw
+               end
+
+               def __ovl_shutdown : Int32
+                 CitrineOverlayExportHost.shutdown
+               end
+               CR
+             end
+
+      parse_macro_generated_code(code, "Citrine.export_overlay", call)
     end
 
     private def expand_bake_pack(call : Crystal::Call) : Crystal::ASTNode

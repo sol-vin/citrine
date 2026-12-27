@@ -3,21 +3,30 @@ require "./types"
 
 module Citrine
   class BytecodeCompiler
+    private def resolve_superclass_name(sc : Crystal::ASTNode) : String
+      if sc.is_a?(Crystal::Generic)
+        base = sc.name.to_s.gsub(/^::/, "")
+        if generic_template_exists?(base)
+          return ensure_generic_instantiated(base, sc.type_vars.map(&.to_s))
+        end
+      end
+      sc_name = sc.to_s
+      sc_name.starts_with?("::") ? sc_name[2..-1] : sc_name
+    end
+
     private def ensure_class_extracted(cls_name : String, program : ParsedProgram)
       return if @classes.has_key?(cls_name)
       cls_node = program.structs[cls_name]?
       return unless cls_node
 
       if sc = cls_node.superclass
-        sc_name = sc.to_s
-        sc_name = sc_name[2..-1] if sc_name.starts_with?("::")
+        sc_name = resolve_superclass_name(sc)
         ensure_class_extracted(sc_name, program)
       end
 
       cls_info = ClassInfo.new((@classes.size + 1).to_u32, cls_name)
       if sc = cls_node.superclass
-        sc_name = sc.to_s
-        sc_name = sc_name[2..-1] if sc_name.starts_with?("::")
+        sc_name = resolve_superclass_name(sc)
         if sc_info = @classes[sc_name]?
           cls_info.superclass_id = sc_info.class_id
           cls_info.superclass_name = sc_name
@@ -34,6 +43,9 @@ module Citrine
       end
 
       extract_class_members(cls_node, cls_info)
+      if program.scratch_only_structs.includes?(cls_name) || program.scratch_only_structs.includes?(cls_name.split("::").last)
+        cls_info.scratch_only = true
+      end
       @classes[cls_name] = cls_info
     end
 
@@ -41,7 +53,7 @@ module Citrine
       cls_info.is_abstract = cls_node.abstract?
       cls_info.is_struct = cls_node.struct?
       if sc = cls_node.superclass
-        cls_info.superclass_name = sc.to_s
+        cls_info.superclass_name = resolve_superclass_name(sc)
       end
 
       body = cls_node.body

@@ -1,5 +1,15 @@
-# Citrine Core Stubs and Native API Definitions for PlayStation 2 EE Runtime
-# Modular engine abstraction - require "citrine"
+# Mark a high-frequency transient struct as Tier-1 Scratch-only so accidental heap escape is rejected at compile-time.
+annotation ScratchOnly
+end
+
+annotation NoHeapEscape
+end
+
+module TextAlign
+  Left   = 0
+  Center = 1
+  Right  = 2
+end
 
 struct Pointer(T)
   # Frees memory block on PS2 EE managed heap (maps to `Citrine_PointerFree` on PS2).
@@ -470,9 +480,76 @@ struct Texture
     Sprite.new(self, Rect.new(x, y, width, height))
   end
 
+  # Wraps this texture as a uniform `cols x rows` 2D `SpriteSheet`.
+  def sheet(cols : Int32, rows : Int32 = 1) : SpriteSheet
+    SpriteSheet.new(self, cols, rows)
+  end
+
   # Unloads texture from GS VRAM.
   def unload
     Citrine.unload_texture(@handle)
+  end
+end
+
+# Uniform grid 2D sprite sheet (`cols x rows`) wrapping a GS VRAM `Texture`.
+struct SpriteSheet
+  getter texture : Texture
+  getter cols : Int32
+  getter rows : Int32
+  getter cell_width : Int32
+  getter cell_height : Int32
+  getter frame_count : Int32
+
+  def initialize(@texture : Texture, cols : Int32 = 1, rows : Int32 = 1)
+    @cols = cols > 0 ? cols : 1
+    @rows = rows > 0 ? rows : 1
+    @cell_width = @texture.width > 0 ? (@texture.width // @cols) : 0
+    @cell_height = @texture.height > 0 ? (@texture.height // @rows) : 0
+    @frame_count = @cols * @rows
+  end
+
+  def self.load(path : String, cols : Int32 = 1, rows : Int32 = 1) : SpriteSheet
+    SpriteSheet.new(Texture.load(path), cols, rows)
+  end
+
+  def valid? : Bool
+    @texture.valid? && @cell_width > 0 && @cell_height > 0
+  end
+
+  def frame_rect(frame : Int32) : Rect
+    f = frame < 0 ? 0 : (@frame_count > 0 ? (frame % @frame_count) : 0)
+    Rect.new(
+      ((f % @cols) * @cell_width).to_f32,
+      ((f // @cols) * @cell_height).to_f32,
+      @cell_width.to_f32,
+      @cell_height.to_f32
+    )
+  end
+
+  def draw(
+    frame : Int32,
+    x : Number, y : Number,
+    width : Number? = nil,
+    height : Number? = nil,
+    tint : Color = Color::White,
+    flip_x : Bool = false,
+    flip_y : Bool = false,
+  ) : Nil
+    @texture.draw(
+      x, y,
+      width: width || @cell_width,
+      height: height || @cell_height,
+      tint: tint,
+      flip_x: flip_x,
+      flip_y: flip_y,
+      src: frame_rect(frame)
+    )
+    nil
+  end
+
+  def unload : Nil
+    @texture.unload
+    nil
   end
 end
 
@@ -587,6 +664,30 @@ class Font
   def draw(text : String, x : Number, y : Number, size : Number = @size, color : Color = Color::White) : Nil
     Citrine.draw_text(text, x.to_i32, y.to_i32, size.to_i32, color)
     nil
+  end
+
+  def draw_centered(
+    text : String,
+    cx : Int32,
+    y : Int32,
+    size : Int32 = @size,
+    color : Color = Color::White,
+    shadow : Bool = false,
+    extra_line_gap : Int32 = 0,
+  ) : Nil
+    _ = shadow
+    draw_aligned(text, cx, y, size, color, 1, extra_line_gap)
+  end
+
+  def draw_right(
+    text : String,
+    rx : Int32,
+    y : Int32,
+    size : Int32 = @size,
+    color : Color = Color::White,
+    extra_line_gap : Int32 = 0,
+  ) : Nil
+    draw_aligned(text, rx, y, size, color, 2, extra_line_gap)
   end
 
   def draw_aligned(
@@ -722,6 +823,8 @@ module Citrine
   alias Palette = ::Palette
   alias Texture = ::Texture
   alias Sprite = ::Sprite
+  alias SpriteSheet = ::SpriteSheet
+  alias TextAlign = ::TextAlign
   alias Font = ::Font
 
   # =========================================================================
@@ -790,9 +893,26 @@ module Citrine
   end
 
   # Dynamically streams & mounts a `COV1` code overlay into `0x002C0000` (unloading any prior overlay first),
-  # synchronizes R5900 D-Cache & I-Cache, and invokes `__ovl_init(seed)`. Returns 1 on success, 0 on error.
-  def self.overlay_load(disc_path : String, seed : UInt32 = 0_u32) : Int32
+  # synchronizes R5900 D-Cache & I-Cache, and invokes `__ovl_init(state_or_seed)`. Returns 1 on success, 0 on error.
+  def self.overlay_load(disc_path : String, state_or_seed = 0_u32) : Int32
+    _ = disc_path
+    _ = state_or_seed
     0
+  end
+
+  def self.overlay_shared_state : Int32
+    0
+  end
+
+  def self.system_metric(op : Int32) : Int32
+    _ = op
+    0
+  end
+
+  def self.export_overlay(scene_class, state_class = nil) : Nil
+    _ = scene_class
+    _ = state_class
+    nil
   end
 
   # Invokes `__ovl_shutdown`, reaps overlay fibers, frees overlay GS VRAM textures, rewinds the overlay
@@ -1166,6 +1286,12 @@ module Citrine
 
   # Unloads sound sample from SPU2 sound memory (`0x24000..0x1FFFFF`).
   def self.unload_sound(sound_id : UInt32 | UInt16 | Int32)
+  end
+
+  # Returns the exact playback duration in seconds of a loaded SPU2 `.vag` sound effect handle.
+  def self.sound_duration(sound_id : UInt32 | UInt16 | Int32) : Float32
+    _ = sound_id
+    0.0_f32
   end
 
   # Uploads raw 16-byte-aligned ADPCM data from EE RAM to SPU2 Sound RAM (`spu_addr`).
@@ -1728,6 +1854,14 @@ module Citrine
     def room(name : Symbol | String, pack : String? = nil, &block : DiscZoneBuilder -> Nil)
       b = DiscZoneBuilder.new
       with b yield b
+    end
+
+    def rooms(glob : String, assets_dir : String = "assets/rooms", pack_prefix : String = "R", ovl_dir : String = "ovl", start_id : Int32 = 1)
+      _ = glob
+      _ = assets_dir
+      _ = pack_prefix
+      _ = ovl_dir
+      _ = start_id
     end
   end
 

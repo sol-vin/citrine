@@ -92,6 +92,7 @@ module Citrine
       SPRAM_ANALOG_NEUTRAL    = 0x0020 # Port 0 packed sticks (0x80808080 neutral)
       SPRAM_PAD2_BUTTONS      = 0x0024 # Port 1 active button bitmask
       SPRAM_PAD2_ANALOG       = 0x0034 # Port 1 packed sticks (0x80808080 neutral; 0x0020 + 20)
+      SPRAM_VIRTUAL_PAD       = 0x004C # PINE virtual pad mailbox (lo16 = held Port 0 mask, hi16 = 1-frame tap mask)
       SPRAM_RUMBLE_P0         = 0x0050 # Port 0 DualShock 2 actuator state
       SPRAM_RUMBLE_P1         = 0x0054 # Port 1 DualShock 2 actuator state
       SPRAM_GC_DISABLED       = 0x0058 # 0 = GC enabled, 1 = GC disabled

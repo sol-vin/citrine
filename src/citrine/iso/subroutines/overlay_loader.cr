@@ -157,7 +157,7 @@ module Citrine
           emitter.move(S4, ZERO)     # slot = 0..63
           emitter.label("ovl_unl_tex_loop")
           emitter.sltiu(T0, S4, 64)
-          emitter.beqz(T0, "ovl_unl_wipe_ram")
+          emitter.beqz(T0, "ovl_unl_reclaim_sfx")
           emitter.nop
           emitter.lui(T0, PERIPH_UPPER)
           emitter.li(T1, 0xC000)
@@ -188,6 +188,47 @@ module Citrine
           emitter.label("ovl_unl_tex_next")
           emitter.addiu(S4, S4, 1)
           emitter.j("ovl_unl_tex_loop")
+          emitter.nop
+
+          # 4b. Stop & unload any SPU2 .vag SFX handles (0x4001..0x4040) loaded during overlay lifetime
+          emitter.label("ovl_unl_reclaim_sfx")
+          emitter.lui(T0, PERIPH_UPPER)
+          emitter.lw(S5, 0x0150, T0) # pre_sfx_mask_lo
+          emitter.lw(S6, 0x0154, T0) # pre_sfx_mask_hi
+          emitter.move(S4, ZERO)     # slot = 0..63
+          emitter.label("ovl_unl_sfx_loop")
+          emitter.sltiu(T0, S4, 64)
+          emitter.beqz(T0, "ovl_unl_wipe_ram")
+          emitter.nop
+          emitter.lui(T0, PERIPH_UPPER)
+          emitter.li(T1, 0xCC00)
+          emitter.addu(T0, T0, T1)
+          emitter.sll(T1, S4, 4)
+          emitter.addu(T0, T0, T1)
+          emitter.lw(T2, 0, T0) # spu_addr
+          emitter.beqz(T2, "ovl_unl_sfx_next")
+          emitter.nop
+          emitter.sltiu(T3, S4, 32)
+          emitter.beqz(T3, "ovl_unl_sfx_hi")
+          emitter.nop
+          emitter.srlv(T4, S5, S4)
+          emitter.andi(T4, T4, 1)
+          emitter.bnez(T4, "ovl_unl_sfx_next")
+          emitter.nop
+          emitter.j("ovl_unl_do_unsfx")
+          emitter.nop
+          emitter.label("ovl_unl_sfx_hi")
+          emitter.addiu(T3, S4, -32)
+          emitter.srlv(T4, S6, T3)
+          emitter.andi(T4, T4, 1)
+          emitter.bnez(T4, "ovl_unl_sfx_next")
+          emitter.nop
+          emitter.label("ovl_unl_do_unsfx")
+          emitter.addiu(A0, S4, 0x4001)
+          emitter.call("Citrine_UnloadSound")
+          emitter.label("ovl_unl_sfx_next")
+          emitter.addiu(S4, S4, 1)
+          emitter.j("ovl_unl_sfx_loop")
           emitter.nop
 
           # 5. Zero .ovl_meta + .ovl_text, .ovl_rodata, and .ovl_bss so 0 bytes of unloaded code/data remain in RDRAM!
@@ -267,6 +308,7 @@ module Citrine
           emitter.move(S4, T2)
           emitter.label("ovl_unl_save_peak")
           emitter.sw(S4, 0x014C, T1)
+          emitter.sw(ZERO, 0x0158, T1) # clear overlay_shared_state root
 
           emitter.lw(T2, 0x0148, T1)
           emitter.beqz(T2, "ovl_unl_done")
@@ -515,6 +557,43 @@ module Citrine
           emitter.lui(T0, PERIPH_UPPER)
           emitter.sw(T4, 0x0140, T0)
           emitter.sw(T5, 0x0144, T0)
+
+          # Snapshot pre-overlay SPU2 .vag SFX slot bitmask (0x002BCC00, 64 x 16B) & store shared state (0x0158)
+          emitter.move(T4, ZERO) # sfx_mask_lo
+          emitter.move(T5, ZERO) # sfx_mask_hi
+          emitter.li(T1, 0xCC00)
+          emitter.addu(T0, T0, T1)
+          emitter.move(T1, ZERO) # slot = 0..63
+          emitter.ori(T6, ZERO, 1)
+          emitter.label("ovl_snap_sfx")
+          emitter.sltiu(T2, T1, 64)
+          emitter.beqz(T2, "ovl_snap_sfx_done")
+          emitter.nop
+          emitter.lw(T3, 0, T0)
+          emitter.beqz(T3, "ovl_snap_sfx_nx")
+          emitter.nop
+          emitter.sltiu(T2, T1, 32)
+          emitter.beqz(T2, "ovl_snap_sfx_hi")
+          emitter.nop
+          emitter.sllv(T7, T6, T1)
+          emitter.or_(T4, T4, T7)
+          emitter.j("ovl_snap_sfx_nx")
+          emitter.nop
+          emitter.label("ovl_snap_sfx_hi")
+          emitter.addiu(T2, T1, -32)
+          emitter.sllv(T7, T6, T2)
+          emitter.or_(T5, T5, T7)
+          emitter.label("ovl_snap_sfx_nx")
+          emitter.addiu(T0, T0, 16)
+          emitter.addiu(T1, T1, 1)
+          emitter.j("ovl_snap_sfx")
+          emitter.nop
+
+          emitter.label("ovl_snap_sfx_done")
+          emitter.lui(T0, PERIPH_UPPER)
+          emitter.sw(T4, 0x0150, T0)
+          emitter.sw(T5, 0x0154, T0)
+          emitter.sw(S1, 0x0158, T0) # root shared state object/seed at 0x002B0158
           emitter.ori(T1, ZERO, 1)
           emitter.sw(T1, 0x0148, T0) # ovl_ctx_entered = 1
           emitter.call("Citrine_ContextSet")
@@ -550,7 +629,13 @@ module Citrine
           emitter.jr(RA)
           emitter.addiu(SP, SP, 48)
         when "Citrine_OverlayCall"
-          # A0 = op (0=step, 1=draw, 2=active_id, 3=code_bytes, 4=rodata_bytes) -> V0
+          # A0 = op (0=step, 1=draw, 2=active_id, 3=code_bytes, 4=rodata_bytes, 5=shared_state,
+          #          10=work_us, 11=frame_us, 12=gif_qwc, 13=live_heap_bytes, 14=free_heap_bytes,
+          #          15=mapped_heap_bytes, 16=gc_cycles) -> V0
+          emitter.sltiu(T4, A0, 10)
+          emitter.beqz(T4, "ovl_sys_metrics")
+          emitter.nop
+
           emitter.lui(T0, (MM::OVERLAY_META_ADDR >> 16).to_i32)
           emitter.lw(T1, 0x00, T0) # magic
           emitter.li(T2, MM::OVERLAY_HDR_MAGIC)
@@ -560,7 +645,7 @@ module Citrine
           emitter.beqz(T3, "ovl_call_inactive")
           emitter.nop
 
-          # Fast queries (op 2, 3, 4)
+          # Fast queries (op 2, 3, 4, 5)
           emitter.ori(T4, ZERO, 2)
           emitter.beq(A0, T4, "ovl_call_q_id")
           emitter.nop
@@ -569,6 +654,9 @@ module Citrine
           emitter.nop
           emitter.ori(T4, ZERO, 4)
           emitter.beq(A0, T4, "ovl_call_q_ro")
+          emitter.nop
+          emitter.ori(T4, ZERO, 5)
+          emitter.beq(A0, T4, "ovl_call_q_state")
           emitter.nop
 
           # Verify both overlay guard canaries before executing step (op=0) or draw (op=1)!
@@ -614,6 +702,78 @@ module Citrine
 
           emitter.label("ovl_call_q_ro")
           emitter.lw(V0, 0x14, T0)
+          emitter.jr(RA)
+          emitter.nop
+
+          emitter.label("ovl_call_q_state")
+          emitter.lui(T4, PERIPH_UPPER)
+          emitter.lw(V0, 0x0158, T4)
+          emitter.jr(RA)
+          emitter.nop
+
+          emitter.label("ovl_sys_metrics")
+          emitter.lui(T0, MM::SPRAM_UPPER16)
+          emitter.ori(T1, ZERO, 10)
+          emitter.bne(A0, T1, "ovl_sys_m11")
+          emitter.nop
+          emitter.lw(V0, MM::SPRAM_LAST_WORK_US, T0)
+          emitter.jr(RA)
+          emitter.nop
+          emitter.label("ovl_sys_m11")
+          emitter.ori(T1, ZERO, 11)
+          emitter.bne(A0, T1, "ovl_sys_m12")
+          emitter.nop
+          emitter.lw(V0, MM::SPRAM_LAST_FRAME_US, T0)
+          emitter.jr(RA)
+          emitter.nop
+          emitter.label("ovl_sys_m12")
+          emitter.ori(T1, ZERO, 12)
+          emitter.bne(A0, T1, "ovl_sys_m13")
+          emitter.nop
+          emitter.lw(V0, MM::SPRAM_LAST_GIF_QWC, T0)
+          emitter.jr(RA)
+          emitter.nop
+          emitter.label("ovl_sys_m13")
+          emitter.ori(T1, ZERO, 13)
+          emitter.bne(A0, T1, "ovl_sys_m14")
+          emitter.nop
+          emitter.lw(T2, MM::SPRAM_HEAP_TOP, T0)
+          emitter.li(T3, MM::HEAP_BASE)
+          emitter.sltu(T4, T3, T2)
+          emitter.beqz(T4, "ovl_call_inactive")
+          emitter.nop
+          emitter.subu(T2, T2, T3)
+          emitter.lw(T3, MM::SPRAM_FREE_BYTES, T0)
+          emitter.sltu(T4, T3, T2)
+          emitter.beqz(T4, "ovl_call_inactive")
+          emitter.nop
+          emitter.subu(V0, T2, T3)
+          emitter.jr(RA)
+          emitter.nop
+          emitter.label("ovl_sys_m14")
+          emitter.ori(T1, ZERO, 14)
+          emitter.bne(A0, T1, "ovl_sys_m15")
+          emitter.nop
+          emitter.lw(V0, MM::SPRAM_FREE_BYTES, T0)
+          emitter.jr(RA)
+          emitter.nop
+          emitter.label("ovl_sys_m15")
+          emitter.ori(T1, ZERO, 15)
+          emitter.bne(A0, T1, "ovl_sys_m16")
+          emitter.nop
+          emitter.lw(T2, MM::SPRAM_HEAP_TOP, T0)
+          emitter.li(T3, MM::HEAP_BASE)
+          emitter.sltu(T4, T3, T2)
+          emitter.beqz(T4, "ovl_call_inactive")
+          emitter.nop
+          emitter.subu(V0, T2, T3)
+          emitter.jr(RA)
+          emitter.nop
+          emitter.label("ovl_sys_m16")
+          emitter.ori(T1, ZERO, 16)
+          emitter.bne(A0, T1, "ovl_call_inactive")
+          emitter.nop
+          emitter.lw(V0, MM::SPRAM_GC_CYCLES, T0)
           emitter.jr(RA)
           emitter.nop
 

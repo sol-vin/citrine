@@ -243,7 +243,7 @@ module Citrine
 
           emitter.label("spuv_chk_hpitch")
           emitter.ori(T4, ZERO, 3)
-          emitter.bne(A1, T4, "spuv_fail")
+          emitter.bne(A1, T4, "spuv_chk_hdur")
           emitter.nop
           # op == 3: set handle pitch (IEEE-754 float multiplier or raw pitch_reg in A2)
           emitter.lhu(T5, 12, T0) # base_pitch_reg
@@ -269,6 +269,36 @@ module Citrine
           emitter.sw(T7, 36, SP) # voice = last_voice
           emitter.sw(T5, 64, SP) # pitch = cur_pitch_reg
           emitter.j("spuv_raw_voice")
+          emitter.nop
+
+          emitter.label("spuv_chk_hdur")
+          emitter.ori(T4, ZERO, 4)
+          emitter.bne(A1, T4, "spuv_fail")
+          emitter.nop
+          # op == 4: query loaded .vag sound duration in seconds (IEEE-754 Float32 in V0)
+          emitter.lw(T5, 4, T0)   # aligned_size (bytes)
+          emitter.lhu(T6, 12, T0) # base_pitch_reg (hz = reg * 375 / 32)
+          emitter.blez(T5, "spuv_fail")
+          emitter.nop
+          emitter.blez(T6, "spuv_fail")
+          emitter.nop
+          emitter.srl(T5, T5, 4) # 16B ADPCM blocks
+          emitter.ori(T7, ZERO, 28)
+          emitter.multu(T5, T7)
+          emitter.mflo(T5) # total PCM samples
+          emitter.mtc1(T5, F1)
+          emitter.cvt_s_w(F1, F1)
+          emitter.ori(T7, ZERO, 375)
+          emitter.multu(T6, T7)
+          emitter.mflo(T6)
+          emitter.mtc1(T6, F2)
+          emitter.cvt_s_w(F2, F2)
+          emitter.li(T7, 0x3D000000_u32) # 0.03125_f32 (1/32)
+          emitter.mtc1(T7, F3)
+          emitter.mul_s(F2, F2, F3)
+          emitter.div_s_fpu(F1, F1, F2)
+          emitter.mfc1(V0, F1)
+          emitter.j("spuv_ret")
           emitter.nop
 
           emitter.label("spuv_ok_fast")

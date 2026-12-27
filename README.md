@@ -5,13 +5,13 @@
 <h1 align="center">Citrine</h1>
 
 <p align="center">
-  <strong>Crystal Virtual Machine, Compiler & Toolkit for Sony PlayStation 2</strong>
+  <strong>GC-First Crystal Compiler, Virtual Machine &amp; 2D/3D Game SDK for Sony PlayStation 2</strong>
 </p>
 
 <p align="center">
   <a href="https://github.com/sol-vin/citrine/actions/workflows/ci.yml"><img src="https://github.com/sol-vin/citrine/actions/workflows/ci.yml/badge.svg" alt="Citrine CI" /></a>
   <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT" /></a>
-  <a href="https://crystal-lang.org/"><img src="https://img.shields.io/badge/Crystal->=1.10.0-black?logo=crystal" alt="Crystal" /></a>
+  <a href="https://crystal-lang.org/"><img src="https://img.shields.io/badge/Crystal-%3E%3D1.10.0-black?logo=crystal" alt="Crystal" /></a>
   <a href="https://github.com/sol-vin/citrine"><img src="https://img.shields.io/badge/Target-PS2%20EE%20R5900-blue?logo=playstation" alt="Target: PS2 EE R5900" /></a>
 </p>
 
@@ -19,367 +19,352 @@
 
 ## Overview
 
-**Citrine** brings the expressive elegance, type safety, and developer joy of the **Crystal programming language** to homebrew game development on the **Sony PlayStation 2 (PS2)**.
+**Citrine** brings idiomatic, type-safe **Crystal** to homebrew and commercial-scale 2D/3D game development on the **Sony PlayStation 2 (PS2)** — with zero external MIPS cross-compiler toolchains, zero Docker containers, and **zero raw pointer management required**.
 
-Rather than wrestling with complex MIPS cross-compilation toolchains, fragile Docker containers, or the intricacies of the Emotion Engine's non-standard R5900 core, Citrine provides:
+1. **GC-First Idiomatic Crystal**: Write normal Crystal `class`es, value `struct`s, `Array(T)`, `Hash(K, V)`, `Bytes`, `Random`, and fibers. Temporary allocations rewind in $O(1)$ at V-Blank, user `struct`s automatically promote from Scratch to Heap when stored in fields or collections (with value-copy isolation and zero-allocation in-place `arr[i].field += x` mutation), and an incremental V-Blank mark-sweep GC handles long-lived object graphs without frame drops.
+2. **Native MIPS R5900 Emitter & Dynamic `COV1` Overlays**: Compiles Crystal directly to PlayStation 2 ELFs (`CITRINE.ELF`), Citrine-32 bytecode (`.cbc`), and dynamically loaded native MIPS R5900 room overlays (`.ovl`) via `Citrine::OverlayScene(State)` and `Citrine.export_overlay`.
+3. **Code-First Contiguous DVD Layout (`Citrine.disc_layout`)**: Pure-Crystal ISO9660 + `.PAK` builder (`Citrine::IsoBuilder`) packs global assets and per-level zones into zero-gap physical LBA sector blocks (`[COV1 .OVL -> Static Assets -> .CAS Audio Stream]`) in milliseconds without `mkisofs`.
+4. **Full 2D & 3D PS2 Hardware Engine**: Immediate-mode and retained 3D meshes (`.cbm`), 8 hardware GS `ALPHA_1` 3D blend modes, hardware per-vertex GS fog, nearest/linear texture filtering, 3D billboards & particles, baked 3D collision & trigger worlds (`.ccol`), rigid sphere physics, `FPSController3D`, `SpriteSheet`, kerning-aware bitmap fonts (`.cbf`), and DualShock-navigable `UI::Nav` / `UI::FocusGrid`.
+5. **Hardware SPU2 Optical Audio (`S.IRX` & `.cas`) & Bus-Aware Sound**: Asynchronous IOP double-buffered `.cas` stereo ADPCM streaming, 48-voice SPU2 `.vag` sound banks with hardware `Sound#duration` inspection, `Audio::SoundGroup` round-robin/random pools, and automatic per-overlay SPU2 voice/sample reclamation.
+6. **Live PCSX2 PINE Telemetry, Virtual Pad & `cradare2` Debugging**: Sub-second compilation, headless hardware regression specs with virtual DualShock button injection, 32 MB RDRAM + 16 KB SPRAM forensic memory dumps, and source-mapped GDB/radare2 debugging.
 
-1. **Citrine-32 Virtual Machine (`citrine-vm`)**: A hardware-tailored virtual machine designed specifically for the Emotion Engine architecture with 32 compact opcodes, 128-bit QWORD register values, and zero-wait-state SPRAM execution.
-2. **Native MIPS R5900 JIT & Machine Code Emitter (`Citrine::ElfBuilder`)**: Emits native PlayStation 2 executable ELFs with direct register mapping, peephole instruction fusion, and zero-overhead C runtime bindings.
-3. **Raylib-Style Game Engine (`citrine-rt`)**: Simple, productive immediate-mode rendering for the Graphics Synthesizer (GS), DualShock 2 controller polling with analog pressure and rumble, and hardware-accelerated sound.
-4. **Hardware Optical Audio Streaming (`S.IRX` & `.cas`)**: Asynchronous double-buffered optical disc streaming running on the IOP coprocessor and SPU2 audio processor for gapless CD-DA background music.
-5. **Zero-Dependency Disc Packaging (`Citrine::IsoBuilder`)**: Pure-Crystal ISO9660 disc generator that outputs bootable PS2 discs in milliseconds with no external dependencies like `mkisofs`.
-6. **Sub-50ms Compile & Live Hot-Reloading**: Instant compilation, disc creation, and automated boot in PCSX2 or real console hardware via `citrine run --watch`.
+---
+
+## Developer Guides
+
+- [**Memory & Garbage Collection Guide**](docs/guides/MEMORY_AND_GC.md) — GC-first Crystal model, automatic `struct` Scratch-to-Heap promotion, zero-allocation `Array(Struct)` mutation, `@[ScratchOnly]`, and live heap telemetry.
+- [**Overlays & Contiguous Disc Layout Guide**](docs/guides/OVERLAYS_AND_DISC_LAYOUT.md) — Building multi-room PS2 games with `Citrine::OverlayScene(State)`, `Citrine.export_overlay`, automatic VRAM/SPU2 reclamation, and `Citrine.disc_layout`.
+- [**3D Rendering, Collision & Asset Conditioning Guide**](docs/guides/3D_COLLISION_AND_ASSETS.md) — `.cbt` textures, `SpriteSheet`, `.cbf` bitmap fonts, `.cbm` 3D models, `.ccol` collision/trigger worlds, `FPSController3D`, GS blend modes, fog, and `Citrine::FS` / `BinaryReader`.
+- [**Citrine-32 Bytecode & ISA Specification**](docs/BYTECODE_SPEC.md) — Register window layout, opcode encoding, and native runtime ABI.
 
 ---
 
 ## Architecture
 
 ```
-+--------------------------------------------------------------------------+
-|                            Crystal Game Code                             |
-|             (Raylib-Style API, InputMap, Fibers, Math, Audio)            |
-+--------------------------------------------------------------------------+
-                                     |
-                       [citrine compile / citrine run]
-                      (Crystal Parser & AST Lowering)
-                                     |
-           +-------------------------+-------------------------+
-           v                                                   v
-   +---------------+                                   +---------------+
-   |   game.cbc    | (Citrine-32 Bytecode)             |  game.cbcsym  | (Source Map)
-   +---------------+                                   +---------------+
-           |                                                   |
-           v                                                   |
-+---------------------+                                        |
-| Citrine::IsoBuilder |                                        |
-|  * Pure Crystal     |                                        |
-|  * ISO9660 Disc     |                                        |
-|  * SYSTEM.CNF       |                                        |
-+---------------------+                                        |
-           |                                                   |
-           v                                                   |
-   +---------------+                                           |
-   |   game.iso    |                                           |
-   +---------------+                                           |
-           |                                                   |
-   (PCSX2 / Hardware)                                          |
-           v                                                   v
-+--------------------------------------------------------------------------+
-|                      Sony PlayStation 2 Hardware                         |
-|                                                                          |
-|  [Emotion Engine CPU (MIPS R5900 @ 294.912 MHz)]                         |
-|    * Citrine-32 ISA: 32 compact opcodes, 128-byte cache-locked dispatch  |
-|    * 128-bit QWORD Values: Single-cycle copies via native lq and sq      |
-|    * SPRAM Register Window: $k0 pinned to 0x70000100 (Zero cache miss)   |
-|    * 0xDEADBEEF Stack Canary: Hardware register overrun protection       |
-|    * 4-Tier Zero-GC Memory: Frame Scratch Pool + Scene Context Arenas    |
-|    * Inline MIPS Assembly: First-class asm, COP0 timers, VU0 SIMD        |
-|                                                                          |
-|  [Graphics Synthesizer (GS @ 147.456 MHz)]                               |
-|    * 4 MB internal eDRAM (48 GB/s fillrate)                              |
-|    * GIF DMA Packet Engine: 2D primitives, CLUT textures, 3D wireframes  |
-|                                                                          |
-|  [IOP Coprocessor & SPU2 Sound Subsystem]                                |
-|    * S.IRX: Embedded asynchronous optical disc streaming sound driver   |
-|    * Double-buffered ping-pong DMA buffers (SPU2 0x15000 / 0x19000)      |
-|    * .cas ADPCM streaming container with real-time seeking and volume   |
-|                                                                          |
-|  [On-Screen Diagnostic HUD & Crash Screen]                               |
-|    * Real-time 60 FPS split-meter, CPU/GS time, and SPRAM allocation     |
-|    * Styled PS2 BSOD crash handler showing source file, line, and state  |
-+--------------------------------------------------------------------------+
-                                     ^
-                                     | (TCP GDB Port 1234 / 28011)
-                       [cradare2 / radare2 Debugger]
++------------------------------------------------------------------------------+
+|                         Idiomatic Crystal Game Code                          |
+|   (Classes, Structs, Array/Hash, OverlayScene(State), 3D/2D, Audio, Fibers)  |
++------------------------------------------------------------------------------+
+                                       |
+                         [citrine iso main.cr --release]
+                        (Crystal AST -> Citrine-32 & MIPS)
+                                       |
+        +------------------------------+------------------------------+
+        v                              v                              v
++---------------+              +---------------+              +---------------+
+|  CITRINE.ELF  |              |  ovl/rXX.ovl  |              |  R00..RNN.PAK |
+| + GAME.CBC    |              | (COV1 Native  |              | (Zero-Gap LBA |
+| (Boot Kernel) |              | MIPS Overlays)|              |  Sector Zones)|
++---------------+              +---------------+              +---------------+
+        |                              |                              |
+        +------------------------------+------------------------------+
+                                       v
+                         +---------------------------+
+                         |   Citrine::IsoBuilder     |
+                         | Pure-Crystal ISO9660/UDF  |
+                         | + DISC.TOC + .map.json    |
+                         +---------------------------+
+                                       |
+                                       v
++------------------------------------------------------------------------------+
+|                        Sony PlayStation 2 Hardware                           |
+|                                                                              |
+|  [Emotion Engine CPU (MIPS R5900 @ 294.912 MHz, 32 MB RDRAM, 16 KB SPRAM)]   |
+|    * 128-bit QWORD Values (`lq`/`sq`) & SPRAM Register Window ($k0 @ 0x7000) |
+|    * Tier 1: 256 KB Per-Frame Scratch Pool (O(1) V-Blank rewind)             |
+|    * Tier 2: COV1 Code Overlays & `:room` VRAM / SPU2 Watermark Arenas       |
+|    * Tier 3: Incremental V-Blank Mark-Sweep GC (traces Heap, Globals, State) |
+|                                                                              |
+|  [Graphics Synthesizer (GS @ 147.456 MHz, 4 MB eDRAM)]                       |
+|    * DMA Channel 2 GIF Packet Engine: 3D `.cbm` meshes, 8 GS blend modes,    |
+|      per-vertex hardware fog, billboards, particles, CLUT4/8 `.cbt` sprites  |
+|                                                                              |
+|  [IOP Coprocessor & SPU2 Sound Processor (2 MB Sound RAM, 48 Voices)]        |
+|    * S.IRX: Double-buffered asynchronous `.cas` optical disc audio streaming |
+|    * CIO.IRX: Fast LBA sector reads for `.PAK` & `COV1` overlay loading      |
++------------------------------------------------------------------------------+
+                                       ^
+                                       | (PCSX2 PINE TCP 28011 / GDB RSP)
+                   [Citrine::Debugger::PineClient & cradare2]
 ```
 
 ---
 
-## Why a Custom VM for PlayStation 2?
+## Quickstart: Writing Games in Crystal
 
-Running high-level game code at locked 60 FPS on a 294 MHz in-order MIPS processor requires bypassing the severe architectural bottlenecks of the console:
-
-### 1. 128-bit QWORD Values (Single-Cycle Memory)
-The Emotion Engine CPU natively processes 128-bit Quadwords. Citrine’s fundamental `Value` is a 16-byte aligned tagged union. Register copies and value transfers execute in a single CPU cycle via the EE's native `lq` (Load Quadword) and `sq` (Store Quadword) instructions.
-
-### 2. SPRAM-Locked Register Window ($k0 @ `0x70000100`)
-The EE's L1 Data Cache is only 8 KB (or 16 KB 2-way) and thrashes heavily when game logic and 3D rendering share memory. Citrine completely bypasses L1 D-Cache thrashing by pinning the active **VM register window directly into the 16 KB Scratchpad RAM (SPRAM at `0x70000000`)** with register base pointer `$k0 = 0x70000100`. Virtual register reads and writes operate with **zero wait-states** and zero cache latency.
-
-### 3. Citrine-32 Instruction Set Architecture
-Citrine-32 compresses all VM semantics into **32 compact primary opcodes** with 32-bit fixed-width instruction words. The primary dispatch table is only 128 bytes, fitting entirely within **two L1 cache lines**. Hand-scheduled peephole fusions (`BranchCmp`, `LoopDecBr`, `FusedMadd`) combine comparisons and jumps into single-dispatch execution units.
-
-### 4. 4-Tier Deterministic Zero-GC Memory Architecture
-Stop-the-world garbage collection pauses cause frame drops and audio hitches. Citrine eliminates GC pauses entirely through a 4-tier hybrid memory model:
-- **Tier 1: Per-Frame Scratch Pool (256 KB @ `0x00400000`)**: String interpolations, temporary structs, and vector math buffers are allocated via bump pointer and wiped unconditionally at V-Blank (`Citrine.end_drawing`) in 2 CPU cycles.
-- **Tier 2: VM Context Arenas (`make_vm_context(:level)`)**: Scene-specific entities and game states are allocated in isolated memory arenas and wiped in bulk upon scene transitions.
-- **Tier 3: Explicit Pointer RAII (`Pointer.malloc` / `Pointer.free`)**: Long-lived textures, VRAM allocations, and audio buffers use deterministic 8-byte aligned lifecycle management.
-- **Tier 4: Idle V-Blank Mark-Sweep**: An optional background safety net that runs exclusively during idle VSync intervals when the CPU waits on the Graphics Synthesizer.
-
-### 5. Hardware-Accelerated Optical Audio Streaming (`S.IRX`)
-Optical disc drives cannot handle random small seeks while maintaining high transfer rates. Citrine features a dedicated embedded sound driver (`S.IRX`) running on the IOP coprocessor. By double-buffering audio blocks between SPU2 memory addresses `0x15000` and `0x19000` using asynchronous DMA, the engine streams stereo audio up to 96 kbps with zero impact on the EE's 60 FPS graphics pipeline.
-
----
-
-## CLI Toolkit (`citrine`)
-
-Install the shard or build the CLI executable:
-
-```bash
-shards build citrine
-```
-
-The compiled binary will be placed at `bin/citrine` (or `bin/citrine.exe` on Windows).
-
-### CLI Command Reference
-
-| Command | Usage | Description |
-| :--- | :--- | :--- |
-| `citrine ui` / `tui` | `citrine ui` | Launch the interactive Opal Terminal Dashboard for managing projects, builds, disassemblies, and tests |
-| `citrine compile` | `citrine compile <file.cr> [-o <out.cbc>] [--release]` | Compile Crystal source into Citrine ByteCode (`.cbc`) and source maps (`.cbcsym`) |
-| `citrine iso` | `citrine iso <file.cr \| file.cbc> [-o game.iso] [--release]` | Package compiled bytecode and assets into a bootable PlayStation 2 ISO9660 disc image |
-| `citrine run` | `citrine run [file.cr \| file.cbc \| game.iso] [options]` | Compile source, generate ISO, and boot in PCSX2 with live log streaming |
-| `citrine debug` | `citrine debug <file.cbc> [--port <port>]` | Launch an interactive radare2 debugging session connected to the PCSX2 GDB stub |
-| `citrine mem-check` | `citrine mem-check [file] [--gdb <port>] [--timeout <s>] [--r2]` | Audit memory leaks, SPRAM canary integrity, and crash states via supervised execution |
-| `citrine test` | `citrine test [spec_path \| iso]` | Run the automated test suite, bytecode verifications, and headless PCSX2 hardware tests |
-| `citrine import` | `citrine import <type> <file> [options]` | Transcode and optimize media via Fluorite and FFmpeg (`video`, `audio`, `cdda`, `texture`, `auto`) |
-| `citrine disasm` | `citrine disasm <file.cbc>` | Disassemble bytecode into human-readable assembly with source maps and symbol annotations |
-| `citrine monitor` | `citrine monitor [--port <port>]` | Connect live telemetry monitor to PS2 / PCSX2 GDB stub for real-time memory inspection |
-| `citrine new` | `citrine new <project_name>` | Scaffold a new Citrine PS2 project structure with templates, config, and assets |
-| `citrine version` | `citrine version` | Display the Citrine toolkit version and target environment information |
-
-### Key `citrine run` Options
-- `--watch`: Watch Crystal source files and asset directories, automatically recompiling and hot-reloading the game on save.
-- `--batch`: Run PCSX2 in headless batch mode for automated test suites and continuous integration.
-- `--host`: Run in the local desktop host simulator (`citrine_host_runner.exe`).
-
-### Key `citrine import` Subcommands
-- `citrine import video cutscene.mp4 --fps 15 --resolution 512x448`: Convert video to PS2 IPU MPEG-2 Program Stream (`.pss`).
-- `citrine import audio track.wav`: Convert audio to Sony SPU2 4-bit ADPCM (`.vag`) or streamed ADPCM container (`.cas`).
-- `citrine import cdda album.wav`: Transcode audio into Red Book CD-DA raw sector streams (2352 bytes/sector).
-- `citrine import texture sprite.png`: Convert images to GS CLUT paletted textures (`.cbt`).
-- `citrine import auto ./assets -o ./build`: Batch-transcode an entire folder of game assets.
-
----
-
-## Writing Games in Crystal
-
-Here is a complete game demonstrating the Raylib-style API, DualShock 2 controller input, 2D rendering, and audio:
+### 1. Single-File 2D Game (Zero Pointers, Built-In `Random`, `SpriteSheet` & `Input`)
 
 ```crystal
 require "citrine"
+require "citrine/system"
+require "citrine/ui"
 
-# Initialize 640x448 NTSC display framebuffer
-Citrine.init_window(640, 448, "My PS2 Game")
+struct Star
+  property x : Float32
+  property y : Float32
+  property speed : Float32
+
+  def initialize(@x : Float32, @y : Float32, @speed : Float32)
+  end
+end
+
+Citrine.init_window(640, 448, "Star Runner PS2")
 Citrine.set_target_fps(60)
 
-# Load background music stream and sound effect
-Citrine.audio_stream_open("cdrom0:\\TRACK01.CAS;1")
-Citrine.audio_stream_play
+rng = Random.new(2026_u32)
+stars = [] of Star
+64.times do
+  stars << Star.new(rng.next_float * 640.0_f32, rng.next_float * 448.0_f32, 60.0_f32 + rng.next_float * 140.0_f32)
+end
 
-pos = Vector2.new(320.0, 224.0)
-speed = 4.0
+pos = Vector2.new(320.0_f32, 224.0_f32)
 
 Citrine.main_loop do
-  # DualShock 2 D-Pad & Analog Stick Input
-  if Citrine.button_down?(Button::Right)
-    pos.x += speed
-  elsif Citrine.button_down?(Button::Left)
-    pos.x -= speed
+  dt = Citrine.frame_time
+
+  # Port-agnostic DualShock 2 D-Pad + Left Analog Stick movement
+  pos.x = (pos.x + Citrine::Input.move_x * 240.0_f32 * dt).clamp(24.0_f32, 616.0_f32)
+  pos.y = (pos.y + Citrine::Input.move_y * 240.0_f32 * dt).clamp(24.0_f32, 424.0_f32)
+
+  # Zero-allocation in-place mutation of `Array(Star)` elements!
+  i = 0
+  while i < stars.size
+    stars[i].x -= stars[i].speed * dt
+    if stars[i].x < 0.0_f32
+      stars[i].x = 640.0_f32
+    end
+    i += 1
   end
 
-  if Citrine.button_down?(Button::Down)
-    pos.y += speed
-  elsif Citrine.button_down?(Button::Up)
-    pos.y -= speed
-  end
-
-  # Rendering Pass
   Citrine.begin_drawing
-  Citrine.clear_background(Color::Black)
+  Citrine.clear_background(Color.new(10_u8, 12_u8, 24_u8))
 
-  # Draw 2D primitives and text
-  Citrine.draw_rectangle(pos.x, pos.y, 48, 48, Color::Red)
-  Citrine.draw_circle(pos.x + 24.0, pos.y + 24.0, 12.0, Color::Yellow)
-  Citrine.draw_text("Hello from Crystal on PlayStation 2!", 30, 30, 18, Color::White)
+  stars.each do |s|
+    Citrine.draw_rectangle(s.x.to_i, s.y.to_i, 2, 2, Color::White)
+  end
 
+  Citrine.draw_circle(pos.x, pos.y, 14.0_f32, Color::Yellow)
+  Citrine.draw_text("Crystal on PlayStation 2 — Live Heap: #{Citrine::System.live_heap_bytes // 1024} KB", 24, 24, 16, Color::White)
   Citrine.end_drawing
 end
 
 Citrine.close_window
 ```
 
----
+### 2. Multi-Room 3D Game (`Citrine.disc_layout` + `Citrine::OverlayScene`)
 
-## Modular Subsystems & Require-Driven Context DSL
-
-On PlayStation 2's **32 MB Main RAM** and tight instruction cache architecture, keeping every native subsystem and scene entity loaded at all times causes memory exhaustion. Citrine provides a **Require-Driven Context Architecture**:
+Scale to 30+ 3D levels while keeping only **one room's compiled MIPS code, 3D meshes, textures, and SPU2 SFX** in PlayStation 2 memory at a time:
 
 ```crystal
-require "citrine" # Resident Kernel (~180 KB: VM, DualShock, SIF/DMA, Math)
-
-# Group modular subsystems and user files by execution context:
-context(:menu) do
-  require "citrine/draw2d"
-  require "./src/menu/title_screen"
+# src/shared/game_state.cr
+class GameState
+  property next_room : Int32 = -1
+  property coins : Int32 = 0
 end
+```
 
-context(:game) do
-  require "citrine/draw3d"
-  require "citrine/physics"
-  require "./src/game/player"
-  require "./src/game/dungeon"
-end
-
-# Shared across multiple contexts:
-@[Context(:menu, :game)]
+```crystal
+# src/rooms/r00_courtyard.cr
+require "citrine"
+require "citrine/overlay"
+require "citrine/collision3d"
+require "citrine/fps"
 require "citrine/audio"
+require "../shared/game_state"
 
-# Top-level state-machine loop with zero-fragmentation context memory shifts
-loop do
-  # 1. 2D Title Screen & Menus
-  menu = TitleScreen.new
-  Citrine.main_loop(context: :menu) do
-    menu.draw
-    exit if menu.start_selected?
+class CourtyardRoom < Citrine::OverlayScene(GameState)
+  @model : Model
+  @world : Citrine::Collision3D::CollisionWorld3D
+  @fps   : Citrine::FPS::FPSController3D
+  @coin  : Sound
+
+  def initialize(state : GameState)
+    super(state)
+    @model = Model.load("r00_courtyard/room.cbm")
+    @world = Citrine::Collision3D::CollisionWorld3D.load("r00_courtyard/world.ccol")
+    @fps   = Citrine::FPS::FPSController3D.new(Vector3.new(0.0_f32, 1.7_f32, 4.0_f32))
+    @coin  = Citrine::Audio.load_sfx("r00_courtyard/coin.vag")
+    Citrine::Audio.play_music("r00_courtyard/music.cas", loop: true)
   end
 
-  # === Context Shift: DMA sync + context_arena.offset = 0 (100% RAM reclaimed) ===
-
-  # 2. 3D Gameplay
-  player = Player.new
-  dungeon = Dungeon.new
-  Citrine.main_loop(context: :game) do
-    player.update
-    dungeon.draw
-    exit if player.dead? || Citrine.button_pressed?(0, :select)
+  def update(dt : Float32) : Nil
+    @fps.step(@world, dt)
+    if @world.trigger_entered?(1)
+      @coin.play
+      state.coins += 1
+      state.next_room = 1
+    end
   end
+
+  def draw : Nil
+    Citrine.clear_background(Color.new(135_u8, 190_u8, 235_u8))
+    Citrine.begin_mode_3d(@fps.camera)
+    Citrine.draw_model(@model, Vector3.zero, 1.0_f32, Color::White)
+    Citrine.end_mode_3d
+  end
+end
+
+Citrine.export_overlay(CourtyardRoom, GameState)
+```
+
+```crystal
+# main.cr
+require "citrine"
+require "citrine/overlay"
+require "./src/shared/game_state"
+
+# Packs GLOBAL.PAK + R00.PAK..RNN.PAK end-to-end on DVD with [OVL -> Static -> .CAS] ordering:
+Citrine.disc_layout do
+  media :dvd
+  contiguous_zones!
+
+  zone :global_boot, pack: "GLOBAL.PAK" do
+    place "assets/global/**"
+  end
+
+  rooms "src/rooms/r*.cr", assets_dir: "assets/rooms", pack_prefix: "R"
+end
+
+Citrine.init_window(640, 448, "My 3D PS2 Game")
+state = GameState.new
+Citrine::Overlay.load("ovl/r00_courtyard.ovl", state)
+
+Citrine.main_loop do
+  if state.next_room >= 0
+    nxt = state.next_room
+    state.next_room = -1
+    # Automatically unloads previous room's code, `:room` GS VRAM, SPU2 `.vag` SFX, fibers & heap!
+    Citrine::Overlay.load("ovl/r0#{nxt}.ovl", state)
+  end
+
+  Citrine::Overlay.update(Citrine.frame_time)
+
+  Citrine.begin_drawing
+  Citrine::Overlay.draw
+  Citrine.end_drawing
 end
 ```
 
-### Modular Requires Reference
+---
 
-| Require Path | Subsystem | Description & Features |
+## CLI Toolkit (`citrine`)
+
+Build the `citrine` executable:
+
+```bash
+shards install
+crystal build src/citrine.cr -o bin/citrine --release
+```
+
+### CLI Command Reference
+
+| Command | Usage | Description |
 | :--- | :--- | :--- |
-| `require "citrine"` | **Core Resident Kernel** | VM interpreter, zero-GC arenas, DualShock pad, SIF/DMA transport, Vector2, Vector3, Matrix4, Color, `main_loop`, `exit`. (~180 KB). |
-| `require "citrine/draw2d"` | **2D Graphics DSL** | Affine transform stack (`Transform2D`), 2D texture drawing DSL (`draw_texture`, origin presets, `flip_x`/`y`, UV cropping), 8-bit CLUT palette swapping (`PSMT8` with CSM1 swizzling), rotated text (`text(..., rotation: deg)`), rounded rectangles (`radius:`), circles, stars, card styling. |
-
-| `require "citrine/draw3d"` | **3D Graphics DSL** | Perspective camera (`Citrine::Draw3D.mode`), cubes, wireframes, floor grids, 3D mesh rendering, lighting. |
-| `require "citrine/gl"` | **Immediate-Mode GS** | Low-level GS rasterizer control, primitive blocks (`triangles`, `quads`, `lines`), custom blend equations, eDRAM state. |
-| `require "citrine/audio"` | **SPU2 Sound Banks** | SPU2 2MB sound banks, sample lifecycles (`:pinned`, `:cached` LRU, `:transient`), ADPCM voices, CD-DA disc streaming. |
-| `require "citrine/video"` | **IPU Video Streaming** | Full-Motion Video (FMV) streaming from disc via hardware IPU MPEG-2 decoder. |
-| `require "citrine/physics"` | **Fixed-Point Physics** | Deterministic 16.16 math, AABB & sphere collision, Verlet particle dynamics, rigid bodies. |
-| `require "citrine/shader"` | **VU1 Vertex Shaders** | Programmable vertex pipelines compiling to VU1 128-bit dual-issue VLIW microcode. |
-| `require "citrine/compute"` | **VU0 Compute Kernels** | Autonomous micro-mode compute kernels for parallel mathematical transforms. |
-| `require "citrine/ui"` | **Immediate-Mode UI** | DualShock-navigable UI panels, sliders, buttons, checkboxes, and progress bars. |
-| `require "citrine/inputmap"` | **Semantic InputMap** | Controller action bindings, multi-button combo detection, analog stick deadzone smoothing. |
-| `require "citrine/scene"` | **Scene Graph** | Scene lifecycle management, cameras, and transition states. |
-| `require "citrine/context"` | **Context Manager** | Context state introspection, `active_context`, and dynamic switching API. |
-
----
-
-## Hardware Safety Guarantees & Budget Auditing
-
-Every time you compile code with `citrine compile` or `citrine run`, the **Hardware Budget Checker** statically audits your code:
-
-```
-[Citrine] Compiling main.cr -> game.cbc...
-[Citrine] Success: game.cbc generated (618 bytes) in 3.9 ms.
-
-=== PS2 Hardware Resource Audit ===
-Total Functions:       1
-Peak SPRAM Frame:      58 / 1024 registers (__main__)
-Bytecode Size:         618 bytes
-
-Budget Status: PASSED (Hardware limits verified).
-```
-
-- **SPRAM Register Budget**: Audits register pressure per function; warns if any routine requests $> 128$ registers, and halts if $> 1024$.
-- **VRAM Estimator**: Audits resident texture footprints against the GS 4 MB eDRAM pool (~550 KB resident texture budget).
-- **SPRAM Stack Canary (`0xDEADBEEF`)**: Injects runtime sentinel canaries into the register frame boundary to trap stack overruns before memory corruption can occur.
-- **Infinite Loop Watchdog**: Traps runaway loops executing $> 5,000,000$ bytecode cycles without yielding to the frame loop.
-- **On-Screen Crash Handler (PS2 BSOD)**: If an exception or panic occurs, freezes execution and displays an emergency diagnostic screen with the exact Crystal source file, line number, registers, and stack trace.
+| `citrine ui` / `tui` | `citrine ui` | Launch the interactive Opal Terminal Dashboard for projects, builds, disassembly, and tests |
+| `citrine new` | `citrine new <project_name>` | Scaffold a new Citrine PS2 project with config, directories, and entry template |
+| `citrine compile` | `citrine compile <file.cr> [-o out.cbc] [--release]` | Compile Crystal source into Citrine-32 Bytecode (`.cbc`) and source maps (`.cbcsym`) |
+| `citrine iso` | `citrine iso <file.cr \| file.cbc> [-o game.iso] [--release] [--map]` | Compile entry + `COV1` overlays, pack `.PAK` zones, and build a bootable PS2 ISO9660 disc (with optional `.map.json` LBA report) |
+| `citrine pack` | `citrine pack <dir> [-o archive.pak]` | Build or inspect 2,048-byte sector-aligned `CPA1` `.PAK` archives |
+| `citrine run` | `citrine run [file.cr \| game.iso] [--watch] [--batch] [--host]` | Compile, package ISO, and launch in PCSX2 (or desktop host simulator) with live log streaming |
+| `citrine import` | `citrine import <type> <file> [options]` | Transcode media for PS2 (`video` `.cvf`/`.pss`, `audio` `.vag`, `cdda` `.raw`, `album`, `texture` `.cbt`, `auto`, `probe`) |
+| `citrine test` | `citrine test [spec_path \| --headless]` | Execute compiler specs and automated headless PCSX2 hardware test suites |
+| `citrine profile` | `citrine profile [file \| --all-examples]` | Run radare2 ELF section audit + live PCSX2 PINE heap/VRAM/GC hardware profiler |
+| `citrine mem-check` | `citrine mem-check [file] [--gdb <port>] [--timeout <s>]` | Audit memory leaks, SPRAM/stack canaries, and heap invariants under PCSX2 |
+| `citrine mem-dump` | `citrine mem-dump <file> [options]` | Capture and forensically audit full 32 MB EE RDRAM + 16 KB SPRAM snapshots via PINE |
+| `citrine inspect` | `citrine inspect <elf \| iso> [--gif] [--disasm]` | Validate PS2 ELF segments, GS GIF DMA packets, ISO9660 extents, and MIPS code |
+| `citrine disasm` | `citrine disasm <file.cbc>` | Disassemble `.cbc` bytecode with Crystal source-line annotations |
+| `citrine debug` | `citrine debug <file.cbc> [--port <port>]` | Launch interactive `radare2` session attached to PCSX2 via PINE GDB RSP proxy |
+| `citrine monitor` | `citrine monitor [--port <port>]` | Live terminal telemetry monitor for EE registers, SPRAM, and GC metrics |
+| `citrine version` | `citrine version` | Print Citrine SDK version |
 
 ---
 
-## Diagnostics & cradare2 Integration
+## Modular Subsystems Reference
 
-### In-Engine Profiler HUD
-Toggle the diagnostic overlay at any time via `Citrine.debug_overlay = true` or by pressing `Button::Select` on the controller:
-- **FPS & Frame Pacing**: Real-time 59.94 FPS / 16.6ms frame pacing indicator.
-- **EE CPU Split-Meter**: Microsecond breakdown between VM bytecode execution and native C runtime engine routines.
-- **GS GPU Rasterization**: eDRAM drawing and rasterization timing.
-- **SPRAM Utilization**: Real-time count of active registers out of the 1,024 register window.
-- **Frame Arena Footprint**: High-water mark of Tier 1 bump allocations.
-
-### radare2 & cradare2 Debugging
-Citrine bridges directly with [`cradare2`](https://github.com/sol-vin/cradare2) and standard radare2:
-- **Source Maps (`.cbcsym`)**: Maps every bytecode instruction and emitted MIPS machine instruction back to its originating Crystal file, line number, and AST block.
-- **GDB Remote Protocol**: Connects to PCSX2's built-in GDB stub (`127.0.0.1:1234` or custom port) for interactive hardware breakpoints, register inspection, and single-stepping.
-- **Automated Memory Audits (`citrine mem-check`)**: Automatically executes headless test runs in PCSX2, parses emulog traces, inspects canary health, and reports any leaks or illegal memory accesses.
+| Require Path | Key Types & APIs | Description |
+| :--- | :--- | :--- |
+| `require "citrine"` | `Citrine`, `Texture`, `SpriteSheet`, `Font`, `TextAlign`, `Model`, `Sound`, `Color`, `Vector2`, `Vector3`, `Matrix4`, `Random`, `Button` | Core PS2 kernel, 2D/3D drawing, DualShock 2 pad, `Texture#sheet`, `Font#draw_centered` / `#draw_right`, `Random`, `Array#sample`, fibers & channels |
+| `require "citrine/overlay"` | `Citrine::Overlay`, `Citrine::OverlayScene(T)`, `Citrine.export_overlay` | Typed GC-safe `COV1` native MIPS code overlays with automatic `:room` VRAM, SPU2 `.vag` SFX, fiber, and heap reclamation |
+| `require "citrine/fs"` | `Citrine::FS`, `Citrine::BinaryReader` | Zero-pointer VFS readers (`read_bytes`, `read_text`, `exists?`, `size`, `open_reader`) over `.PAK` archives and `cdrom0:` |
+| `require "citrine/system"` | `Citrine::System`, `Citrine::Input` | Real-time EE CPU/frame µs, GIF QWC, GC/VRAM/SPU2 memory telemetry, and port-agnostic DualShock 2 input helpers |
+| `require "citrine/ui"` | `Citrine::UI`, `UI::Nav`, `UI::FocusGrid` | Immediate-mode widgets plus D-Pad/Left-Stick edge-triggered 1D & 2D menu/keypad focus controllers |
+| `require "citrine/audio"` | `Citrine::Audio`, `Audio::SoundGroup`, `AudioBus`, `Sound#duration` | Bus-aware SPU2 `.vag` voices (`Master`, `Music`, `SFX`, `Voice`), round-robin/random `SoundGroup`, hardware `Sound#duration`, and `S.IRX` `.cas` optical streaming |
+| `require "citrine/gl"` | `Citrine::GL`, `BlendMode3D` | Low-level GS control: 8 hardware 3D blend modes (`Opaque`, `Alpha`, `Additive`, `Subtractive`, `Multiply`, `Screen`, `FixedAlpha`, `Premultiplied`), per-vertex GS fog, depth mask, nearest-filter override |
+| `require "citrine/collision3d"` | `CollisionWorld3D`, `RigidSpherePool`, `RaycastHit` | Zero-allocation `.ccol` 3D collision & FNV-1a named trigger world, swept sphere sliding, look-ray queries, and pooled 3D rigid spheres |
+| `require "citrine/fps"` | `Citrine::FPS::FPSController3D` | GoldSrc-style 3D first-person controller with DualShock 2 dual-stick look/move, gravity, slopes, footsteps, and look-ray interaction focus |
+| `require "citrine/billboard3d"` | `Citrine::Billboard3D`, `BillboardMode` | Camera-facing (`FullView`), Y-axis locked (`YLocked`), and fixed-yaw (`FixedWall`) 3D textured quads with alpha cutout or GS blending |
+| `require "citrine/particles3d"` | `Citrine::Particles3D::ParticleEmitter3D` | Zero-heap-churn 3D billboard particle emitters (`Box`, `Sphere`, `Cone`) |
+| `require "citrine/video"` | `Citrine::VideoStream` | Sector-interleaved `.cvf` and IPU `.pss` full-motion video playback |
+| `require "citrine/draw2d"` | `Citrine::Draw2D`, `Transform2D` | 2D affine transform stack, CLUT palette swapping, rotated text, and styled shapes |
+| `require "citrine/draw3d"` | `Citrine::Draw3D` | Perspective camera helpers, cubes, wireframes, grids, and lighting |
+| `require "citrine/physics"` | `PhysicsWorld2D`, `VerletPool` | Fixed-point 2D rigid bodies, spatial hash grids, and 2D/3D Verlet cloth & constraints |
+| `require "citrine/shader"` | `Citrine::Shader::Pipeline` | Programmable VU1 vertex pipelines and multi-pass GS raster effects |
+| `require "citrine/compute"` | `Citrine::Compute` | VU0 SIMD micro-mode mathematical kernels |
+| `require "citrine/inputmap"` | `Citrine::InputMap` | Godot-style semantic action bindings, combos, and analog deadzone curves |
 
 ---
 
-## Showcase Examples Catalog
+## Examples & Showcases
 
-Explore the `examples/` directory for ready-to-run showcases:
+### Core Examples (`examples/`)
 
 | Example | Path | Highlights |
 | :--- | :--- | :--- |
-| **01 Hello World** | [`examples/01_hello_world`](examples/01_hello_world/main.cr) | Frame loop execution, dynamic frame counting, GS 2D primitives, and live blinking badge |
-| **02 Shapes & Text** | [`examples/02_shapes_and_text`](examples/02_shapes_and_text/main.cr) | 2D primitives, color palettes, typography rendering, and interactive profiler HUD overlay |
-| **03 Entity Fibers** | [`examples/03_entity_fibers`](examples/03_entity_fibers/main.cr) | Entity AI patrol logic with cooperative lightweight coroutines/fibers |
-| **04 Safety & Panic** | [`examples/04_safety_and_panic`](examples/04_safety_and_panic/main.cr) | Hardware safety guards, SPRAM stack canary auditing, and on-screen crash handler (PS2 BSOD) |
-| **05 Hello World (InputMap)** | [`examples/05_hello_world`](examples/05_hello_world/main.cr) | Classic DVD-style bouncing logo benchmark with Godot-style InputMap and RNG |
-| **06 DVD Bounce** | [`examples/06_dvd_bounce`](examples/06_dvd_bounce/main.cr) | High-performance multi-logo DVD bounce stress test pushing GS primitive rasterization |
-| **07 Primitives 2D/3D** | [`examples/07_primitives_2d_3d`](examples/07_primitives_2d_3d/main.cr) | Combined 2D rasterization, textured quads, and 3D wireframe rendering |
-| **08 Controller Tester** | [`examples/08_controller_tester`](examples/08_controller_tester/main.cr) | Full DualShock 2 hardware diagnostic suite (pressure buttons, analog sticks, vibration rumble motors) |
-| **09 Concurrency Showcase** | [`examples/09_concurrency_showcase`](examples/09_concurrency_showcase/main.cr) | CSP channels, wait groups, and fiber scheduling on the Emotion Engine |
-| **10 CD Player** | [`examples/10_cd_player`](examples/10_cd_player/main.cr) | Night Tempo - Moonrise CD-DA multi-track optical playback and double-buffered SPU2 audio streaming |
-| **11 Macro ECS Showcase** | [`examples/11_macro_ecs_showcase`](examples/11_macro_ecs_showcase/main.cr) | High-performance macro-driven Entity Component System tailored for 32 MB console memory |
-| **12 Immediate UI** | [`examples/12_immediate_ui`](examples/12_immediate_ui/main.cr) | Immediate-mode GUI controls, sliders, toggle switches, and button widgets |
-| **13 Physics & Particles** | [`examples/13_physics_and_particles`](examples/13_physics_and_particles/main.cr) | Particle systems, emitter physics, and 2D kinematics integration |
-| **14 Creative Coding** | [`examples/14_creative_coding`](examples/14_creative_coding/main.cr) | Procedural generative art, geometric pattern generators, and mathematical visualizations |
-| **15 Rigid Body Physics** | [`examples/15_rigid_body_physics`](examples/15_rigid_body_physics/main.cr) | 3D rigid body dynamics, bounding box collisions, and impulse physics |
-| **16 Shaders & Post-FX** | [`examples/16_shaders_and_postfx`](examples/16_shaders_and_postfx/main.cr) | GS rasterization effects, color filtering, and post-processing passes |
-| **17 Inline Assembly** | [`examples/17_inline_assembly`](examples/17_inline_assembly/main.cr) | First-class MIPS R5900 inline assembly (`asm`), COP0 cycle counter profiling, and VU0 SIMD |
+| **01 Hello World** | [`examples/01_hello_world`](examples/01_hello_world/main.cr) | 60 FPS main loop, GS 2D primitives, and typography |
+| **02 Shapes & Text** | [`examples/02_shapes_and_text`](examples/02_shapes_and_text/main.cr) | Subpixel circles, rectangles, color palettes, and profiler HUD |
+| **03 Entity Fibers** | [`examples/03_entity_fibers`](examples/03_entity_fibers/main.cr) | Cooperative entity AI coroutines on the Emotion Engine |
+| **04 Safety & Panic** | [`examples/04_safety_and_panic`](examples/04_safety_and_panic/main.cr) | SPRAM stack canaries (`0xDEADBEEF`) and PS2 diagnostic crash screen |
+| **05 InputMap & RNG** | [`examples/05_hello_world`](examples/05_hello_world/main.cr) | Semantic `InputMap` bindings and pseudo-random motion |
+| **06 DVD Bounce** | [`examples/06_dvd_bounce`](examples/06_dvd_bounce/main.cr) | Multi-sprite GS primitive throughput stress test |
+| **07 Primitives 2D/3D** | [`examples/07_primitives_2d_3d`](examples/07_primitives_2d_3d/main.cr) | Combined 2D HUD and 3D perspective rendering |
+| **08 Controller Tester** | [`examples/08_controller_tester`](examples/08_controller_tester/main.cr) | Full DualShock 2 analog sticks, pressure buttons, and vibration motors |
+| **09 Concurrency** | [`examples/09_concurrency_showcase`](examples/09_concurrency_showcase/main.cr) | CSP `Channel(T)`, `WaitGroup`, and fiber scheduling |
+| **10 CD Player** | [`examples/10_cd_player`](examples/10_cd_player/main.cr) | Optical SPU2 `.cas` / CD-DA audio streaming via `S.IRX` |
+| **11 Macro ECS** | [`examples/11_macro_ecs_showcase`](examples/11_macro_ecs_showcase/main.cr) | Compile-time Crystal macro Entity Component System |
+| **12 Immediate UI** | [`examples/12_immediate_ui`](examples/12_immediate_ui/main.cr) | DualShock-navigable panels, sliders, checkboxes, and progress bars |
+| **13 Physics & Particles** | [`examples/13_physics_and_particles`](examples/13_physics_and_particles/main.cr) | Particle emitters and 2D kinematics |
+| **14 Creative Coding** | [`examples/14_creative_coding`](examples/14_creative_coding/main.cr) | Generative geometry and trigonometry |
+| **15 Rigid Body Physics** | [`examples/15_rigid_body_physics`](examples/15_rigid_body_physics/main.cr) | 3D rigid body collisions and impulse response |
+| **16 Shaders & Post-FX** | [`examples/16_shaders_and_postfx`](examples/16_shaders_and_postfx/main.cr) | GS blend passes and post-processing |
+| **17 Inline Assembly** | [`examples/17_inline_assembly`](examples/17_inline_assembly/main.cr) | Inline MIPS R5900 `asm`, COP0 cycle counters, and VU0 SIMD |
+
+### Advanced Demos & `COV1` Overlay Showcase (`adv_examples/`)
+
+| Demo | Path | Highlights |
+| :--- | :--- | :--- |
+| **00 Overlay Demo Menu** | [`adv_examples/00_adv_example_menu`](adv_examples/00_adv_example_menu/main.cr) | Compiles all 11 advanced 3D demos as `COV1` overlays on one disc with 3-minute attract-mode shuffle and zero-leak hot-swapping |
+| **01 Verlet Windmill** | [`adv_examples/01_verlet_windmill_chamber`](adv_examples/01_verlet_windmill_chamber/main.cr) | Real-time Verlet physics chamber |
+| **02 3D Cloth & Spheres** | [`adv_examples/02_3d_verlet_cloth_and_spheres`](adv_examples/02_3d_verlet_cloth_and_spheres/main.cr) | Interactive 3D cloth draping over moving spheres |
+| **03 VU0 Particle Nova** | [`adv_examples/03_vu0_particle_nova`](adv_examples/03_vu0_particle_nova/main.cr) | High-density VU0-accelerated 3D particle simulation |
+| **04 Win95 3D Pipes** | [`adv_examples/04_win95_3d_pipes`](adv_examples/04_win95_3d_pipes/main.cr) | Classic Windows 95 3D Pipes screensaver with connected pipe/joint coloring |
+| **05 Win95 3D Maze** | [`adv_examples/05_win95_3d_maze`](adv_examples/05_win95_3d_maze/main.cr) | Classic Windows 95 3D Maze screensaver with textured walls and solver |
+| **06 PS2 Starfield Odyssey** | [`adv_examples/06_ps2_starfield_odyssey`](adv_examples/06_ps2_starfield_odyssey/main.cr) | High-speed 3D starfield with planets, nebulae, and flybys |
+| **07 Win95 Mystify** | [`adv_examples/07_win95_mystify`](adv_examples/07_win95_mystify/main.cr) | Multi-trail bouncing polygon ribbons with GS additive blending |
+| **08 Win95 3D FlowerBox** | [`adv_examples/08_win95_3d_flowerbox`](adv_examples/08_win95_3d_flowerbox/main.cr) | Morphing 3D subdivided cube-to-flower mesh deformation |
+| **09 GL 3D Blend Alchemy** | [`adv_examples/09_gl_3d_blend_alchemy`](adv_examples/09_gl_3d_blend_alchemy/main.cr) | All 8 hardware GS `ALPHA_1` 3D blend modes side-by-side in 3D space |
+| **10 GL Color Space Volume** | [`adv_examples/10_gl_3d_color_space_volume`](adv_examples/10_gl_3d_color_space_volume/main.cr) | Translucent volumetric 3D RGB/HSV color lattice |
+| **11 GL Crystal Cathedral** | [`adv_examples/11_gl_3d_crystal_cathedral`](adv_examples/11_gl_3d_crystal_cathedral/main.cr) | Stained-glass light shafts, multiplicative shadows, and additive stained reflections |
+
+### Full-Game Reference Port: `solo_oasis_ps2`
+- **32-Room 3D First-Person Exploration Game** (*Solo Oasis : Unlimited Places*, ported from Godot 4.7 to PlayStation 2) written in **100% GC-managed Crystal with zero raw pointers** (`0` `Pointer` / `malloc` / `GC.free` calls across `main.cr` and all 32 `COV1` room overlays), featuring contiguous per-room DVD `.PAK` blocks (`R00.PAK` .. `R31.PAK`), diegetic loading screens, 3D collision & interactive props, and a 22m 47s sample-accurate `.cas` + `.cseq` press conference timeline.
 
 ---
 
-## Testing & Quality Assurance
-
-Run the complete automated test suite:
+## Testing & Hardware Verification
 
 ```bash
-# Run all unit tests, compiler specs, and MIPS emitter tests
+# Run compiler, type-safety, bytecode, and DX ergonomics specs
 crystal spec
 
-# Or use the Citrine CLI test runner
-citrine test
+# Run live headless PCSX2 hardware & PINE memory-safety specs
+crystal spec spec/ps2/
 ```
 
-### Automated PCSX2 Hardware Tests
-To execute end-to-end hardware tests in PCSX2:
-
-```bash
-citrine test spec/ps2/
-```
-
-This compiles test targets, generates disc images via `Citrine::IsoBuilder`, launches PCSX2 headlessly, attaches programmatic debuggers, and asserts real console behavioral correctness.
-
----
-
-## Contributing
-
-Contributions are welcome! Please submit issues, fork the repository, and open pull requests.
-
-1. Fork the Project
-2. Create your Feature Branch (`git checkout -b feature/AmazingFeature`)
-3. Commit your Changes (`git commit -m 'Add some AmazingFeature'`)
-4. Push to the Branch (`git push origin feature/AmazingFeature`)
-5. Open a Pull Request
+In headless PCSX2 specs, `Citrine::Debugger::PineClient` can inspect all VM/GC/canary telemetry and inject virtual DualShock 2 Port 0 button presses (`pine.tap_button`, `pine.hold_buttons`, `pine.release_buttons`) through `SPRAM_VIRTUAL_PAD` (`0x7000004C`).
 
 ---
 
 ## License
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+This project is licensed under the MIT License — see the [LICENSE](LICENSE) file for details.

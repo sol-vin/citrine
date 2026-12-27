@@ -216,6 +216,10 @@ module Citrine
         @free_stack.free
         @soa_desc.free
       end
+
+      def finalize
+        free
+      end
     end
 
     # Flat uniform spatial hash grid backed by two atomic `Pointer(Int32)` arrays.

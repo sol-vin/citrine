@@ -528,6 +528,25 @@ module Citrine
           explicit_allocs: w.call(21),
         )
       end
+
+      # Injects an atomic single-frame virtual Port 0 button tap via SPRAM_VIRTUAL_PAD (0x7000004C hi16).
+      # Consumed automatically by `Citrine_EndDrawing` so edge-triggered toggles fire for 1 exact frame.
+      def tap_button(mask : UInt16) : Bool
+        cur = read32(MM::SPRAM_BASE | MM::SPRAM_VIRTUAL_PAD.to_u32) || 0_u32
+        held = cur & 0xFFFF_u32
+        write32(MM::SPRAM_BASE | MM::SPRAM_VIRTUAL_PAD.to_u32, held | (mask.to_u32 << 16))
+      end
+
+      # Holds virtual Port 0 buttons continuously until `release_buttons` or `hold_buttons(0)` is called.
+      def hold_buttons(mask : UInt16) : Bool
+        cur = read32(MM::SPRAM_BASE | MM::SPRAM_VIRTUAL_PAD.to_u32) || 0_u32
+        tap = cur & 0xFFFF_0000_u32
+        write32(MM::SPRAM_BASE | MM::SPRAM_VIRTUAL_PAD.to_u32, tap | mask.to_u32)
+      end
+
+      def release_buttons : Bool
+        write32(MM::SPRAM_BASE | MM::SPRAM_VIRTUAL_PAD.to_u32, 0_u32)
+      end
     end
 
     # Local GDB Remote Serial Protocol (RSP) proxy translating `radare2 -d gdb://127.0.0.1:<gdb_port>`

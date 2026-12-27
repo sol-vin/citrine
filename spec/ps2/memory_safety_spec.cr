@@ -2,7 +2,7 @@ require "../spec_helper"
 require "../../src/citrine/spec/ps2_spec"
 
 describe "Citrine PS2 Console Memory Architecture: Safety & Automatic Deallocation" do
-  it "rejects escaping value struct into persistent class instance variable at compile-time" do
+  it "promotes standard Crystal value structs automatically into class fields and Array(T)" do
     src = <<-CR
       struct Particle
         property x : Int32
@@ -11,8 +11,41 @@ describe "Citrine PS2 Console Memory Architecture: Safety & Automatic Deallocati
       end
 
       class Emitter
+        property p : Particle
+        property list : Array(Particle)
+
         def initialize
           @p = Particle.new(10)
+          @list = [] of Particle
+          @list << Particle.new(20)
+        end
+      end
+
+      e = Emitter.new
+      copy = e.p
+      copy.x = 99
+      e.list[0].x += 5
+    CR
+
+    parser = Citrine::DslParser.new("struct_promote_test.cr")
+    prog = parser.parse(src)
+    compiler = Citrine::BytecodeCompiler.new("struct_promote_test.cr")
+    bytes = compiler.compile(prog)
+    bytes.size.should be > 18
+  end
+
+  it "rejects @[ScratchOnly] value struct escaping into persistent class field or class variable" do
+    src_ivar = <<-CR
+      @[ScratchOnly]
+      struct ScratchParticle
+        property x : Int32
+        def initialize(@x : Int32)
+        end
+      end
+
+      class Emitter
+        def initialize
+          @p = ScratchParticle.new(10)
         end
       end
 
@@ -21,28 +54,27 @@ describe "Citrine PS2 Console Memory Architecture: Safety & Automatic Deallocati
 
     expect_raises(Citrine::CompileError, /Safety Error: Value struct .* cannot escape to persistent class field/) do
       parser = Citrine::DslParser.new("escape_test.cr")
-      prog = parser.parse(src)
+      prog = parser.parse(src_ivar)
       compiler = Citrine::BytecodeCompiler.new("escape_test.cr")
       compiler.compile(prog)
     end
-  end
 
-  it "rejects escaping value struct into persistent class variable at compile-time" do
-    src = <<-CR
-      struct Vector2D
+    src_cvar = <<-CR
+      @[ScratchOnly]
+      struct ScratchVec
         property x : Int32
         def initialize(@x : Int32)
         end
       end
 
       class Game
-        @@vec = Vector2D.new(5)
+        @@vec = ScratchVec.new(5)
       end
     CR
 
     expect_raises(Citrine::CompileError, /Safety Error: Value struct .* cannot escape to persistent class variable/) do
       parser = Citrine::DslParser.new("escape_cvar_test.cr")
-      prog = parser.parse(src)
+      prog = parser.parse(src_cvar)
       compiler = Citrine::BytecodeCompiler.new("escape_cvar_test.cr")
       compiler.compile(prog)
     end
@@ -76,7 +108,6 @@ describe "Citrine PS2 Console Memory Architecture: Safety & Automatic Deallocati
   it "verifies block-scoped RAII memory reclamation via Pointer.open on PS2" do
     tc = Citrine::Spec::Ps2TestCase.new("memory_pointer_open_raii_test")
     tc.source(<<-CR
-      # Block-scoped RAII allocation: automatically freed upon block exit
       Pointer(Int32).open(128) do |ptr|
         ptr[0] = 555
         ptr[127] = 888

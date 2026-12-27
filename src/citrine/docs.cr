@@ -253,6 +253,11 @@ module Citrine
   #       <td><strong>Advanced Subsystems (Std, Box2D, Hardware, Shaders)</strong></td>
   #       <td>Comprehensive standard library, Box2D rigid body physics, USB peripherals, network sockets, and VU1/GS shaders.</td>
   #     </tr>
+  #     <tr>
+  #       <td><code>OVERLAYS_FS_AND_DX</code></td>
+  #       <td><strong>Dynamic COV1 Overlays, Managed VFS & Ergonomic DX Subsystems</strong></td>
+  #       <td>Typed GC-safe room overlays, contiguous disc layouts, zero-pointer VFS readers, SpriteSheet, SoundGroup, and UI FocusGrid.</td>
+  #     </tr>
   #   </tbody>
   # </table>
   #
@@ -313,6 +318,7 @@ module Citrine
     #
     # ##### 12. Advanced subsystems (`L_ADVANCED_SUBSYSTEMS`)
     # - `L_ADVANCED_SUBSYSTEMS::ADVANCED_SUBSYSTEMS`: **Advanced Subsystems (Std, Box2D, Hardware, Shaders)** &mdash; Comprehensive standard library, Box2D rigid body physics, USB peripherals, network sockets, and VU1/GS shaders.
+    # - `L_ADVANCED_SUBSYSTEMS::OVERLAYS_FS_AND_DX`: **Dynamic COV1 Overlays, Managed VFS & Ergonomic DX Subsystems** &mdash; Typed GC-safe room overlays, contiguous disc layouts, zero-pointer VFS readers, SpriteSheet, SoundGroup, and UI FocusGrid.
     #
     def self.topic_02_reading_paths : Nil; end
 
@@ -361,6 +367,7 @@ module Citrine
     #
     # ##### `L_ADVANCED_SUBSYSTEMS`
     # - `L_ADVANCED_SUBSYSTEMS::ADVANCED_SUBSYSTEMS`: **Advanced Subsystems (Std, Box2D, Hardware, Shaders)** &mdash; Comprehensive standard library, Box2D rigid body physics, USB peripherals, network sockets, and VU1/GS shaders.
+    # - `L_ADVANCED_SUBSYSTEMS::OVERLAYS_FS_AND_DX`: **Dynamic COV1 Overlays, Managed VFS & Ergonomic DX Subsystems** &mdash; Typed GC-safe room overlays, contiguous disc layouts, zero-pointer VFS readers, SpriteSheet, SoundGroup, and UI FocusGrid.
     #
     def self.topic_03_table_of_contents : Nil; end
 
@@ -399,5 +406,6 @@ require "./docs/k_modular_subsystems/modular_subsystems"
 require "./docs/k_modular_subsystems/context_dsl_and_memory_shifts"
 require "./docs/k_modular_subsystems/draw2d_textures"
 require "./docs/l_advanced_subsystems/advanced_subsystems"
+require "./docs/l_advanced_subsystems/overlays_fs_and_dx"
 
 alias CitrineDocs = ::Citrine::Docs

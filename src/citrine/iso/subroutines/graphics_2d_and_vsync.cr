@@ -189,34 +189,57 @@ module Citrine
           emitter.jr(RA)
           emitter.nop
         when "Citrine_DrawCircle" # A0=cx, A1=cy, A2=radius, A3=color
+          emitter.j("draw_circ_code")
+          emitter.nop
+          emitter.label("draw_circ_trig_tbl")
+          # 25 packed Q14 (sin_i16 << 16) | (cos_i16 & 0xFFFF) entries (0..360 deg in 15-deg steps)
+          [
+            0x00004000_u32, 0x10903DD2_u32, 0x2000376D_u32, 0x2D412D41_u32, 0x376D2000_u32,
+            0x3DD21090_u32, 0x40000000_u32, 0x3DD2EF70_u32, 0x376DE000_u32, 0x2D41D2BF_u32,
+            0x2000C893_u32, 0x1090C22E_u32, 0x0000C000_u32, 0xEF70C22E_u32, 0xE000C893_u32,
+            0xD2BFD2BF_u32, 0xC893E000_u32, 0xC22EEF70_u32, 0xC0000000_u32, 0xC22E1090_u32,
+            0xC8932000_u32, 0xD2BF2D41_u32, 0xE000376D_u32, 0xEF703DD2_u32, 0x00004000_u32,
+          ].each { |w| emitter.emit(w) }
+
+          emitter.label("draw_circ_code")
           emitter.lui(T0, 0x7000)
           emitter.lw(T1, 0x90, T0)
           emitter.beqz(T1, "draw_circ_ret")
           emitter.nop
-          emitter.lui(T9, 0x309F)
+          emitter.li(T9, 0x309EE000_u32)
           emitter.sltu(T9, T1, T9)
           emitter.beqz(T9, "draw_circ_ret")
           emitter.nop
-          # If A2 is an IEEE-754 float (> 0x30000000), convert to integer
-          emitter.lui(T4, 0x3000)
-          emitter.sltu(T5, T4, A2)
-          emitter.beqz(T5, "circ_rad_is_int")
+
+          # Convert cx (A0), cy (A1), radius (A2) from Int32 or IEEE-754 Float32 to 12.4 GS subpixels
+          emitter.li(T4, 0x7FFFFFFF_u32)
+          emitter.li(T5, 0x00800000_u32)
+          emitter.li(T6, 0x41800000_u32) # 16.0_f32
+          emitter.mtc1(T6, F2)
+
+          emitter.and_(T7, A0, T4); emitter.sltu(T7, T7, T5); emitter.beqz(T7, "circ_cx_flt"); emitter.nop
+          emitter.sll(A0, A0, 4); emitter.j("circ_cx_ok"); emitter.nop
+          emitter.label("circ_cx_flt")
+          emitter.mtc1(A0, F1); emitter.mul_s(F1, F1, F2); emitter.cvt_w_s(F1, F1); emitter.mfc1(A0, F1)
+          emitter.label("circ_cx_ok")
+
+          emitter.and_(T7, A1, T4); emitter.sltu(T7, T7, T5); emitter.beqz(T7, "circ_cy_flt"); emitter.nop
+          emitter.sll(A1, A1, 4); emitter.j("circ_cy_ok"); emitter.nop
+          emitter.label("circ_cy_flt")
+          emitter.mtc1(A1, F1); emitter.mul_s(F1, F1, F2); emitter.cvt_w_s(F1, F1); emitter.mfc1(A1, F1)
+          emitter.label("circ_cy_ok")
+
+          emitter.and_(T7, A2, T4); emitter.sltu(T7, T7, T5); emitter.beqz(T7, "circ_r_flt"); emitter.nop
+          emitter.sll(A2, A2, 4); emitter.j("circ_r_ok"); emitter.nop
+          emitter.label("circ_r_flt")
+          emitter.mtc1(A2, F1); emitter.mul_s(F1, F1, F2); emitter.cvt_w_s(F1, F1); emitter.mfc1(A2, F1)
+          emitter.label("circ_r_ok")
+
+          emitter.blez(A2, "draw_circ_ret")
           emitter.nop
-          emitter.srl(T6, A2, 23)
-          emitter.andi(T6, T6, 0xFF)
-          emitter.addiu(T6, T6, -127)
-          emitter.lui(T7, 0x007F)
-          emitter.ori(T7, T7, 0xFFFF)
-          emitter.and_(T8, A2, T7)
-          emitter.lui(T7, 0x0080)
-          emitter.or_(T8, T8, T7)
-          emitter.ori(T9, ZERO, 23)
-          emitter.subu(T9, T9, T6)
-          emitter.srav(A2, T8, T9)
-          emitter.label("circ_rad_is_int")
           emitter.srl(T8, A3, 24)
           emitter.beqz(T8, "draw_circ_ret")
-          emitter.ori(T2, ZERO, 6)
+          emitter.ori(T2, ZERO, 5) # PRIM = 5 (GS TRIANGLE_FAN)
           emitter.ori(T7, ZERO, 0xFF)
           emitter.beq(T8, T7, "draw_circ_prim")
           emitter.nop
@@ -228,8 +251,10 @@ module Citrine
           emitter.sw(ZERO, 12, T1)
           emitter.addiu(T1, T1, 16)
           emitter.lw(T7, 0x94, T0); emitter.addiu(T7, T7, 1); emitter.sw(T7, 0x94, T0)
-          emitter.ori(T2, ZERO, 0x46)
+          emitter.ori(T2, ZERO, 0x45) # ABE=1 | TRIANGLE_FAN (0x45)
+
           emitter.label("draw_circ_prim")
+          # QW 0: PRIM (0x00), QW 1: RGBAQ (0x01), QW 2: Center XYZ3 (0x0D)
           emitter.sw(T2, 0, T1)
           emitter.sw(ZERO, 4, T1)
           emitter.sw(ZERO, 8, T1)
@@ -240,11 +265,12 @@ module Citrine
           emitter.ori(T2, ZERO, 1)
           emitter.sw(T2, 24, T1)
           emitter.sw(ZERO, 28, T1)
-          emitter.subu(T2, A0, A2)
-          emitter.sll(T2, T2, 4)
+
+          emitter.move(T2, A0)
+          emitter.bgez(T2, "circ_c0x"); emitter.nop; emitter.move(T2, ZERO); emitter.label("circ_c0x")
           emitter.andi(T2, T2, 0xFFFF)
-          emitter.subu(T3, A1, A2)
-          emitter.sll(T3, T3, 4)
+          emitter.move(T3, A1)
+          emitter.bgez(T3, "circ_c0y"); emitter.nop; emitter.move(T3, ZERO); emitter.label("circ_c0y")
           emitter.sll(T3, T3, 16)
           emitter.or_(T2, T2, T3)
           emitter.sw(T2, 32, T1)
@@ -252,22 +278,51 @@ module Citrine
           emitter.ori(T2, ZERO, 0x0D)
           emitter.sw(T2, 40, T1)
           emitter.sw(ZERO, 44, T1)
-          emitter.addu(T2, A0, A2)
-          emitter.sll(T2, T2, 4)
-          emitter.andi(T2, T2, 0xFFFF)
-          emitter.addu(T3, A1, A2)
-          emitter.sll(T3, T3, 4)
-          emitter.sll(T3, T3, 16)
-          emitter.or_(T2, T2, T3)
-          emitter.sw(T2, 48, T1)
-          emitter.sw(ZERO, 52, T1)
-          emitter.ori(T3, ZERO, 5)
-          emitter.sw(T3, 56, T1)
-          emitter.sw(ZERO, 60, T1)
-          emitter.addiu(T1, T1, 64)
+          emitter.addiu(T1, T1, 48)
+
+          # Emit 25 perimeter vertices (k=0 -> XYZ3 0x0D, k=1..24 -> XYZ2 0x05)
+          emitter.la(T4, "draw_circ_trig_tbl")
+          emitter.move(T5, ZERO) # k = 0..24
+          emitter.label("circ_fan_loop")
+          emitter.lh(T6, 0, T4) # cos_q14
+          emitter.lh(T7, 2, T4) # sin_q14
+          emitter.mult(A2, T6)
+          emitter.mflo(T8)
+          emitter.addiu(T8, T8, 8192)
+          emitter.sra(T8, T8, 14)
+          emitter.addu(T8, A0, T8)
+          emitter.bgez(T8, "circ_vx_ok"); emitter.nop; emitter.move(T8, ZERO); emitter.label("circ_vx_ok")
+          emitter.andi(T8, T8, 0xFFFF)
+
+          emitter.mult(A2, T7)
+          emitter.mflo(T9)
+          emitter.addiu(T9, T9, 8192)
+          emitter.sra(T9, T9, 14)
+          emitter.addu(T9, A1, T9)
+          emitter.bgez(T9, "circ_vy_ok"); emitter.nop; emitter.move(T9, ZERO); emitter.label("circ_vy_ok")
+          emitter.sll(T9, T9, 16)
+          emitter.or_(T8, T8, T9)
+
+          emitter.sw(T8, 0, T1)
+          emitter.sw(ZERO, 4, T1)
+          emitter.ori(T9, ZERO, 0x05) # XYZ2 kick
+          emitter.bnez(T5, "circ_store_reg")
+          emitter.nop
+          emitter.ori(T9, ZERO, 0x0D) # k=0 -> XYZ3 no kick
+          emitter.label("circ_store_reg")
+          emitter.sw(T9, 8, T1)
+          emitter.sw(ZERO, 12, T1)
+
+          emitter.addiu(T1, T1, 16)
+          emitter.addiu(T4, T4, 4)
+          emitter.addiu(T5, T5, 1)
+          emitter.sltiu(T9, T5, 25)
+          emitter.bnez(T9, "circ_fan_loop")
+          emitter.nop
+
           emitter.sw(T1, 0x90, T0)
           emitter.lw(T2, 0x94, T0)
-          emitter.addiu(T2, T2, 4)
+          emitter.addiu(T2, T2, 28)
           emitter.sw(T2, 0x94, T0)
           emitter.label("draw_circ_ret")
           emitter.jr(RA)
@@ -562,6 +617,20 @@ module Citrine
           emitter.li(T9, PadRuntimePayload::POLL_ENTRY)
           emitter.jalr(T9)
           emitter.nop
+
+          # Merge PINE virtual pad mailbox (0x7000004C: lo16 = held Port 0 mask, hi16 = 1-frame tap mask)
+          emitter.lui(T0, 0x7000)
+          emitter.lw(T4, MM::SPRAM_VIRTUAL_PAD, T0)
+          emitter.beqz(T4, "ed_vpad_done")
+          emitter.nop
+          emitter.andi(T5, T4, 0xFFFF)
+          emitter.srl(T6, T4, 16)
+          emitter.or_(T7, T5, T6)
+          emitter.lw(T1, 16, T0)
+          emitter.or_(T1, T1, T7)
+          emitter.sw(T1, 16, T0)
+          emitter.sw(T5, MM::SPRAM_VIRTUAL_PAD, T0)
+          emitter.label("ed_vpad_done")
 
           if sched_addr > 0_u32
             # Check Virtual Input Schedule for automated test harnesses

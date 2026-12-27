@@ -675,6 +675,9 @@ module Citrine
       when "Color::DarkBlue", "Citrine::Color::DarkBlue"                                                                   then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(0_u8, 82_u8, 172_u8, 255_u8).to_u32)
       when "Color::DarkGreen", "Citrine::Color::DarkGreen"                                                                 then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(0_u8, 117_u8, 44_u8, 255_u8).to_u32)
       when "Color::Transparent", "Citrine::Color::Transparent"                                                             then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(0_u8, 0_u8, 0_u8, 0_u8).to_u32)
+      when "TextAlign::Left", "Citrine::TextAlign::Left"                                                                   then ConstValue.new(ConstType::Int32, int_val: 0)
+      when "TextAlign::Center", "Citrine::TextAlign::Center"                                                               then ConstValue.new(ConstType::Int32, int_val: 1)
+      when "TextAlign::Right", "Citrine::TextAlign::Right"                                                                 then ConstValue.new(ConstType::Int32, int_val: 2)
       else
         if t_id = resolve_type_id(str)
           return ConstValue.new(ConstType::Int32, int_val: t_id.to_i32)

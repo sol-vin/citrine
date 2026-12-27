@@ -17,8 +17,10 @@
 *.exe
 
 # Testing / Scratch
-/docs/
+/docs/*
 !/docs/BYTECODE_SPEC.md
+!/docs/guides/
+!/docs/guides/**
 /scratch/
 /tmp/
 *.raw

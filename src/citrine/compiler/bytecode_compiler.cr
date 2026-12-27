@@ -49,7 +49,7 @@ module Citrine
     getter diagnostics : Array(String) = [] of String
     property release_mode : Bool = false
     property opt_level : Int32 = 1
-    property allow_struct_escape : Bool = false
+    property allow_struct_escape : Bool = true
     property class_prop_base : UInt32 = CLASS_PROP_BASE
 
     getter classes : Hash(String, ClassInfo) = Hash(String, ClassInfo).new
