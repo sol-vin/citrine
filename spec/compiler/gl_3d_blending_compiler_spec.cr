@@ -46,6 +46,12 @@ describe "3D Citrine::GL & PS2 GS Hardware Blending Compiler & ELF Pipeline" do
       GL.blend_mode(BlendMode::PureAdd, 0x60)
       GL.blend_mode(BlendMode::Difference)
       GL.blend_func_gs(GL::GS_SRC_COLOR, GL::GS_DST_COLOR, GL::GS_FIX, GL::GS_DST_COLOR, 0x50)
+      GL.fog(true, Color::White, 3.0_f32, 30.0_f32)
+      GL.height_fog(true, Color.new(255_u8, 249_u8, 228_u8, 255_u8), 5.5_f32, 12.3_f32)
+      GL.height_fog(true, Color::Black, -2.0_f32, -10.0_f32)
+      GL.fog_enabled(false)
+      GL.fog_enabled(true)
+      GL.height_fog(false)
 
       GL.matrix do
         GL.translate(0.5_f32, -0.25_f32, 1.0_f32)

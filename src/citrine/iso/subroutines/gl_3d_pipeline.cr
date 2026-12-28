@@ -25,6 +25,13 @@ module Citrine
       #   +0x040 : shade_smooth    (1 = Gouraud IIP=1, 0 = Flat IIP=0)
       #   +0x044 : cull_mode       (0 = CULL_NONE, 1 = CULL_BACK, 2 = CULL_FRONT)
       #   +0x048 : point_size      (1..16 px, default 3)
+      #   +0x058 : fog_enabled     (0 = off, 1 = on)
+      #   +0x05C : fog_color       (0x00BBGGRR written to GS FOGCOL 0x3D)
+      #   +0x060 : fog_start       (Float32 radial start_dist or world-space y_start)
+      #   +0x064 : fog_inv_range   (Float32 255.0f / (fog_end - fog_start), signed in height mode)
+      #   +0x068 : fog_end         (Float32 radial end_dist or world-space y_end)
+      #   +0x06C : force_nearest   (0 = normal filter, 1 = global nearest TEX1_1 = 0x00)
+      #   +0x070 : fog_mode        (0 = radial 3D Euclidean distance, 1 = world-space Y height)
       #   +0x080 : v_first (24B), +0x098 : v_slot0 (24B), +0x0B0 : v_slot1 (24B), +0x0C8 : v_slot2 (24B), +0x0E0 : v_cur (24B)
       #   +0x100 : clip_in (72B), +0x150 : clip_out (96B)
       #   +0x200 : 16 x 64B column-major 4x4 Float32 ModelView matrix stack
@@ -296,8 +303,9 @@ module Citrine
           emitter.ori(T0, ZERO, 13)
           emitter.bne(S0, T0, "glsc_chk_op14")
           emitter.nop
-          emitter.sw(S1, 0x60, V1) # fog_start
-          emitter.sw(S2, 0x68, V1) # fog_end
+          emitter.sw(ZERO, 0x70, V1) # fog_mode = 0 (radial 3D distance)
+          emitter.sw(S1, 0x60, V1)   # fog_start
+          emitter.sw(S2, 0x68, V1)   # fog_end
           emitter.mtc1(S1, F1)
           emitter.mtc1(S2, F2)
           emitter.sub_s(F3, F2, F1)
@@ -331,13 +339,48 @@ module Citrine
           emitter.j("glsc_ret")
           emitter.nop
 
-          # op == 15: fog_enabled(enabled: S1 != 0 -> toggles fog_enabled without altering FOGCOL)
+          # op == 15: fog_enabled(enabled: S1 != 0 -> toggles fog_enabled without altering FOGCOL or fog_mode)
           emitter.label("glsc_chk_op15")
           emitter.ori(T0, ZERO, 15)
-          emitter.bne(S0, T0, "glsc_ret")
+          emitter.bne(S0, T0, "glsc_chk_op16")
           emitter.nop
           emitter.sltu(T1, ZERO, S1)
           emitter.sw(T1, 0x58, V1)
+          emitter.j("glsc_ret")
+          emitter.nop
+
+          # op == 16: height_fog_range(y_start_f32_bits: S1, y_end_f32_bits: S2)
+          # Configures world-space Y height fog (fog_mode = 1); supports both ceiling fog (y_end > y_start) and ground fog (y_end < y_start).
+          emitter.label("glsc_chk_op16")
+          emitter.ori(T0, ZERO, 16)
+          emitter.bne(S0, T0, "glsc_ret")
+          emitter.nop
+          emitter.ori(T1, ZERO, 1)
+          emitter.sw(T1, 0x70, V1) # fog_mode = 1 (world-space Y height)
+          emitter.sw(S1, 0x60, V1) # fog_start = y_start
+          emitter.sw(S2, 0x68, V1) # fog_end = y_end
+          emitter.mtc1(S1, F1)
+          emitter.mtc1(S2, F2)
+          emitter.sub_s(F3, F2, F1) # signed span = y_end - y_start
+          emitter.abs_s(F4, F3)
+          emitter.li(T1, 0x3C23D70A_u32) # 0.01f min |span|
+          emitter.mtc1(T1, F5)
+          emitter.c_lt_s(F4, F5)
+          emitter.bc1f("glsc_hfr_ok")
+          emitter.nop
+          emitter.mfc1(T2, F3)
+          emitter.bltz(T2, "glsc_hfr_neg")
+          emitter.nop
+          emitter.mov_s(F3, F5)
+          emitter.j("glsc_hfr_ok")
+          emitter.nop
+          emitter.label("glsc_hfr_neg")
+          emitter.neg_s(F3, F5)
+          emitter.label("glsc_hfr_ok")
+          emitter.li(T1, 0x437F0000_u32) # 255.0f
+          emitter.mtc1(T1, F5)
+          emitter.div_s_fpu(F5, F5, F3)
+          emitter.swc1(F5, 0x64, V1) # signed fog_inv_range
 
           emitter.label("glsc_ret")
           emitter.ori(V0, ZERO, 1)
@@ -1143,7 +1186,8 @@ module Citrine
         emitter.li(T1, 0x4162AAAB_u32)
         emitter.sw(T1, 0x64, V1) # fog_inv_range = 255.0f / 18.0f
         emitter.lui(T1, 0x41A0)
-        emitter.sw(T1, 0x68, V1) # fog_end = 20.0f
+        emitter.sw(T1, 0x68, V1)   # fog_end = 20.0f
+        emitter.sw(ZERO, 0x70, V1) # fog_mode = 0 (radial 3D distance)
         emitter.addiu(T2, V1, 0x200)
         16.times do |wi|
           if wi == 0 || wi == 5 || wi == 10 || wi == 15
@@ -1880,15 +1924,28 @@ module Citrine
           emitter.lw(T8, 0x58, S0)
           emitter.beqz(T8, "glet3d_nfog_#{k}")
           emitter.nop
+          emitter.lw(T9, 0x70, S0) # fog_mode: 0 = radial 3D distance, 1 = world-space Y height
+          emitter.bnez(T9, "glet3d_yfog_#{k}")
+          emitter.nop
           emitter.mul_s(F6, F1, F1)
           emitter.mul_s(F7, F2, F2)
           emitter.add_s(F6, F6, F7)
           emitter.mul_s(F7, F3, F3)
           emitter.add_s(F6, F6, F7)
-          emitter.sqrt_s(F6, F6)     # radial 3D Euclidean camera distance sqrt(xc^2 + yc^2 + zc^2)
-          emitter.lwc1(F4, 0x68, S0) # fog_end
-          emitter.lwc1(F5, 0x64, S0) # fog_inv_range
-          emitter.sub_s(F4, F4, F6)  # fog_end - radial_dist
+          emitter.sqrt_s(F6, F6) # radial 3D Euclidean camera distance sqrt(xc^2 + yc^2 + zc^2)
+          emitter.j("glet3d_fogc_#{k}")
+          emitter.nop
+          emitter.label("glet3d_yfog_#{k}")
+          # Reconstruct exact post-ModelView world-space Y from post-clipped camera-space (xc, yc, zc):
+          # world_y = cam_y(0x108) + xc * R.y(0x114) + yc * U.y(0x120) + zc * F.y(0x12C)
+          emitter.lwc1(F6, 0x108, T0)
+          emitter.lwc1(F7, 0x114, T0); emitter.mul_s(F7, F1, F7); emitter.add_s(F6, F6, F7)
+          emitter.lwc1(F7, 0x120, T0); emitter.mul_s(F7, F2, F7); emitter.add_s(F6, F6, F7)
+          emitter.lwc1(F7, 0x12C, T0); emitter.mul_s(F7, F3, F7); emitter.add_s(F6, F6, F7)
+          emitter.label("glet3d_fogc_#{k}")
+          emitter.lwc1(F4, 0x68, S0) # fog_end (or y_end)
+          emitter.lwc1(F5, 0x64, S0) # fog_inv_range (signed 255.0f / (y_end - y_start) in height mode)
+          emitter.sub_s(F4, F4, F6)  # fog_end - metric
           emitter.mul_s(F4, F4, F5)
           emitter.cvt_w_s(F4, F4)
           emitter.mfc1(T6, F4)

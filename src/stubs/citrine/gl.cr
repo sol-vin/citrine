@@ -494,7 +494,16 @@ module Citrine
       nil
     end
 
-    # Toggles active 3D hardware fog without changing the previously configured fog color or distance range.
+    # Configures hardware PS2 GS 3D world-space Y height fogging (`FOGCOL 0x3D`, `PRIM.FGE`, and per-vertex `FOG 0x0A`).
+    # Supports both upward/ceiling fog (`y_end > y_start`, 0% fog at/below `y_start` -> 100% fog at/above `y_end`)
+    # and downward/ground fog (`y_end < y_start`, 0% fog at/above `y_start` -> 100% fog at/below `y_end`).
+    def self.height_fog(enabled : Bool, color : Color = Color::White, y_start : Number = 4.0_f32, y_end : Number = 12.0_f32) : Nil
+      state_control(16, y_start.to_f32.unsafe_as(Int32), y_end.to_f32.unsafe_as(Int32))
+      state_control(12, enabled ? 1 : 0, color.to_u32.to_i32!)
+      nil
+    end
+
+    # Toggles active 3D hardware fog without changing the previously configured fog mode, color, or range.
     def self.fog_enabled(enabled : Bool) : Nil
       state_control(15, enabled ? 1 : 0, 0)
       nil
