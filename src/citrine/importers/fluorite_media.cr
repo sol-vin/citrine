@@ -239,17 +239,38 @@ module Citrine
       end
 
       # Converts any video file (MP4, MKV, AVI, MOV, WEBM) into a sector-interleaved
-      # PlayStation 2 `CVF1` (.cvf) GS video + SPU2 ADPCM audio stream.
+      # PlayStation 2 `CVF2` (or legacy `CVF1`) GS video + SPU2 ADPCM audio stream.
       def self.convert_to_cvf(
         input_path : String,
         output_path : String,
-        fps : Int32 = 15,
-        width : Int32 = 320,
-        height : Int32 = 224,
-        audio_rate : Int32 = 22050,
+        fps : Int32 = 24,
+        width : Int32 = 384,
+        height : Int32 = 288,
+        audio_rate : Int32 = 24000,
         loop_video : Bool = false,
+        audio_channels : Int32 = 2,
+        cvf_version : Int32 = 2,
+        target_max_bytes : UInt64 = 3_950_000_000_u64,
+        quality : Symbol = :auto,
       ) : Bool
         raise "FFmpeg is not installed or not in PATH." unless ffmpeg_installed?
+
+        if cvf_version >= 2
+          cfg = CvfEncoder::Cvf2EncodeConfig.new(
+            width: CvfEncoder.align16_dim(width),
+            height: CvfEncoder.align16_dim(height),
+            fps_num: Math.max(1, fps),
+            fps_den: 1,
+            audio_rate: audio_rate,
+            audio_channels: audio_channels.clamp(0, 2),
+            loop_video: loop_video,
+            dither: true,
+            gop_frames: Math.max(8, fps),
+            quality: quality,
+            target_max_bytes: target_max_bytes
+          )
+          return CvfEncoder.encode_cvf2_from_ffmpeg(input_path, output_path, cfg) != nil
+        end
 
         temp_raw = "#{output_path}.tmp_cvf_frames.rgba"
         temp_wav = "#{output_path}.tmp_cvf_audio.wav"
@@ -333,44 +354,25 @@ module Citrine
       end
 
       # Converts any audio or video stream into PlayStation 2 Citrine Audio Stream (.cas)
-      # with configurable output sizing (bitrate/quality)
+      # using constant-memory chunked FFmpeg -> SPU2 ADPCM bank streaming.
       def self.convert_to_cas(
         input_path : String,
         output_path : String,
         bitrate : Int32 = 96_000,
         channels : Int32 = 1,
         loop_audio : Bool = true,
+        sample_rate : Int32? = nil,
       ) : Bool
         raise "FFmpeg is not installed or not in PATH." unless ffmpeg_installed?
 
-        config = CasConfig.new(bitrate: bitrate, channels: channels, loop_audio: loop_audio)
-        temp_wav = "#{output_path}.tmp_cas_pcm.wav"
-
-        cmd = Fluorite.build do
-          overwrite!
-          input(input_path)
-
-          output(temp_wav) do |outp|
-            outp.no_video
-            outp.audio_codec("pcm_s16le")
-            outp.sample_rate(config.sample_rate)
-            outp.channels(config.channels)
-          end
-        end
-
-        status = cmd.run
-        return false unless status.success? && File.exists?(temp_wav)
-
-        begin
-          wav_bytes = File.read(temp_wav).to_slice
-          sound_asset = SoundImporter.import_wav(wav_bytes)
-          cas_bytes = CasEncoder.encode(sound_asset, config)
-
-          File.write(output_path, cas_bytes)
-          true
-        ensure
-          File.delete(temp_wav) if File.exists?(temp_wav)
-        end
+        config = CasConfig.new(bitrate: bitrate, channels: channels, loop_audio: loop_audio, sample_rate: sample_rate)
+        CasEncoder.encode_from_ffmpeg(
+          input_path,
+          output_path,
+          sample_rate: config.sample_rate,
+          channels: config.channels,
+          loop_audio: config.loop_audio
+        )
       end
 
       # Converts any audio or video stream into a Red Book CD-DA raw PCM sector stream (2,352 bytes/sector)
@@ -602,183 +604,6 @@ module Citrine
           source_file: input_path,
           output_file: ""
         )
-      end
-
-      # Transcodes an entire album directory of MP3/OGG/FLAC files into Red Book CD-DA raw PCM sector tracks
-      # for mixed-mode PlayStation 2 CD-ROM images.
-      def self.import_album(
-        album_dir : String,
-        output_dir : String,
-        &block : String -> Nil
-      ) : Array(AudioTrackMetadata)
-        audio_exts = [".ogg", ".mp3", ".wav", ".flac", ".m4a"]
-
-        files = Dir.children(album_dir).map { |f| File.join(album_dir, f) }.select do |f|
-          File.file?(f) && audio_exts.includes?(File.extname(f).downcase)
-        end
-
-        if files.empty?
-          yield "Warning: No audio files found in #{album_dir}"
-          return [] of AudioTrackMetadata
-        end
-
-        yield "Found #{files.size} audio tracks in #{album_dir}. Extracting metadata..."
-
-        # Extract metadata
-        tracks = files.map { |f| extract_audio_metadata(f) }
-
-        # Sort strictly by track number
-        tracks.sort_by!(&.track_number)
-
-        Dir.mkdir_p(output_dir)
-        processed_tracks = [] of AudioTrackMetadata
-
-        # Note: CD Track 1 is always the ISO9660 Data track!
-        # Audio tracks start at optical Track 2 (track02.raw .. trackNN.raw)
-        tracks.each_with_index do |track, idx|
-          cdda_track_num = idx + 2
-          out_filename = sprintf("track%02d.raw", cdda_track_num)
-          out_path = File.join(output_dir, out_filename)
-
-          yield sprintf("  [%02d/%02d] Trk %02d: %s - %s (%.1fs) -> %s",
-            idx + 1, tracks.size, track.track_number, track.artist, track.title,
-            track.duration_seconds, out_filename)
-
-          convert_cdda(track.source_file, out_path, CddaConfig.new)
-
-          actual_sectors = File.exists?(out_path) ? (File.size(out_path) // 2352).to_u32 : track.sector_count
-          actual_duration = actual_sectors.to_f64 / 75.0
-
-          processed_tracks << AudioTrackMetadata.new(
-            track_number: track.track_number,
-            title: track.title,
-            artist: track.artist,
-            album: track.album,
-            duration_seconds: actual_duration,
-            sector_count: actual_sectors,
-            source_file: track.source_file,
-            output_file: out_path
-          )
-        end
-
-        # Ingest cover art if present (cover.jpg, cover.png, folder.jpg)
-        ["cover.jpg", "cover.png", "folder.jpg", "cover.jpeg"].each do |img_name|
-          img_path = File.join(album_dir, img_name)
-          if File.exists?(img_path)
-            cbt_path = File.join(output_dir, "cover.cbt")
-            yield "  Ingesting album cover #{img_path} -> #{cbt_path} (GS CLUT8, 128x128)..."
-            begin
-              convert_texture(img_path, cbt_path, TextureConfig.new(width: 128, height: 128, clut_bits: 8))
-            rescue ex
-              yield "  Warning: Album cover conversion failed: #{ex.message}"
-            end
-            break
-          end
-        end
-
-        # Save album_metadata.json
-        json_path = File.join(output_dir, "album_metadata.json")
-        File.open(json_path, "w") do |f|
-          processed_tracks.to_json(f)
-        end
-        yield "Saved album descriptors to #{json_path}"
-
-        processed_tracks
-      end
-
-      def self.import_album(
-        album_dir : String,
-        output_dir : String,
-      ) : Array(AudioTrackMetadata)
-        import_album(album_dir, output_dir) { |msg| puts msg }
-      end
-
-      # Transcodes an entire album directory of MP3/OGG/FLAC files into Citrine Audio Stream (.cas) files
-      # for PlayStation 2 optical disc file streaming with configurable output sizing (bitrate/quality).
-      def self.import_stream_album(
-        album_dir : String,
-        output_dir : String,
-        bitrate : Int32 = 96_000,
-        channels : Int32 = 1,
-        &block : String -> Nil
-      ) : Array(AudioTrackMetadata)
-        audio_exts = [".ogg", ".mp3", ".wav", ".flac", ".m4a"]
-
-        files = Dir.children(album_dir).map { |f| File.join(album_dir, f) }.select do |f|
-          File.file?(f) && audio_exts.includes?(File.extname(f).downcase)
-        end
-
-        if files.empty?
-          yield "Warning: No audio files found in #{album_dir}"
-          return [] of AudioTrackMetadata
-        end
-
-        yield "Found #{files.size} audio tracks in #{album_dir}. Extracting metadata (bitrate: #{bitrate // 1000} kbps)..."
-
-        # Extract metadata
-        tracks = files.map { |f| extract_audio_metadata(f) }
-        tracks.sort_by!(&.track_number)
-
-        Dir.mkdir_p(output_dir)
-        processed_tracks = [] of AudioTrackMetadata
-
-        tracks.each_with_index do |track, idx|
-          out_filename = sprintf("track%02d.cas", idx + 1)
-          out_path = File.join(output_dir, out_filename)
-
-          yield sprintf("  [%02d/%02d] Trk %02d: %s - %s (%.1fs) -> %s (%d kbps)",
-            idx + 1, tracks.size, track.track_number, track.artist, track.title,
-            track.duration_seconds, out_filename, bitrate // 1000)
-
-          convert_to_cas(track.source_file, out_path, bitrate: bitrate, channels: channels)
-
-          actual_size = File.exists?(out_path) ? File.size(out_path) : 0_i64
-          actual_sectors = ((actual_size + 2047) // 2048).to_u32
-
-          processed_tracks << AudioTrackMetadata.new(
-            track_number: idx + 1,
-            title: track.title,
-            artist: track.artist,
-            album: track.album,
-            duration_seconds: track.duration_seconds,
-            sector_count: actual_sectors,
-            source_file: track.source_file,
-            output_file: out_path
-          )
-        end
-
-        # Ingest cover art if present
-        ["cover.jpg", "cover.png", "folder.jpg", "cover.jpeg"].each do |img_name|
-          img_path = File.join(album_dir, img_name)
-          if File.exists?(img_path)
-            cbt_path = File.join(output_dir, "cover.cbt")
-            yield "  Ingesting album cover #{img_path} -> #{cbt_path} (GS CLUT8, 128x128)..."
-            begin
-              convert_texture(img_path, cbt_path, TextureConfig.new(width: 128, height: 128, clut_bits: 8))
-            rescue ex
-              yield "  Warning: Album cover conversion failed: #{ex.message}"
-            end
-            break
-          end
-        end
-
-        # Save album_metadata.json
-        json_path = File.join(output_dir, "album_metadata.json")
-        File.open(json_path, "w") do |f|
-          processed_tracks.to_json(f)
-        end
-        yield "Saved album stream descriptors to #{json_path}"
-
-        processed_tracks
-      end
-
-      def self.import_stream_album(
-        album_dir : String,
-        output_dir : String,
-        bitrate : Int32 = 96_000,
-        channels : Int32 = 1,
-      ) : Array(AudioTrackMetadata)
-        import_stream_album(album_dir, output_dir, bitrate, channels) { |msg| puts msg }
       end
     end
   end

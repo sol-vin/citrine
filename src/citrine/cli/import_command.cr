@@ -1,4 +1,5 @@
 require "../importers/fluorite_media"
+require "../tools/video_importer"
 
 module Citrine
   module CLI
@@ -15,12 +16,16 @@ module Citrine
           run_video(args[1..])
         when "cdda", "cd-audio"
           run_cdda(args[1..])
-        when "album"
-          run_album(args[1..])
+        when "stream", "cas", "music"
+          run_stream(args[1..])
         when "audio", "sound"
           run_audio(args[1..])
         when "texture", "image"
           run_texture(args[1..])
+        when "font"
+          run_font(args[1..])
+        when "model", "mesh"
+          run_model(args[1..])
         when "auto", "batch"
           run_auto(args[1..])
         when "probe", "info"
@@ -46,19 +51,28 @@ module Citrine
           citrine import probe <media_file>
 
         Subcommands:
-          video <file>    Transcode video to PS2 IPU MPEG-2 Program Stream (.pss)
+          video <file>    Transcode video to PS2 CVF2 (.cvf), CVF1 (--cvf1), or IPU MPEG-2 (.pss)
+          stream <file>   Transcode music/audio to optical SPU2 ADPCM stream (.cas)
           cdda <file>     Transcode audio to Red Book CD-DA raw sector stream (.raw / 2352B)
           audio <file>    Transcode audio to Sony SPU2 4-bit ADPCM (.vag) or CD-DA (--cdda)
-          texture <file>  Convert image to GS CLUT paletted texture (.cbt)
+          texture <file>  Convert image to GS texture (.cbt: CLUT4, CLUT8, or RGBA32)
+          font <file>     Rasterize TTF/TTC/FNT font to Citrine Bitmap Font (.cbf)
+          model <file>    Convert GLB/GLTF/OBJ/FBX 3D model to Citrine Binary Mesh (.cbm)
           auto <dir>      Batch convert an entire folder of assets
           probe <file>    Display stream and codec details of a media file
 
         Video Options:
-          -o <path>             Output path (default: <basename>.pss)
-          --fps <rate>          Downsample framerate (default: 15 fps)
-          --resolution <w>x<h>  Target resolution (default: 512x448)
-          --bitrate <rate>      Target bitrate (default: 2000k)
-          --dvd-track           Package into DVD sector stream ("DVD Video Track Trick")
+          -o <path>             Output path (default: <basename>.cvf)
+          --fps <auto|rate>     Framerate (default: auto rational FPS up to 25 fps)
+          --resolution <w>x<h>  Target resolution (default: auto aspect-aware PS2 canvas)
+          --audio-rate <hz>     Audio ADPCM sample rate in Hz (default: 24000)
+          --mono / --stereo     Audio channels for CVF2 (default: stereo)
+          --max-mb <mb>         DVD size budget in MB for CVF2 rate control (default: 3950)
+          --quality <preset>    CVF2 quality: auto, ultra, high, balanced, dvd_film
+          --subtitles           Extract embedded/sidecar subtitles to .csub alongside .cvf
+          --verify              Verify CVF2 PSNR, A/V sync drift, & keyframe seek chain
+          --cvf1                Export legacy CVF1 (PSMT8 + mono ADPCM) instead of CVF2
+          --pss / --bitrate <r> Export legacy MPEG-2 Program Stream (.pss) + --dvd-track
 
         Audio Options:
           -o <path>             Output path (default: <basename>.vag or <basename>.raw)
@@ -82,29 +96,141 @@ module Citrine
         end
 
         out_path = extract_opt(args, "-o") || "#{File.basename(input, File.extname(input))}.cvf"
-        fps = (extract_opt(args, "--fps") || "15").to_i
+        fps_opt = extract_opt(args, "--fps")
+        res_str = extract_opt(args, "--resolution")
         bitrate = extract_opt(args, "--bitrate") || "2000k"
         dvd_track = args.includes?("--dvd-track")
-        use_cvf = out_path.downcase.ends_with?(".cvf") || args.includes?("--cvf")
+        use_pss = args.includes?("--pss") || out_path.downcase.ends_with?(".pss") || out_path.downcase.ends_with?(".mpg")
+        use_cvf = !use_pss || args.includes?("--cvf") || args.includes?("--cvf1")
 
-        width = use_cvf ? 320 : 512
-        height = use_cvf ? 224 : 448
-        if res_str = extract_opt(args, "--resolution")
+        if use_cvf
+          if args.includes?("--cvf1")
+            fps_v1 = (fps_opt || "15").to_i? || 15
+            w_v1 = 320
+            h_v1 = 224
+            if res_str
+              parts = res_str.split("x")
+              if parts.size == 2
+                w_v1 = parts[0].to_i
+                h_v1 = parts[1].to_i
+              end
+            end
+            puts "[Citrine Video] Transcoding #{input} -> #{out_path} (Legacy CVF1 #{w_v1}x#{h_v1} @ #{fps_v1} FPS)..."
+            if Importers::FluoriteMedia.convert_to_cvf(input, out_path, fps: fps_v1, width: w_v1, height: h_v1, loop_video: args.includes?("--loop"), cvf_version: 1)
+              puts "[SUCCESS] CVF1 video stream exported (#{File.size(out_path) // 1024} KB, #{File.size(out_path) // 2048} sectors)."
+            else
+              puts "[ERROR] CVF1 video transcoding failed."
+            end
+            return
+          end
+
+          pr = Tools::VideoImporter.probe(input)
+          max_mb = (extract_opt(args, "--max-mb") || "3950").to_u64? || 3950_u64
+          budget_bytes = max_mb * 1024_u64 * 1024_u64
+
+          req_w : Int32? = nil
+          req_h : Int32? = nil
+          if res_str && res_str.downcase != "auto"
+            parts = res_str.downcase.split("x")
+            if parts.size == 2
+              req_w = parts[0].to_i?
+              req_h = parts[1].to_i?
+            end
+          end
+
+          req_fnum : Int32? = nil
+          req_fden : Int32? = nil
+          if fps_opt && fps_opt.downcase != "auto"
+            if fps_opt.includes?("/")
+              fp = fps_opt.split("/")
+              req_fnum = fp[0].to_i?
+              req_fden = fp[1].to_i?
+            elsif fv = fps_opt.to_i?
+              req_fnum = fv
+              req_fden = 1
+            end
+          end
+
+          aud_rate = (extract_opt(args, "--audio-rate") || "24000").to_i? || 24000
+          stereo = !args.includes?("--mono")
+          q_str = (extract_opt(args, "--quality") || "auto").downcase
+          q_sym = case q_str
+                  when "ultra"    then :ultra
+                  when "high"     then :high
+                  when "balanced" then :balanced
+                  when "dvd_film" then :dvd_film
+                  else                 :auto
+                  end
+
+          rec_w, rec_h, rec_fn, rec_fd = Tools::VideoImporter.recommend_ps2_geometry(pr, target_max_bytes: budget_bytes)
+          disp_w = req_w || rec_w
+          disp_h = req_h || rec_h
+          disp_fn = req_fnum || rec_fn
+          disp_fd = req_fden || rec_fd
+
+          puts "======================================================================"
+          puts "        CITRINE VIDEO IMPORT (CVF2 PSMCT16 + SPU2 STEREO RING)        "
+          puts "======================================================================"
+          puts "  Input:       #{input} (#{pr.width}x#{pr.height} #{pr.video_codec.upcase}, #{sprintf("%.2f", pr.duration_seconds)}s)"
+          puts "  Output:      #{out_path}"
+          puts "  Geometry:    #{disp_w}x#{disp_h} (DAR #{pr.aspect_num}:#{pr.aspect_den}) @ #{disp_fn}/#{disp_fd} FPS"
+          puts "  Audio:       #{pr.has_audio ? "#{aud_rate} Hz #{stereo ? "True Stereo" : "Mono"} SPU2 ADPCM" : "None"}"
+          puts "  Subtitles:   #{pr.subtitles.empty? ? "None" : pr.subtitles.map(&.display_label).join(", ")}"
+          puts "----------------------------------------------------------------------"
+
+          hdr = Tools::VideoImporter.import_cvf(
+            input,
+            out_path,
+            probe_info: pr,
+            width: req_w,
+            height: req_h,
+            fps_num: req_fnum,
+            fps_den: req_fden,
+            audio_rate: aud_rate,
+            stereo: stereo,
+            loop_video: args.includes?("--loop"),
+            target_max_bytes: budget_bytes,
+            quality: q_sym
+          )
+
+          if hdr
+            mb = hdr.byte_size.to_f64 / (1024.0 * 1024.0)
+            kbps = (hdr.byte_size.to_f64 * 8.0 / 1000.0) / Math.max(0.1, pr.duration_seconds)
+            puts sprintf("[SUCCESS] CVF2 exported: %.2f MB (%d sectors, %d frames, %d keyframes, %.0f kbps)", mb, hdr.total_sectors, hdr.frame_count, hdr.index_entry_count, kbps)
+
+            if args.includes?("--subtitles") && !pr.subtitles.empty?
+              stem_out = out_path.ends_with?(".cvf") ? out_path[0, out_path.size - 4] : out_path
+              pr.subtitles.each_with_index do |sub_s, si|
+                cues = Tools::VideoImporter.extract_subtitles(input, sub_s)
+                next if cues.empty?
+                csub_path = "#{stem_out}.sub#{si}.csub"
+                File.write(csub_path, Tools::VideoImporter.encode_csub(cues, language: sub_s.language, title: sub_s.display_label))
+                puts "  + Subtitle Track ##{si + 1} (#{sub_s.display_label}): #{cues.size} cues -> #{csub_path}"
+              end
+            end
+
+            if args.includes?("--verify")
+              rep = Importers::CvfEncoder.verify_cvf2(out_path, input, sample_keyframes: 8)
+              puts sprintf("  + Verification: Mean PSNR=%.2f dB (Min=%.2f dB), A/V Drift=%.1f ms, Index=%s, Chain=%s",
+                rep.mean_psnr_db, rep.min_psnr_db, rep.av_drift_ms,
+                rep.index_monotonic ? "OK" : "FAIL",
+                rep.packet_chain_valid ? "OK" : "FAIL")
+            end
+          else
+            puts "[ERROR] CVF2 video transcoding failed."
+          end
+          return
+        end
+
+        fps = (fps_opt || "15").to_i? || 15
+        width = 512
+        height = 448
+        if res_str
           parts = res_str.split("x")
           if parts.size == 2
             width = parts[0].to_i
             height = parts[1].to_i
           end
-        end
-
-        if use_cvf
-          puts "[Citrine Video] Transcoding #{input} -> #{out_path} (CVF1 #{width}x#{height} @ #{fps} FPS + SPU2 ADPCM)..."
-          if Importers::FluoriteMedia.convert_to_cvf(input, out_path, fps: fps, width: width, height: height, loop_video: args.includes?("--loop"))
-            puts "[SUCCESS] CVF1 video stream exported (#{File.size(out_path) // 1024} KB, #{File.size(out_path) // 2048} sectors)."
-          else
-            puts "[ERROR] CVF1 video transcoding failed."
-          end
-          return
         end
 
         puts "======================================================================"
@@ -298,32 +424,90 @@ module Citrine
         end
       end
 
-      private def self.run_album(args : Array(String))
-        input_dir = args.reject(&.starts_with?("-")).first?
-        unless input_dir && Dir.exists?(input_dir)
-          puts "Error: Input album directory not found."
+      private def self.run_stream(args : Array(String))
+        input = args.reject(&.starts_with?("-")).first?
+        unless input && File.exists?(input)
+          puts "Error: Input audio file not found."
           return
         end
 
-        out_dir = extract_opt(args, "-o") || File.dirname(input_dir)
+        out_path = extract_opt(args, "-o") || "#{File.basename(input, File.extname(input))}.cas"
+        rate = (extract_opt(args, "--rate") || "24000").to_i
+        stereo = !args.includes?("--mono")
+        channels = stereo ? 2 : 1
+        loop_audio = args.includes?("--loop")
 
         puts "======================================================================"
-        puts "              CITRINE RED BOOK CD-DA ALBUM IMPORTER                  "
+        puts "            CITRINE SPU2 OPTICAL STREAM IMPORT (.CAS)                 "
         puts "======================================================================"
-        puts "  Album Source: #{input_dir}"
-        puts "  Disc Target:  #{out_dir}"
-        puts "  Format:       Red Book CD-DA (44.1 kHz, 16-bit Stereo, 2,352 B/sec)"
+        puts "  Input:       #{input}"
+        puts "  Output:      #{out_path}"
+        puts "  Sample Rate: #{rate} Hz (#{channels == 2 ? "Stereo" : "Mono"})"
+        puts "  Loop Repeat: #{loop_audio}"
         puts "----------------------------------------------------------------------"
 
-        tracks = Importers::FluoriteMedia.import_album(input_dir, out_dir) do |msg|
-          puts "  * #{msg}"
+        if Importers::CasEncoder.encode_from_ffmpeg(input, out_path, sample_rate: rate, channels: channels, loop_audio: loop_audio)
+          out_kb = File.size(out_path) // 1024
+          puts "\n[SUCCESS] Optical audio stream exported to #{out_path} (#{out_kb} KB)!"
+        else
+          puts "\n[ERROR] CAS audio stream encoding failed."
+        end
+      end
+
+      private def self.run_font(args : Array(String))
+        input = args.reject(&.starts_with?("-")).first?
+        unless input && File.exists?(input)
+          puts "Error: Input font file not found."
+          return
         end
 
-        puts "----------------------------------------------------------------------"
-        puts sprintf("[COMPLETE] Ingested %d album tracks onto mixed-mode disc layout.", tracks.size)
-        total_sectors = tracks.sum(&.sector_count)
-        total_min = (total_sectors.to_f / 75.0 / 60.0)
-        puts sprintf("  Total Audio Duration: %.2f minutes (%d optical sectors)", total_min, total_sectors)
+        out_path = extract_opt(args, "-o") || "#{File.basename(input, File.extname(input))}.cbf"
+        pt_size = (extract_opt(args, "--size") || "16").to_i
+        unicode = args.includes?("--unicode") || args.includes?("--cjk")
+        corpus_file = extract_opt(args, "--corpus")
+        corpus_text = (corpus_file && File.exists?(corpus_file)) ? File.read(corpus_file) : ""
+
+        bytes = File.read(input).to_slice
+        fnt = if input.downcase.ends_with?(".fnt")
+                Importers::FontImporter.import_fnt(File.read(input), File.basename(input, File.extname(input)))
+              elsif unicode || !corpus_text.empty?
+                presets = [:ascii, :latin_ext, :punctuation, :hiragana, :katakana, :cjk_symbols]
+                presets << :jis_common if args.includes?("--cjk")
+                Importers::FontImporter.import_unicode_ttf(
+                  bytes,
+                  point_size: pt_size,
+                  name: File.basename(input, File.extname(input)),
+                  presets: presets,
+                  corpus: corpus_text
+                )
+              else
+                Importers::FontImporter.import_ttf(bytes, pt_size, File.basename(input, File.extname(input)))
+              end
+
+        Dir.mkdir_p(File.dirname(out_path))
+        File.write(out_path, fnt.to_cbf)
+        puts "[SUCCESS] Font exported to #{out_path} (#{fnt.glyphs.size} glyphs, #{fnt.page_count} page(s), #{File.size(out_path) // 1024} KB)."
+      end
+
+      private def self.run_model(args : Array(String))
+        input = args.reject(&.starts_with?("-")).first?
+        unless input && File.exists?(input)
+          puts "Error: Input model file not found."
+          return
+        end
+
+        out_path = extract_opt(args, "-o") || "#{File.basename(input, File.extname(input))}.cbm"
+        ext = File.extname(input).downcase
+        stem = File.basename(input, ext)
+        mdl = case ext
+              when ".glb"  then Importers::MeshImporter.import_glb(File.read(input).to_slice, stem)
+              when ".gltf" then Importers::MeshImporter.import_gltf_model(File.read(input), nil, stem)
+              when ".fbx"  then Importers::FbxImporter.import(File.read(input).to_slice, stem)
+              else              Importers::MeshImporter.import_obj_model(File.read(input), stem)
+              end
+        Dir.mkdir_p(File.dirname(out_path))
+        File.write(out_path, Importers::MeshImporter.export_cbm2(mdl))
+        puts "[SUCCESS] 3D Model exported to #{out_path} (#{mdl.meshes.size} meshes, #{File.size(out_path) // 1024} KB)."
       end
 
       private def self.run_probe(args : Array(String))

@@ -1,6 +1,7 @@
 require "compiler/crystal/syntax"
 require "json"
 require "../parser/error"
+require "./tool_runner"
 require "../importers/fluorite_media"
 require "../importers/mesh_importer"
 require "../importers/font_importer"
@@ -37,18 +38,35 @@ module Citrine
 
   class MacroExpander
     getter macros : Hash(String, Crystal::Macro)
+    getter macro_origins : Hash(String, String)
+    getter scanned_macro_files : Set(String)
     getter inherited_hooks : Hash(String, Crystal::Macro)
     getter included_hooks : Hash(String, Crystal::Macro)
     getter constant_arrays : Hash(String, Crystal::ArrayLiteral)
     property current_type : TypeInfo? = nil
     property current_module_name : String? = nil
     property filename : String? = nil
+    property project_dir : String
+    @active_macro_origin : String? = nil
 
-    def initialize(@filename : String? = nil)
-      @macros = {} of String => Crystal::Macro
+    def initialize(
+      @filename : String? = nil,
+      project_dir : String? = nil,
+      macros : Hash(String, Crystal::Macro)? = nil,
+      macro_origins : Hash(String, String)? = nil,
+      scanned_macro_files : Set(String)? = nil,
+    )
+      @project_dir = project_dir || (@filename ? File.dirname(File.expand_path(@filename.not_nil!)) : Dir.current)
+      @macros = macros || ({} of String => Crystal::Macro)
+      @macro_origins = macro_origins || ({} of String => String)
+      @scanned_macro_files = scanned_macro_files || Set(String).new
       @inherited_hooks = {} of String => Crystal::Macro
       @included_hooks = {} of String => Crystal::Macro
       @constant_arrays = {} of String => Crystal::ArrayLiteral
+      if fn = @filename
+        canon = File.expand_path(fn)
+        @scanned_macro_files << canon
+      end
     end
 
     private def parse_macro_generated_code(code_str : String, origin_name : String, call_node : Crystal::ASTNode? = nil) : Crystal::ASTNode
@@ -80,9 +98,22 @@ module Citrine
               @included_hooks[cm.split("::").last] = child
             else
               @macros[child.name] = child
+              if fn = @filename
+                @macro_origins[child.name] = File.expand_path(fn)
+              end
             end
             # Strip macro definition node from runtime AST
             expanded_exprs << Crystal::Nop.new
+          elsif child.is_a?(Crystal::Require)
+            preload_macros_from_require(child.string)
+            expanded_exprs << child
+          elsif child.is_a?(Crystal::MacroExpression)
+            exp_node = expand_top_macro_expression(child)
+            if exp_node.is_a?(Crystal::Expressions)
+              exp_node.expressions.each { |e| expanded_exprs << expand(e) }
+            else
+              expanded_exprs << expand(exp_node)
+            end
           elsif child.is_a?(Crystal::Include)
             expanded_exprs << child
             mod_n = child.name.to_s.gsub(/^::/, "")
@@ -191,6 +222,8 @@ module Citrine
         expand_macro_for(node)
       when Crystal::MacroIf
         expand(expand_macro_if(node))
+      when Crystal::MacroExpression
+        expand(expand_top_macro_expression(node))
       when Crystal::MacroVerbatim
         raw_src = String.build { |io| dump_verbatim_body(node.exp, io) }
         return Crystal::Nop.new if raw_src.strip.empty?
@@ -381,9 +414,7 @@ module Citrine
         "bake_model",
         "bake_mesh",
         "bake_cd_track",
-        "bake_cd_album",
         "bake_stream",
-        "bake_stream_album",
         "bake_dvd_video",
         "bake_video",
         "bake_font",
@@ -392,28 +423,11 @@ module Citrine
         "disc_layout",
         "export_overlay",
         "zone_id",
-        "album_track_count",
         "disc_files",
-      ].includes?(call.name)
-
-      is_citrine_media_macro = (call.obj.nil? || ["Citrine", "Citrine::Audio", "Audio"].includes?(call.obj.to_s)) && [
-        "album",
-        "load_album",
-        "load_track_titles",
-        "load_track_durations",
-        "album_track_titles",
-        "album_track_durations",
-        "album_optical_tracks",
-        "album_optical_track_strings",
-        "album_track_dur_strings",
-        "album_track_duration_strings",
-        "album_title",
-        "album_name",
-        "album_artist",
+        "run_tool",
       ].includes?(call.name)
 
       is_citrine_bake_macro ||
-        is_citrine_media_macro ||
         (call.obj.nil? && (call.name == "record" || call.name == "fsm" || call.name == "fsm!" || call.name == "citrine_ecs" || call.name == "citrine_ecs!")) ||
         @macros.has_key?(call.name)
     end
@@ -436,12 +450,8 @@ module Citrine
         expand_bake_mesh(call)
       when "bake_cd_track"
         expand_bake_cd_track(call)
-      when "bake_cd_album"
-        expand_bake_cd_album(call)
       when "bake_stream"
         expand_bake_stream(call)
-      when "bake_stream_album"
-        expand_bake_stream_album(call)
       when "bake_dvd_video"
         expand_bake_dvd_video(call)
       when "bake_video"
@@ -458,24 +468,10 @@ module Citrine
         expand_zone_id(call)
       when "bake_spu2_sound"
         expand_bake_spu2_sound(call)
-      when "album_track_count"
-        expand_album_track_count(call)
       when "disc_files"
         expand_disc_files(call)
-      when "album", "load_album"
-        expand_album(call)
-      when "load_track_titles", "album_track_titles"
-        expand_track_titles(call)
-      when "load_track_durations", "album_track_durations"
-        expand_track_durations(call)
-      when "album_optical_tracks", "album_optical_track_strings"
-        expand_optical_tracks(call)
-      when "album_track_dur_strings", "album_track_duration_strings"
-        expand_track_dur_strings(call)
-      when "album_title", "album_name"
-        expand_album_title(call)
-      when "album_artist"
-        expand_album_artist(call)
+      when "run_tool"
+        expand_run_tool(call)
       else
         if mac = @macros[call.name]?
           expand_user_macro(mac, call)
@@ -485,20 +481,182 @@ module Citrine
       end
     end
 
-    # Expands user macro by substituting arguments and re-parsing
+    private def preload_macros_from_require(req_name : String) : Nil
+      return if req_name == "citrine" || req_name.starts_with?("citrine/") || req_name.starts_with?("opal/")
+      base_dir = @filename ? File.dirname(@filename.not_nil!) : @project_dir
+      rel_path = req_name.ends_with?(".cr") ? req_name : "#{req_name}.cr"
+      cand = File.expand_path(rel_path, base_dir)
+      return unless File.file?(cand)
+      return if @scanned_macro_files.includes?(cand)
+      @scanned_macro_files << cand
+
+      begin
+        src = File.read(cand)
+        p = Crystal::Parser.new(src)
+        p.filename = cand
+        sub_ast = p.parse
+        collect_macros_from_ast(sub_ast, cand)
+      rescue
+      end
+    end
+
+    private def collect_macros_from_ast(node : Crystal::ASTNode, origin_file : String) : Nil
+      case node
+      when Crystal::Expressions
+        node.expressions.each { |c| collect_macros_from_ast(c, origin_file) }
+      when Crystal::ModuleDef
+        if b = node.body
+          collect_macros_from_ast(b, origin_file)
+        end
+      when Crystal::Macro
+        if node.name != "inherited" && node.name != "included"
+          @macros[node.name] = node
+          @macro_origins[node.name] = origin_file
+        end
+      when Crystal::Require
+        old_fn = @filename
+        @filename = origin_file
+        preload_macros_from_require(node.string)
+        @filename = old_fn
+      end
+    end
+
+    private def extract_raw_arg_string(node : Crystal::ASTNode) : String
+      case node
+      when Crystal::StringLiteral then node.value
+      when Crystal::SymbolLiteral then node.value
+      when Crystal::NumberLiteral then node.value
+      when Crystal::BoolLiteral   then node.value.to_s
+      when Crystal::NilLiteral    then ""
+      else                             node.to_s
+      end
+    end
+
+    private def eval_tool_arg_node(node : Crystal::ASTNode, env : Hash(String, String), raw_env : Hash(String, String)) : String
+      case node
+      when Crystal::StringLiteral
+        node.value
+      when Crystal::SymbolLiteral
+        node.value
+      when Crystal::NumberLiteral
+        node.value
+      when Crystal::BoolLiteral
+        node.value.to_s
+      when Crystal::NilLiteral
+        ""
+      when Crystal::Var
+        if raw_env.has_key?(node.name)
+          raw_env[node.name]
+        elsif v = env[node.name]?
+          unquote_macro_literal(v)
+        else
+          node.name
+        end
+      else
+        key = node.to_s
+        if raw_env.has_key?(key)
+          raw_env[key]
+        elsif v = env[key]?
+          unquote_macro_literal(v)
+        else
+          unquote_macro_literal(key)
+        end
+      end
+    end
+
+    private def unquote_macro_literal(s : String) : String
+      t = s.strip
+      return "" if t == "nil"
+      if t.size >= 2 && t.starts_with?('"') && t.ends_with?('"')
+        begin
+          parsed = Crystal::Parser.new(t).parse
+          return parsed.as(Crystal::StringLiteral).value if parsed.is_a?(Crystal::StringLiteral)
+        rescue
+        end
+        return t[1...-1]
+      end
+      t
+    end
+
+    private def invoke_compile_time_run(
+      run_call : Crystal::Call,
+      env : Hash(String, String),
+      raw_env : Hash(String, String),
+      call_site : Crystal::ASTNode? = nil,
+    ) : String
+      return "" if run_call.args.empty?
+      tool_path = eval_tool_arg_node(run_call.args[0], env, raw_env)
+      tool_args = run_call.args[1..].map { |a| eval_tool_arg_node(a, env, raw_env) }
+      ToolRunner.run(
+        tool_path,
+        tool_args,
+        project_dir: @project_dir,
+        caller_file: @filename,
+        macro_def_file: @active_macro_origin,
+        call_node: call_site || run_call,
+        apply_manifest: true
+      )
+    end
+
+    private def expand_top_macro_expression(node : Crystal::MacroExpression) : Crystal::ASTNode
+      empty_env = {} of String => String
+      code_str = String.build do |io|
+        dump_macro_body(node, empty_env, io)
+      end
+      parse_macro_generated_code(code_str, "macro expression", node)
+    end
+
+    private def expand_run_tool(call : Crystal::Call) : Crystal::ASTNode
+      empty_env = {} of String => String
+      code_str = invoke_compile_time_run(call, empty_env, empty_env, call)
+      parse_macro_generated_code(code_str, "Citrine.run_tool", call)
+    end
+
+    # Expands user macro by substituting arguments (including named args, default values, and splats) and re-parsing
     private def expand_user_macro(mac : Crystal::Macro, call : Crystal::Call) : Crystal::ASTNode
       arg_map = {} of String => String
+      raw_arg_map = {} of String => String
       if t = @current_type
         arg_map["@type.name"] = t.name
+        raw_arg_map["@type.name"] = t.name
       end
+
+      splat_idx = mac.splat_index
       mac.args.each_with_index do |param, idx|
-        if actual = call.args[idx]?
-          arg_map[param.name] = actual.to_s
+        if splat_idx && idx == splat_idx
+          rest = idx < call.args.size ? call.args[idx..] : ([] of Crystal::ASTNode)
+          joined = rest.map(&.to_s).join(", ")
+          arg_map[param.name] = joined
+          raw_arg_map[param.name] = rest.map { |r| extract_raw_arg_string(r) }.join(",")
+          next
+        end
+
+        actual_node : Crystal::ASTNode? = call.args[idx]?
+        if actual_node.nil?
+          if nargs = call.named_args
+            if found_na = nargs.find { |na| na.name == param.name || na.name == param.external_name }
+              actual_node = found_na.value
+            end
+          end
+        end
+        if actual_node.nil?
+          actual_node = param.default_value
+        end
+
+        if val_node = actual_node
+          arg_map[param.name] = val_node.to_s
+          raw_arg_map[param.name] = extract_raw_arg_string(val_node)
         end
       end
 
-      code_str = String.build do |io|
-        dump_macro_body(mac.body, arg_map, io)
+      prev_origin = @active_macro_origin
+      @active_macro_origin = @macro_origins[mac.name]?
+      code_str = begin
+        String.build do |io|
+          dump_macro_body(mac.body, arg_map, io, raw_arg_map)
+        end
+      ensure
+        @active_macro_origin = prev_origin
       end
 
       parse_macro_generated_code(code_str, mac.name, call)
@@ -719,16 +877,23 @@ module Citrine
       Crystal::ClassDef.new(Crystal::Path.new([rec_name]), Crystal::Expressions.new(body_nodes), struct: true)
     end
 
-    private def dump_macro_body(node : Crystal::ASTNode, env : Hash(String, String), io : IO)
+    private def dump_macro_body(
+      node : Crystal::ASTNode,
+      env : Hash(String, String),
+      io : IO,
+      raw_env : Hash(String, String) = {} of String => String,
+    )
       case node
       when Crystal::Expressions
-        node.expressions.each { |child| dump_macro_body(child, env, io) }
+        node.expressions.each { |child| dump_macro_body(child, env, io, raw_env) }
       when Crystal::MacroLiteral
         io << node.value
       when Crystal::MacroExpression
         if exp = node.exp
           key = exp.to_s
-          if env.has_key?(key)
+          if exp.is_a?(Crystal::Call) && exp.obj.nil? && exp.name == "run"
+            io << invoke_compile_time_run(exp, env, raw_env, node)
+          elsif env.has_key?(key)
             io << env[key]
           elsif exp.is_a?(Crystal::Call) && exp.obj.is_a?(Crystal::Var) && exp.name == "name"
             v = exp.obj.as(Crystal::Var).name
@@ -736,6 +901,9 @@ module Citrine
           elsif exp.is_a?(Crystal::Call) && exp.obj.is_a?(Crystal::Var) && exp.name == "type"
             v = exp.obj.as(Crystal::Var).name
             io << env["#{v}.type"]? || ""
+          elsif exp.is_a?(Crystal::Call) && exp.obj.is_a?(Crystal::Var) && exp.name == "id"
+            v = exp.obj.as(Crystal::Var).name
+            io << raw_env[v]? || env["#{v}.id"]? || env[v]? || ""
           elsif exp.is_a?(Crystal::Call) && exp.obj.to_s == "@type" && exp.name == "name"
             io << env["@type.name"]? || @current_type.try(&.name) || ""
           elsif exp.is_a?(Crystal::Var) && env.has_key?(exp.name)
@@ -746,9 +914,9 @@ module Citrine
         end
       when Crystal::MacroIf
         if eval_macro_cond(node.cond, env)
-          dump_macro_body(node.then, env, io)
+          dump_macro_body(node.then, env, io, raw_env)
         elsif node_else = node.else
-          dump_macro_body(node_else, env, io)
+          dump_macro_body(node_else, env, io, raw_env)
         end
       when Crystal::MacroVerbatim
         dump_verbatim_body(node.exp, io)
@@ -1060,41 +1228,6 @@ module Citrine
       Crystal::NumberLiteral.new(asset.track_number || 2)
     end
 
-    private def expand_bake_cd_album(call : Crystal::Call) : Crystal::ASTNode
-      base_dir = @filename ? File.dirname(@filename.not_nil!) : "."
-      meta = load_album_metadata(call)
-
-      # Register all generated track*.raw into DiscManifest
-      if Dir.exists?(base_dir)
-        raw_tracks = Dir.children(base_dir).select { |f| f =~ /^track\d+\.raw$/i }.sort_by do |f|
-          md = f.match(/track(\d+)/i)
-          md ? md[1].to_i : 999
-        end
-
-        raw_tracks.each do |raw_f|
-          raw_path = File.join(base_dir, raw_f)
-          md = raw_f.match(/track(\d+)/i)
-          t_num = md ? md[1].to_i : nil
-          Citrine::ISO::DiscManifest.current.add_cd_track(raw_path, t_num)
-        end
-
-        # Register cover.cbt if present
-        cbt_path = File.join(base_dir, "cover.cbt")
-        if File.exists?(cbt_path)
-          Citrine::ISO::DiscManifest.current.add_file(cbt_path, "COVER.CBT")
-        end
-
-        # Register album_metadata.json if present
-        json_path = File.join(base_dir, "album_metadata.json")
-        if File.exists?(json_path)
-          Citrine::ISO::DiscManifest.current.add_file(json_path, "ALBUM.JSON")
-        end
-      end
-
-      count = meta ? meta.size : Citrine::ISO::DiscManifest.current.cd_audio_tracks.size
-      Crystal::NumberLiteral.new(count)
-    end
-
     private def expand_bake_stream(call : Crystal::Call) : Crystal::ASTNode
       return Crystal::StringLiteral.new("") if call.args.empty?
       arg0 = call.args[0]
@@ -1140,106 +1273,6 @@ module Citrine
 
       asset = Citrine::ISO::DiscManifest.current.add_file(File.exists?(out_full) ? out_full : full_src, out_target)
       Crystal::StringLiteral.new(asset.target_name)
-    end
-
-    private def expand_bake_stream_album(call : Crystal::Call) : Crystal::ASTNode
-      base_dir = @filename ? File.dirname(@filename.not_nil!) : "."
-      album_dir = File.join(base_dir, "album")
-      if call.args.size > 0 && call.args.first.is_a?(Crystal::StringLiteral)
-        arg_val = call.args.first.as(Crystal::StringLiteral).value
-        expanded = File.expand_path(arg_val, base_dir)
-        album_dir = expanded if Dir.exists?(expanded)
-      end
-
-      bitrate = 96_000
-      call.named_args.try(&.each do |narg|
-        if narg.name == "bitrate"
-          if narg.value.is_a?(Crystal::NumberLiteral)
-            bitrate = narg.value.as(Crystal::NumberLiteral).value.to_i
-          elsif narg.value.is_a?(Crystal::Call) && narg.value.as(Crystal::Call).name == "kbps"
-            obj = narg.value.as(Crystal::Call).obj
-            if obj.is_a?(Crystal::NumberLiteral)
-              bitrate = obj.as(Crystal::NumberLiteral).value.to_i * 1000
-            end
-          end
-        elsif narg.name == "quality"
-          val = narg.value.to_s.sub(/^:/, "")
-          case val
-          when "hi", "high", "studio"      then bitrate = 192_000
-          when "mid", "medium", "standard" then bitrate = 96_000
-          when "low", "compact"            then bitrate = 64_000
-          when "voice", "speech"           then bitrate = 32_000
-          end
-        end
-      end)
-
-      if Dir.exists?(album_dir)
-        json_path = File.join(base_dir, "album_metadata.json")
-        existing_cas = Dir.children(base_dir).any? { |f| f =~ /^track\d+\.cas$/i }
-        needs_regen = false
-        if !existing_cas || !File.exists?(json_path)
-          needs_regen = true
-        else
-          meta_mtime = File.info(json_path).modification_time
-          audio_exts = [".ogg", ".mp3", ".wav", ".flac", ".m4a"]
-          album_files = Dir.children(album_dir).select do |f|
-            audio_exts.includes?(File.extname(f).downcase)
-          end
-          if album_files.any? { |f| File.info(File.join(album_dir, f)).modification_time > meta_mtime }
-            needs_regen = true
-          end
-        end
-
-        if !needs_regen && existing_cas
-          first_cas = Dir.children(base_dir).find { |f| f =~ /^track\d+\.cas$/i }
-          if first_cas
-            f_path = File.join(base_dir, first_cas)
-            if File.size(f_path) >= 16
-              hdr_bytes = Bytes.new(16)
-              has_hdr = File.open(f_path) do |f|
-                f.read_fully?(hdr_bytes) != nil
-              end rescue false
-              if has_hdr && hdr_bytes[0, 4] == Bytes[0x43, 0x41, 0x53, 0x01]
-                cas_sr = IO::ByteFormat::LittleEndian.decode(UInt32, hdr_bytes[8, 4])
-                target_sr = Citrine::Importers::CasConfig.new(bitrate: bitrate).sample_rate.to_u32
-                if cas_sr != target_sr
-                  needs_regen = true
-                end
-              end
-            end
-          end
-        end
-
-        if needs_regen
-          Citrine::Importers::FluoriteMedia.import_stream_album(album_dir, base_dir, bitrate: bitrate) rescue nil
-        end
-      end
-
-      count = 0
-      if Dir.exists?(base_dir)
-        cas_tracks = Dir.children(base_dir).select { |f| f =~ /^track\d+\.cas$/i }.sort_by do |f|
-          md = f.match(/track(\d+)/i)
-          md ? md[1].to_i : 999
-        end
-
-        cas_tracks.each do |cas_f|
-          cas_path = File.join(base_dir, cas_f)
-          Citrine::ISO::DiscManifest.current.add_file(cas_path, cas_f.upcase)
-          count += 1
-        end
-
-        cbt_path = File.join(base_dir, "cover.cbt")
-        if File.exists?(cbt_path)
-          Citrine::ISO::DiscManifest.current.add_file(cbt_path, "COVER.CBT")
-        end
-
-        json_path = File.join(base_dir, "album_metadata.json")
-        if File.exists?(json_path)
-          Citrine::ISO::DiscManifest.current.add_file(json_path, "ALBUM.JSON")
-        end
-      end
-
-      Crystal::NumberLiteral.new(count)
     end
 
     private def expand_bake_dvd_video(call : Crystal::Call) : Crystal::ASTNode
@@ -1292,223 +1325,12 @@ module Citrine
       Crystal::StringLiteral.new(asset.target_name)
     end
 
-    private def expand_album_track_count(call : Crystal::Call) : Crystal::ASTNode
-      meta = load_album_metadata(call)
-      count = meta ? meta.size : 0
-      Crystal::NumberLiteral.new(count)
-    end
-
     private def expand_disc_files(call : Crystal::Call) : Crystal::ASTNode
       elems = [] of Crystal::ASTNode
       Citrine::ISO::DiscManifest.current.data_files.each do |a|
         elems << Crystal::StringLiteral.new(a.target_name)
       end
       Crystal::ArrayLiteral.new(elems)
-    end
-
-    private def load_album_metadata(call : Crystal::Call) : Array(JSON::Any)?
-      arg_path = if call.args.size > 0 && call.args.first.is_a?(Crystal::StringLiteral)
-                   call.args.first.as(Crystal::StringLiteral).value
-                 else
-                   nil
-                 end
-
-      base_dir = @filename ? File.dirname(@filename.not_nil!) : "."
-      album_dir = File.join(base_dir, "album")
-      full_path = File.join(base_dir, "album_metadata.json")
-
-      if arg_path
-        expanded = File.expand_path(arg_path, base_dir)
-        if Dir.exists?(expanded) || arg_path.ends_with?("/") || arg_path.ends_with?("\\")
-          album_dir = expanded
-        elsif arg_path.ends_with?(".json")
-          full_path = expanded
-        end
-      end
-
-      # If metadata JSON does not exist or is stale, check if an album directory exists to auto-generate it
-      if Dir.exists?(album_dir)
-        needs_regen = false
-        if !File.exists?(full_path)
-          needs_regen = true
-        else
-          meta_mtime = File.info(full_path).modification_time
-          audio_exts = [".ogg", ".mp3", ".wav", ".flac", ".m4a"]
-          album_files = Dir.children(album_dir).select do |f|
-            audio_exts.includes?(File.extname(f).downcase)
-          end
-          if album_files.any? { |f| File.info(File.join(album_dir, f)).modification_time > meta_mtime }
-            needs_regen = true
-          else
-            begin
-              parsed_check = JSON.parse(File.read(full_path)).as_a
-              needs_regen = (parsed_check.size != album_files.size)
-            rescue
-              needs_regen = true
-            end
-          end
-        end
-
-        if needs_regen
-          Importers::FluoriteMedia.import_album(album_dir, base_dir) rescue nil
-        end
-      end
-
-      if File.exists?(full_path)
-        begin
-          JSON.parse(File.read(full_path)).as_a
-        rescue
-          nil
-        end
-      else
-        nil
-      end
-    end
-
-    private def expand_track_titles(call : Crystal::Call) : Crystal::ASTNode
-      meta = load_album_metadata(call)
-      elements = [] of Crystal::ASTNode
-      if meta
-        meta.each do |item|
-          t_num = item["track_number"]?.try(&.as_i?) || 1
-          t_title = item["title"]?.try(&.as_s?) || "Track"
-          if md = t_title.match(/^\d+\s*[\.\-]?\s*(.+)$/)
-            t_title = md[1].strip
-          end
-          prefix = t_num < 10 ? "0#{t_num}" : "#{t_num}"
-          elements << Crystal::StringLiteral.new("#{prefix} #{t_title}")
-        end
-      end
-      Crystal::ArrayLiteral.new(elements)
-    end
-
-    private def expand_track_durations(call : Crystal::Call) : Crystal::ASTNode
-      meta = load_album_metadata(call)
-      elements = [] of Crystal::ASTNode
-      if meta
-        meta.each do |item|
-          dur_any = item["duration_seconds"]?
-          dur = if dur_any
-                  dur_any.as_f? || dur_any.as_i?.try(&.to_f) || 0.0
-                else
-                  0.0
-                end
-          elements << Crystal::NumberLiteral.new(dur.to_i)
-        end
-      end
-      Crystal::ArrayLiteral.new(elements)
-    end
-
-    private def expand_album_title(call : Crystal::Call) : Crystal::ASTNode
-      meta = load_album_metadata(call)
-      first = meta ? meta.first? : nil
-      album_name = first ? (first["album"]?.try(&.as_s?) || "Unknown Album") : "Unknown Album"
-      Crystal::StringLiteral.new(album_name)
-    end
-
-    private def expand_album_artist(call : Crystal::Call) : Crystal::ASTNode
-      meta = load_album_metadata(call)
-      first = meta ? meta.first? : nil
-      artist_name = first ? (first["artist"]?.try(&.as_s?) || "Unknown Artist") : "Unknown Artist"
-      Crystal::StringLiteral.new(artist_name)
-    end
-
-    private def expand_optical_tracks(call : Crystal::Call) : Crystal::ASTNode
-      meta = load_album_metadata(call)
-      elements = [] of Crystal::ASTNode
-      if meta
-        meta.each_with_index do |item, idx|
-          t_num = item["track_number"]?.try(&.as_i?) || (idx + 1)
-          prefix = t_num < 10 ? "0#{t_num}" : "#{t_num}"
-          elements << Crystal::StringLiteral.new("Track #{prefix}: TRACK#{prefix}.CAS (96 kbps SPU2 Stream)")
-        end
-      end
-      Crystal::ArrayLiteral.new(elements)
-    end
-
-    private def expand_track_dur_strings(call : Crystal::Call) : Crystal::ASTNode
-      meta = load_album_metadata(call)
-      elements = [] of Crystal::ASTNode
-      if meta
-        meta.each do |item|
-          dur_any = item["duration_seconds"]?
-          dur = if dur_any
-                  dur_any.as_f? || dur_any.as_i?.try(&.to_f) || 0.0
-                else
-                  0.0
-                end
-          dur_i = dur.to_i
-          m = dur_i // 60
-          s = dur_i % 60
-          m_str = m < 10 ? "0#{m}" : "#{m}"
-          s_str = s < 10 ? "0#{s}" : "#{s}"
-          elements << Crystal::StringLiteral.new("#{m_str}:#{s_str}")
-        end
-      end
-      Crystal::ArrayLiteral.new(elements)
-    end
-
-    private def expand_album(call : Crystal::Call) : Crystal::ASTNode
-      meta = load_album_metadata(call)
-      first = meta ? meta.first? : nil
-      album_title = first ? (first["album"]?.try(&.as_s?) || "Unknown Album") : "Unknown Album"
-      album_artist = first ? (first["artist"]?.try(&.as_s?) || "Unknown Artist") : "Unknown Artist"
-
-      track_nodes = [] of Crystal::ASTNode
-      if meta
-        meta.each_with_index do |item, idx|
-          t_num = item["track_number"]?.try(&.as_i?) || (idx + 1)
-          prefix = t_num < 10 ? "0#{t_num}" : "#{t_num}"
-          title = item["title"]?.try(&.as_s?) || "Track #{prefix}"
-          artist = item["artist"]?.try(&.as_s?) || album_artist
-          album = item["album"]?.try(&.as_s?) || album_title
-
-          dur_any = item["duration_seconds"]?
-          dur = if dur_any
-                  dur_any.as_f? || dur_any.as_i?.try(&.to_f) || 0.0
-                else
-                  0.0
-                end
-          dur_i = dur.to_i
-          m = dur_i // 60
-          s = dur_i % 60
-          m_str = m < 10 ? "0#{m}" : "#{m}"
-          s_str = s < 10 ? "0#{s}" : "#{s}"
-          dur_s = "#{m_str}:#{s_str}"
-
-          stream_file = item["output_file"]?.try(&.as_s?) || "track#{prefix}.cas"
-          stream_basename = File.basename(stream_file)
-          optical_str = "Track #{prefix}: TRACK#{prefix}.CAS (96 kbps SPU2 Stream)"
-
-          track_call = Crystal::Call.new(
-            Crystal::Path.new(["Citrine", "Audio", "Track"]),
-            "new",
-            [
-              Crystal::NumberLiteral.new(idx),
-              Crystal::NumberLiteral.new(t_num),
-              Crystal::StringLiteral.new(title),
-              Crystal::StringLiteral.new(artist),
-              Crystal::StringLiteral.new(album),
-              Crystal::NumberLiteral.new(dur_i),
-              Crystal::StringLiteral.new(dur_s),
-              Crystal::StringLiteral.new(stream_basename),
-              Crystal::StringLiteral.new(optical_str),
-            ] of Crystal::ASTNode
-          )
-          track_nodes << track_call
-        end
-      end
-
-      tracks_array = Crystal::ArrayLiteral.new(track_nodes)
-      Crystal::Call.new(
-        Crystal::Path.new(["Citrine", "Audio", "Album"]),
-        "new",
-        [
-          Crystal::StringLiteral.new(album_title),
-          Crystal::StringLiteral.new(album_artist),
-          tracks_array,
-        ] of Crystal::ASTNode
-      )
     end
 
     private def extract_macro_str(node : Crystal::ASTNode) : String

@@ -612,6 +612,7 @@ class Font
   getter atlas_width : Int32
   getter atlas_height : Int32
   getter glyph_count : Int32
+  getter page_count : Int32
   getter tex_handle : UInt32
 
   def self.load(path : String, nearest : Bool = false) : Font
@@ -620,7 +621,7 @@ class Font
   end
 
   def self.default : Font
-    Font.new("", 16, 0, 0, 0, 0_u32, 20)
+    Font.new("", 16, 0, 0, 0, 0_u32, 20, 0)
   end
 
   def initialize(
@@ -631,6 +632,7 @@ class Font
     @glyph_count : Int32 = 95,
     @tex_handle : UInt32 = 1_u32,
     @line_height : Int32 = 20,
+    @page_count : Int32 = 1,
   )
   end
 
@@ -701,6 +703,36 @@ class Font
   ) : Nil
     _ = align
     _ = extra_line_gap
+    Citrine.draw_text(text, x, y, size, color)
+    nil
+  end
+
+  def draw_clipped(
+    text : String,
+    x : Int32,
+    y : Int32,
+    max_width : Int32,
+    size : Int32 = @size,
+    color : Color = Color::White,
+  ) : Nil
+    _ = max_width
+    Citrine.draw_text(text, x, y, size, color)
+    nil
+  end
+
+  def draw_marquee(
+    text : String,
+    x : Int32,
+    y : Int32,
+    max_width : Int32,
+    time_sec : Float32,
+    size : Int32 = @size,
+    color : Color = Color::White,
+    speed : Float32 = 30.0_f32,
+  ) : Nil
+    _ = max_width
+    _ = time_sec
+    _ = speed
     Citrine.draw_text(text, x, y, size, color)
     nil
   end
@@ -1331,6 +1363,21 @@ module Citrine
     1
   end
 
+  # Drives the continuous hardware SPU2 stereo ADPCM ring buffer (Voices 22+23 at 0x0C000/0x10000) & returns monotonic played_blocks.
+  def self.spu_stereo_ring(op : Int32, arg0 : Int32, arg1 : Int32, left_ptr : Pointer(UInt8), right_ptr : Pointer(UInt8), out_state_ptr : Pointer(UInt8)) : Int32
+    0
+  end
+
+  # Decodes a CVF2 SWAR 4x4 block-compressed video frame directly into a 16B-aligned PSMCT16 canvas buffer.
+  def self.video_decode_cvf2(canvas_ptr : Pointer(UInt8), width : Int32, height : Int32, payload_ptr : Pointer(UInt8), payload_len : Int32) : Int32
+    1
+  end
+
+  # Reads `count` 2,048-byte sectors starting at `sector_offset` from a VFS/DVD/Host file (safe past 2 GiB / 4 GiB).
+  def self.read_file_sectors(path : String, sector_offset : Int32, count : Int32, dest_ptr : Pointer(UInt8)) : Int32
+    count
+  end
+
   # Starts streaming a `.cas` ADPCM track from `start_lba` across `num_banks` 32 KB banks at `pitch_reg`.
   def self.play_lba_stream(start_lba : Int32, num_banks : Int32, pitch_reg : Int32) : Int32
     1
@@ -1416,48 +1463,6 @@ module Citrine
   # Returns total duration in seconds for the active audio stream.
   def self.stream_duration : Float32
     0.0_f32
-  end
-
-  # Compile-time / code-first inspection of album track titles from album_metadata.json
-  def self.album_track_titles(metadata_path : String = "album_metadata.json") : Array(String)
-    [] of String
-  end
-
-  def self.load_track_titles(metadata_path : String = "album_metadata.json") : Array(String)
-    [] of String
-  end
-
-  # Compile-time / code-first inspection of album track durations (seconds)
-  def self.album_track_durations(metadata_path : String = "album_metadata.json") : Array(Float32)
-    [] of Float32
-  end
-
-  def self.load_track_durations(metadata_path : String = "album_metadata.json") : Array(Float32)
-    [] of Float32
-  end
-
-  # Compile-time inspection of album title
-  def self.album_title(metadata_path : String = "album_metadata.json") : String
-    ""
-  end
-
-  def self.album_name(metadata_path : String = "album_metadata.json") : String
-    ""
-  end
-
-  # Compile-time inspection of optical track status strings ("Track 01: TRACK01.CAS (96 kbps SPU2 Stream)")
-  def self.album_optical_tracks(metadata_path : String = "album_metadata.json") : Array(String)
-    [] of String
-  end
-
-  # Compile-time inspection of formatted track duration strings ("02:12", "03:29", etc.)
-  def self.album_track_dur_strings(metadata_path : String = "album_metadata.json") : Array(String)
-    [] of String
-  end
-
-  # Compile-time inspection of album artist
-  def self.album_artist(metadata_path : String = "album_metadata.json") : String
-    ""
   end
 
   # =========================================================================
@@ -1784,15 +1789,6 @@ module Citrine
       Citrine.puts("[CITRINE AUDIO] CD-DA Volume set to #{vol}")
       vol
     end
-
-    # Loads album metadata as an Album domain object
-    def self.album(dir : String = "album/")
-      Citrine::Audio::Album.new
-    end
-
-    def self.load_album(dir : String = "album/")
-      Citrine::Audio::Album.new
-    end
   end
 
   # Declarative Disc Asset Baking Stubs (processed at compile-time by MacroExpander)
@@ -1806,10 +1802,6 @@ module Citrine
 
   def self.bake_cd_track(path : String, track_number : Int32? = nil) : Int32
     track_number || 2
-  end
-
-  def self.bake_cd_album(path : String = "album/") : Int32
-    0
   end
 
   def self.bake_dvd_video(path : String, target : String? = nil) : String
@@ -1908,20 +1900,14 @@ module Citrine
     ((h & 0x7FFF_u32) | 1_u32).to_i32
   end
 
-  def self.album_track_count(path : String = "album_metadata.json") : Int32
-    0
-  end
-
-  def self.album(dir : String = "album/")
-    Citrine::Audio::Album.new
-  end
-
-  def self.load_album(dir : String = "album/")
-    Citrine::Audio::Album.new
-  end
-
   def self.disc_files : Array(String)
     [] of String
+  end
+
+  def self.run_tool(tool_path : String, *args)
+    _ = tool_path
+    _ = args
+    nil
   end
 
   # Raises an unrecoverable engine panic with error description `msg`.
@@ -1941,10 +1927,6 @@ end
 
 def bake_cd_track(path : String, track_number : Int32? = nil) : Int32
   Citrine.bake_cd_track(path, track_number)
-end
-
-def bake_cd_album(path : String = "album/") : Int32
-  Citrine.bake_cd_album(path)
 end
 
 def bake_dvd_video(path : String, target : String? = nil) : String
@@ -1977,22 +1959,6 @@ end
 
 def bake_stream(path : String, target : String? = nil, bitrate : Int32 = 96_000) : String
   target || File.basename(path).sub(/\.[^.]+$/, ".cas")
-end
-
-def bake_stream_album(path : String = "album/", bitrate : Int32 = 96_000) : Int32
-  13
-end
-
-def album_track_count(path : String = "album_metadata.json") : Int32
-  Citrine.album_track_count(path)
-end
-
-def album(dir : String = "album/")
-  Citrine.album(dir)
-end
-
-def load_album(dir : String = "album/")
-  Citrine.load_album(dir)
 end
 
 def disc_files : Array(String)

@@ -163,7 +163,7 @@ module Citrine
         emit_int32_const_reg(tid.to_i32, allocator, instructions)
       when Crystal::VisibilityModifier
         compile_node(node.exp, allocator, instructions, fn)
-      when Crystal::Nop, Crystal::Def, Crystal::ClassDef, Crystal::ModuleDef, Crystal::EnumDef, Crystal::Alias,
+      when Crystal::Nop, Crystal::Macro, Crystal::Def, Crystal::ClassDef, Crystal::ModuleDef, Crystal::EnumDef, Crystal::Alias,
            Crystal::Include, Crystal::Extend, Crystal::Annotation, Crystal::AnnotationDef, Crystal::Require
         dest = allocator.alloc_temp
         instructions << Instruction.encode_load_nil(dest)

@@ -6,7 +6,6 @@ require "../citrine"
 module Citrine
   # SPU2 Hardware Audio Subsystem with 2MB sound memory auditing,
   # multi-channel audio mixing buses (Master, Music, SFX, Voice),
-  # first-class Album / Track / Playlist domain models,
   # declarative sound banks, tiered sample lifecycles (:pinned, :cached, :transient),
   # LRU sound memory eviction, and dedicated optical disc streaming.
   module Audio
@@ -21,7 +20,7 @@ module Citrine
       Voice
     end
 
-    # Playlist repeat modes
+    # Stream repeat modes
     enum RepeatMode
       All
       One
@@ -44,190 +43,6 @@ module Citrine
       Normal   = 1
       High     = 2
       Critical = 3
-    end
-
-    # -----------------------------------------------------------------------
-    # Domain Model: Track & Album
-    # -----------------------------------------------------------------------
-
-    struct Track
-      property index : Int32
-      property number : Int32
-      property title : String
-      property artist : String
-      property album : String
-      property duration : Float32
-      property duration_s : String
-      property stream_file : String
-      property optical_str : String
-
-      def initialize(
-        @index : Int32 = 0,
-        @number : Int32 = 1,
-        @title : String = "",
-        @artist : String = "",
-        @album : String = "",
-        duration : Number = 0,
-        @duration_s : String = "00:00",
-        @stream_file : String = "",
-        @optical_str : String = "",
-      )
-        @duration = duration.to_f32
-      end
-
-      # Formatted track title with zero-padded number (e.g. "01 Overture")
-      def full_title : String
-        prefix = @number < 10 ? "0#{@number}" : "#{@number}"
-        "#{prefix} #{@title}"
-      end
-
-      # Plays this track through the streaming music engine
-      def play : Bool
-        Audio.play_music(@index)
-      end
-
-      # Stops playback of this track
-      def stop : Bool
-        Audio.stop_music
-      end
-    end
-
-    struct Album
-      property title : String
-      property artist : String
-      property tracks : Array(Track)
-
-      def initialize(
-        @title : String = "",
-        @artist : String = "",
-        @tracks : Array(Track) = [] of Track,
-      )
-      end
-
-      # Formatted uppercase album display header (e.g. "NIGHT TEMPO - MOONRISE")
-      def header : String
-        "#{@artist.upcase} - #{@title.upcase}"
-      end
-
-      # Number of tracks on this album
-      def size : Int32
-        @tracks.size
-      end
-
-      # Number of tracks on this album
-      def track_count : Int32
-        @tracks.size
-      end
-
-      # Indexed track lookup
-      def [](idx : Int32) : Track
-        @tracks[idx]
-      end
-
-      # Safe indexed track lookup
-      def []?(idx : Int32) : Track?
-        @tracks[idx]?
-      end
-
-      # Total duration of all tracks in seconds
-      def total_duration : Int32
-        @tracks.sum(&.duration.to_i)
-      end
-
-      # Total duration formatted as MM:SS
-      def total_duration_s : String
-        tot = total_duration
-        m = tot // 60
-        s = tot % 60
-        m_str = m < 10 ? "0#{m}" : "#{m}"
-        s_str = s < 10 ? "0#{s}" : "#{s}"
-        "#{m_str}:#{s_str}"
-      end
-
-      # Iterates across all tracks on this album
-      def each(&block : Track -> Nil)
-        @tracks.each(&block)
-      end
-
-      # Plays specified track by index
-      def play(track_idx : Int32) : Bool
-        Audio.play_music(track_idx)
-      end
-
-      # Pre-formatted array of track titles
-      def track_titles : Array(String)
-        @tracks.map(&.full_title)
-      end
-
-      # Array of track durations in seconds
-      def track_durations : Array(Float32)
-        @tracks.map(&.duration)
-      end
-
-      # Pre-formatted optical track lookup strings
-      def optical_tracks : Array(String)
-        @tracks.map(&.optical_str)
-      end
-
-      # Pre-formatted duration strings (MM:SS)
-      def track_dur_strings : Array(String)
-        @tracks.map(&.duration_s)
-      end
-    end
-
-    # Dynamic playlist queue with repeat modes and shuffle support
-    class Playlist
-      property album : Album
-      property current_index : Int32
-      property repeat_mode : RepeatMode
-      property shuffle : Bool
-      property is_playing : Bool
-
-      def initialize(
-        @album : Album,
-        @repeat_mode : RepeatMode = RepeatMode::All,
-        @shuffle : Bool = false,
-      )
-        @current_index = 0
-        @is_playing = false
-      end
-
-      def current_track : Track
-        @album[@current_index]
-      end
-
-      def play : Bool
-        @is_playing = true
-        current_track.play
-      end
-
-      def stop : Bool
-        @is_playing = false
-        Audio.stop_music
-      end
-
-      def next_track : Track
-        case @repeat_mode
-        when RepeatMode::One
-          # Repeat active track
-        when RepeatMode::All
-          @current_index = (@current_index + 1) % @album.size
-        when RepeatMode::Off
-          if @current_index + 1 < @album.size
-            @current_index += 1
-          else
-            @is_playing = false
-          end
-        end
-        play if @is_playing
-        current_track
-      end
-
-      def prev_track : Track
-        @current_index = (@current_index - 1 + @album.size) % @album.size
-        play if @is_playing
-        current_track
-      end
     end
 
     # -----------------------------------------------------------------------
@@ -836,17 +651,10 @@ module Citrine
     # Unified Streaming Music Engine (0 SPU2 RAM - Optical IOP DMA Ring Buffer)
     # -----------------------------------------------------------------------
 
-    def self.play_music(track_or_path : Track | String | Int32, loop : Bool = true, volume : Number = 1.0) : Bool
+    def self.play_music(track_or_path : String | Int32, loop : Bool = true, volume : Number = 1.0) : Bool
       update_hardware_stream_volume
       @@music_loop = loop
-      if track_or_path.is_a?(Track)
-        @@current_music_track = track_or_path.index
-        @@music_duration = track_or_path.duration
-        @@music_time = 0.0_f32
-        @@music_playing = true
-        @@music_paused = false
-        Citrine.play_stream(track_or_path.index)
-      elsif track_or_path.is_a?(String)
+      if track_or_path.is_a?(String)
         @@music_duration = probe_cas_duration(track_or_path)
         @@music_time = 0.0_f32
         @@music_playing = true
@@ -989,48 +797,15 @@ module Citrine
     def self.stop_cdda : Bool
       Citrine.stop_cdda
     end
-
-    # Code-first album loader stub (expanded at compile-time by MacroExpander)
-    def self.album(dir : String = "album/") : Album
-      Album.new
-    end
-
-    def self.load_album(dir : String = "album/") : Album
-      Album.new
-    end
   end
 
   # Module-level aliases
-  alias Track = Audio::Track
-  alias Album = Audio::Album
-  alias Playlist = Audio::Playlist
   alias Sound = Audio::Sound
   alias AudioBus = Audio::Bus
   alias RepeatMode = Audio::RepeatMode
-
-  # Code-first album loader stub on Citrine module
-  def self.album(dir : String = "album/") : Audio::Album
-    Audio.album(dir)
-  end
-
-  def self.load_album(dir : String = "album/") : Audio::Album
-    Audio.load_album(dir)
-  end
 end
 
 # Top-level convenience aliases
-alias Track = Citrine::Audio::Track
-alias Album = Citrine::Audio::Album
-alias Playlist = Citrine::Audio::Playlist
 alias Sound = Citrine::Audio::Sound
 alias AudioBus = Citrine::Audio::Bus
 alias RepeatMode = Citrine::Audio::RepeatMode
-
-# Top-level helper methods
-def album(dir : String = "album/") : Citrine::Audio::Album
-  Citrine::Audio.album(dir)
-end
-
-def load_album(dir : String = "album/") : Citrine::Audio::Album
-  Citrine::Audio.load_album(dir)
-end

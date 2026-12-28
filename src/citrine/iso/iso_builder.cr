@@ -6,6 +6,7 @@ require "./citrine_io_irx_builder"
 require "./pak_builder"
 require "./disc_manifest"
 require "./disc_layout_planner"
+require "./udf_bridge_builder"
 require "../importers/sound_importer"
 
 module Citrine
@@ -21,8 +22,10 @@ module Citrine
     alias PakBuilder = Citrine::ISO::PakBuilder
     alias DiscManifest = Citrine::ISO::DiscManifest
     alias DiscLayoutPlanner = Citrine::ISO::DiscLayoutPlanner
+    alias UdfBridgeBuilder = Citrine::ISO::UdfBridgeBuilder
 
-    SECTOR_SIZE = 2048
+    SECTOR_SIZE       =      2048
+    DVD_AUTO_SECTORS  = 300_000_u32 # Auto-enable Sony PS2 DVD ISO9660 + UDF 1.02 Bridge above ~614 MB
 
     record IsoFile, name : String, data : Bytes, sector : UInt32, size : UInt32
 
@@ -30,7 +33,10 @@ module Citrine
       property ident : String # Uppercase ISO identifier with ";1", e.g. "CONFIG.INI;1"
       property sector : UInt32 = 0_u32
       property size : UInt32 = 0_u32
+      property raw_byte_size : UInt64 = 0_u64
       property item_index : Int32
+      property udf_icb_lba : UInt32 = 0_u32
+      property udf_icb_byte_len : UInt32 = 0_u32
 
       def initialize(@ident : String, @item_index : Int32)
       end
@@ -48,6 +54,11 @@ module Citrine
       property path_table_index : UInt16 = 1_u16
       property sector : UInt32 = 20_u32
       property byte_length : UInt32 = 2048_u32
+      property unpadded_record_len : UInt32 = 2048_u32
+      property udf_fid_lba : UInt32 = 0_u32
+      property udf_fid_byte_len : UInt32 = 0_u32
+      property udf_icb_lba : UInt32 = 0_u32
+      property udf_icb_byte_len : UInt32 = 0_u32
 
       def initialize(@name : String, @parent : IsoDirNode? = nil)
       end
@@ -80,6 +91,8 @@ module Citrine
       vag_tracks : Array(Bytes) = [] of Bytes,
       boot_screen : Bool? = nil,
       pack_extra : Bool = false,
+      extra_file_paths : Hash(String, String) = {} of String => String,
+      dvd_udf : Bool? = nil,
     )
       builder = new
       builder.build(
@@ -92,7 +105,9 @@ module Citrine
         vag_bytes,
         vag_tracks,
         boot_screen,
-        pack_extra: pack_extra
+        pack_extra: pack_extra,
+        extra_file_paths: extra_file_paths,
+        dvd_udf: dvd_udf
       )
     end
 
@@ -107,11 +122,13 @@ module Citrine
       vag_tracks : Array(Bytes) = [] of Bytes,
       boot_screen : Bool? = nil,
       pack_extra : Bool = false,
+      extra_file_paths : Hash(String, String) = {} of String => String,
+      dvd_udf : Bool? = nil,
     )
       manifest = DiscManifest.current
 
-      # Preserve normalized paths (including nested subdirectories!) while deduplicating case-insensitively
-      dedup_extra = Hash(String, Bytes).new
+      # Merge in-memory `extra_files` and disk-backed `extra_file_paths` into `PayloadSource` map
+      dedup_payloads = Hash(String, DiscLayoutPlanner::PayloadSource).new
       seen_ci = Set(String).new
       extra_files.each do |k, v|
         clean_k = k.gsub('\\', '/').lstrip('/')
@@ -121,27 +138,37 @@ module Citrine
         ci = clean_k.downcase
         next if seen_ci.includes?(ci)
         seen_ci << ci
-        dedup_extra[clean_k] = v
+        dedup_payloads[clean_k] = DiscLayoutPlanner::PayloadSource.from_bytes(v)
       end
-      extra_files = dedup_extra
+      extra_file_paths.each do |k, fpath|
+        next unless File.exists?(fpath)
+        clean_k = k.gsub('\\', '/').lstrip('/')
+        if semi = clean_k.index(';')
+          clean_k = clean_k[0...semi]
+        end
+        ci = clean_k.downcase
+        next if seen_ci.includes?(ci)
+        seen_ci << ci
+        dedup_payloads[clean_k] = DiscLayoutPlanner::PayloadSource.from_file(fpath)
+      end
 
       # Numbered root-level `trackNN.vag` / `trackNN.cas` discovery for legacy / CD-player compatibility
-      numbered_cas = extra_files.select { |k, _| File.basename(k) =~ /\Atrack\d+\.cas\z/i }.to_a.sort_by do |k, _|
+      numbered_cas = dedup_payloads.select { |k, _| File.basename(k) =~ /\Atrack\d+\.cas\z/i }.to_a.sort_by do |k, _|
         (md = File.basename(k).match(/(\d+)/)) ? md[1].to_i : 999
       end
-      any_cas = extra_files.select { |k, _| k.downcase.ends_with?(".cas") }.to_a.sort_by do |k, _|
+      any_cas = dedup_payloads.select { |k, _| k.downcase.ends_with?(".cas") }.to_a.sort_by do |k, _|
         (md = File.basename(k).match(/(\d+)/)) ? md[1].to_i : 999
       end
       cas_files = !numbered_cas.empty? ? numbered_cas : any_cas
 
-      numbered_vags = extra_files.select { |k, _| !k.includes?('/') && k.downcase.ends_with?(".vag") }.to_a.sort_by do |k, _|
+      numbered_vags = dedup_payloads.select { |k, _| !k.includes?('/') && k.downcase.ends_with?(".vag") }.to_a.sort_by do |k, _|
         (md = k.match(/(\d+)/)) ? md[1].to_i : 999
       end
 
       all_vag_tracks = if !vag_tracks.empty?
                          vag_tracks
                        elsif cas_files.empty?
-                         numbered_vags.map(&.[1])
+                         numbered_vags.map { |(_, p)| p.to_bytes }
                        else
                          [] of Bytes
                        end
@@ -168,26 +195,22 @@ module Citrine
       end
 
       if !cas_files.empty?
-        # Keep non-track `.vag` SFX files (e.g. `assets/sfx/laser.vag` or `sfx/beep.vag`) intact for runtime SPU2 SFX!
-        # Only prune stale auto-generated `trackNN.vag` duplicates of album tracks.
-        extra_files.reject! { |k, _| File.basename(k) =~ /\Atrack\d+\.vag\z/i }
+        dedup_payloads.reject! { |k, _| File.basename(k) =~ /\Atrack\d+\.vag\z/i }
         all_vag_tracks = [] of Bytes
         vag_bytes = nil
         audio_tracks = [] of String
       elsif numbered_vags.empty? && !all_vag_tracks.empty? && vag_tracks.size > 0
         all_vag_tracks.each_with_index do |tdata, idx|
           tnum = sprintf("%02d", idx + 1)
-          extra_files["TRACK#{tnum}.VAG"] ||= tdata
+          dedup_payloads["TRACK#{tnum}.VAG"] ||= DiscLayoutPlanner::PayloadSource.from_bytes(tdata)
         end
       end
 
-      cio_irx_bytes = extra_files["CIO.IRX"]? || extra_files["cio.irx"]? || CitrineIoIrxBuilder.build
-      custom_sirx = extra_files["S.IRX"]? || extra_files["s.irx"]?
+      cio_irx_bytes = (dedup_payloads["CIO.IRX"]? || dedup_payloads["cio.irx"]?).try(&.to_bytes) || CitrineIoIrxBuilder.build
+      custom_sirx = (dedup_payloads["S.IRX"]? || dedup_payloads["s.irx"]?).try(&.to_bytes)
 
-      # Always build streaming-capable S.IRX when `.cas` files, `.cvf` videos, or `DiscLayout` zones exist,
-      # OR when multi-track / large VAG streams exist, so dynamic LBA streaming works out-of-the-box!
-      has_cvf = extra_files.any? { |k, _| k.downcase.ends_with?(".cvf") }
-      has_sfx_vags = extra_files.any? { |k, _| k.downcase.ends_with?(".vag") && !(File.basename(k) =~ /\Atrack\d+\.vag\z/i) }
+      has_cvf = dedup_payloads.any? { |k, _| k.downcase.ends_with?(".cvf") }
+      has_sfx_vags = dedup_payloads.any? { |k, _| k.downcase.ends_with?(".vag") && !(File.basename(k) =~ /\Atrack\d+\.vag\z/i) }
       use_streaming = custom_sirx.nil? && (
         !cas_files.empty? ||
         has_cvf ||
@@ -195,7 +218,7 @@ module Citrine
         !manifest.zones.empty? ||
         numbered_vags.size > 1 ||
         all_vag_tracks.size > 1 ||
-        numbered_vags.any? { |_, d| d.size > 131072 } ||
+        numbered_vags.any? { |_, d| d.byte_size > 131_072_u64 } ||
         all_vag_tracks.any? { |d| d.size > 131072 }
       )
 
@@ -208,7 +231,6 @@ module Citrine
         boot_screen: boot_screen
       )
 
-      # Compile & package any registered dynamic MIPS R5900 code overlays (COV1) against resident CITRINE.ELF symbols
       cbc_profile = Citrine::ISO::ProgramProfile.from_cbc(cbc_bytes)
       merged_overlays = Hash(String, Citrine::ISO::OverlaySpec).new
       manifest.overlays.each do |ov|
@@ -225,27 +247,26 @@ module Citrine
           host_syms = ElfBuilder.last_host_labels
         end
         merged_overlays.values.sort_by(&.id).each do |ov_spec|
-          next if extra_files.keys.any? { |k| k.downcase == ov_spec.target_name.downcase }
+          next if dedup_payloads.keys.any? { |k| k.downcase == ov_spec.target_name.downcase }
           built_ovl = Citrine::ISO::OverlayBuilder.build(
             ov_spec.id,
             ov_spec.target_name,
             ov_spec.source_path,
             host_syms
           )
-          extra_files[ov_spec.target_name] = built_ovl.bytes
+          dedup_payloads[ov_spec.target_name] = DiscLayoutPlanner::PayloadSource.from_bytes(built_ovl.bytes)
         end
       end
 
       system_cnf = "BOOT2 = cdrom0:\\CITRINE.ELF;1\r\nVER = 1.00\r\nVMODE = NTSC\r\n".to_slice
 
-      # Plan non-system assets (zones, GTA-style replicas, default ASSETS.PAK, side_by_side LBA order, and loose files)
-      user_asset_map = extra_files.reject do |k, _|
+      user_asset_map = dedup_payloads.reject do |k, _|
         up = k.upcase
         ["SYSTEM.CNF", "CITRINE.ELF", "GAME.CBC", "S.IRX", "CIO.IRX", "DISC.TOC"].includes?(up)
       end
 
       use_pack_unclaimed = pack_extra || !manifest.zones.empty? || !manifest.side_by_side_groups.empty?
-      planned_assets, replica_count, replica_bytes = DiscLayoutPlanner.plan_assets(
+      planned_assets, replica_count, replica_bytes = DiscLayoutPlanner.plan_payload_assets(
         user_asset_map,
         manifest: manifest,
         pack_unclaimed: use_pack_unclaimed
@@ -295,45 +316,117 @@ module Citrine
       root_dir = build_directory_tree(all_items)
       bfs_dirs = collect_bfs_directories(root_dir)
 
+      # Determine whether this image uses Sony PS2 DVD-ROM (ISO9660 + UDF 1.02 Bridge) or compact CD-ROM (ISO9660)
+      est_payload_sectors = all_items.reduce(0_u64) { |acc, it| acc + it.sector_count.to_u64 }
+      use_dvd_udf = if !dvd_udf.nil?
+                      dvd_udf.not_nil!
+                    else
+                      audio_tracks.empty? && est_payload_sectors > DVD_AUTO_SECTORS.to_u64
+                    end
+
       # Measure exact multi-sector directory sizes
       bfs_dirs.each do |dnode|
-        dnode.byte_length = compute_directory_byte_length(dnode)
+        unpadded = compute_directory_unpadded_length(dnode, xa: use_dvd_udf)
+        dnode.unpadded_record_len = unpadded
+        dnode.byte_length = PakBuilder.sectors_for_bytes(unpadded.to_u64) * SECTOR_SIZE.to_u32
       end
 
       # Measure exact Path Table byte length & sector count
       pt_byte_size = compute_path_table_byte_size(bfs_dirs)
-      pt_sectors = PakBuilder.sectors_for_bytes(pt_byte_size.to_i)
+      pt_sectors = PakBuilder.sectors_for_bytes(pt_byte_size.to_u64)
 
       sec_l_pt = 18_u32
-      sec_m_pt = sec_l_pt + pt_sectors
-      dir_cursor = sec_m_pt + pt_sectors
+      sec_l_pt_opt = 0_u32
+      sec_m_pt = 18_u32 + pt_sectors
+      sec_m_pt_opt = 0_u32
+      partition_start_lba = 0_u32
+      partition_size = 0_u32
+      backup_avdp_lba = 0_u32
+      pad_before_backup_avdp = 0
+      udf_file_leaves = [] of IsoFileLeaf
 
-      bfs_dirs.each do |dnode|
-        dnode.sector = dir_cursor
-        dir_cursor += dnode.byte_length // SECTOR_SIZE.to_u32
-      end
+      if use_dvd_udf
+        sec_l_pt = UdfBridgeBuilder::LBA_PT_START
+        sec_l_pt_opt = sec_l_pt + pt_sectors
+        sec_m_pt = sec_l_pt_opt + pt_sectors
+        sec_m_pt_opt = sec_m_pt + pt_sectors
+        dir_cursor = sec_m_pt_opt + pt_sectors
 
-      # Assign contiguous physical LBAs to every PlannedItem in exact physical layout order!
-      sec_cursor = dir_cursor
-      all_items.each_with_index do |item, idx|
-        item.start_lba = sec_cursor
-        all_items[idx] = item
-        sec_cursor += item.sector_count
+        bfs_dirs.each do |dnode|
+          dnode.sector = dir_cursor
+          dir_cursor += dnode.byte_length // SECTOR_SIZE.to_u32
+        end
+
+        partition_start_lba = dir_cursor
+        fid_cursor = partition_start_lba + 2_u32 # 2 sectors for UDF File Set Descriptor + Terminator
+
+        bfs_dirs.each do |dnode|
+          child_names = dnode.sorted_children_entries.map do |ch|
+            ch.is_a?(IsoDirNode) ? ch.name : ch.sort_key
+          end
+          dnode.udf_fid_lba = fid_cursor
+          dnode.udf_fid_byte_len = UdfBridgeBuilder.calculate_fid_byte_length(child_names)
+          fid_cursor += PakBuilder.sectors_for_bytes(dnode.udf_fid_byte_len.to_u64)
+        end
+
+        icb_cursor = fid_cursor
+        bfs_dirs.each do |dnode|
+          dnode.udf_icb_lba = icb_cursor
+          dnode.udf_icb_byte_len = UdfBridgeBuilder.compute_icb_byte_length(dnode.udf_fid_byte_len.to_u64)
+          icb_cursor += 1_u32
+        end
+
+        bfs_dirs.each do |dnode|
+          dnode.files.sort_by(&.sort_key).each { |lf| udf_file_leaves << lf }
+        end
+        udf_file_leaves.each do |lf|
+          it = all_items[lf.item_index]
+          lf.udf_icb_lba = icb_cursor
+          lf.udf_icb_byte_len = UdfBridgeBuilder.compute_icb_byte_length(it.byte_size)
+          icb_cursor += 1_u32
+        end
+
+        sec_cursor = icb_cursor
+        all_items.each_with_index do |item, idx|
+          item.start_lba = sec_cursor
+          all_items[idx] = item
+          sec_cursor += item.sector_count
+        end
+
+        raw_after_files = sec_cursor
+        total_sectors = UdfBridgeBuilder.align16_u32(raw_after_files + 1_u32)
+        backup_avdp_lba = total_sectors - 1_u32
+        pad_before_backup_avdp = (backup_avdp_lba - raw_after_files).to_i
+        partition_size = backup_avdp_lba - partition_start_lba
+      else
+        dir_cursor = sec_m_pt + pt_sectors
+        bfs_dirs.each do |dnode|
+          dnode.sector = dir_cursor
+          dir_cursor += dnode.byte_length // SECTOR_SIZE.to_u32
+        end
+
+        sec_cursor = dir_cursor
+        all_items.each_with_index do |item, idx|
+          item.start_lba = sec_cursor
+          all_items[idx] = item
+          sec_cursor += item.sector_count
+        end
+        total_sectors = sec_cursor
       end
-      total_sectors = sec_cursor
 
       # Backfill file LBAs & byte sizes into directory leaves
       bfs_dirs.each do |dnode|
         dnode.files.each do |leaf|
           it = all_items[leaf.item_index]
           leaf.sector = it.start_lba
-          leaf.size = it.data.size.to_u32
+          leaf.raw_byte_size = it.byte_size
+          leaf.size = it.byte_size.clamp(0_u64, UInt32::MAX.to_u64).to_u32
         end
       end
 
       # Build final `DISC.TOC` (`DTOC`) mapping every `.PAK` entry, replica, and loose file to its exact physical `disc_lba`!
       toc_entries = Array(PakBuilder::DiscTocEntry).new(expected_toc_entries)
-      cas_lba_lookup = Hash(String, Tuple(UInt32, UInt32, UInt16)).new # norm_path => {audio_lba, bank_count, pitch}
+      cas_lba_lookup = Hash(String, Tuple(UInt32, UInt32, UInt16, UInt16)).new # norm_path => {audio_lba, bank_count, pitch, cas_flags}
 
       all_items.each do |item|
         next if item.is_system
@@ -352,9 +445,11 @@ module Citrine
               asset_kind: pe.asset_kind
             )
             if pe.asset_kind == PakBuilder::KIND_CAS && pe.data.size >= 2048
-              pitch = pe.data[0, 4] == Bytes[0x43, 0x41, 0x53, 0x01] ? IO::ByteFormat::LittleEndian.decode(UInt16, pe.data[12, 2]) : 0x075A_u16
+              is_cas = pe.data[0, 4] == Bytes[0x43, 0x41, 0x53, 0x01]
+              cflags = is_cas ? IO::ByteFormat::LittleEndian.decode(UInt16, pe.data[6, 2]) : 0x0001_u16
+              pitch = is_cas ? IO::ByteFormat::LittleEndian.decode(UInt16, pe.data[12, 2]) : 0x075A_u16
               banks = ((pe.data.size - 2048) // 16384).to_u32
-              cas_lba_lookup[pe.logical_path] ||= {phys_lba + 1_u32, banks, pitch}
+              cas_lba_lookup[pe.logical_path] ||= {phys_lba + 1_u32, banks, pitch, cflags}
             end
           end
         else
@@ -367,16 +462,19 @@ module Citrine
             path_hash: PakBuilder.fnv1a_32(stripped),
             alt_hash: PakBuilder.fnv1a_32(lpath),
             disc_lba: item.start_lba,
-            byte_size: item.data.size.to_u32,
+            byte_size: item.byte_size.clamp(0_u64, UInt32::MAX.to_u64).to_u32,
             zone_id: item.zone_id,
             flags: flags,
             asset_kind: kind
           )
-          if kind == PakBuilder::KIND_CAS && item.data.size >= 2048
-            pitch = item.data[0, 4] == Bytes[0x43, 0x41, 0x53, 0x01] ? IO::ByteFormat::LittleEndian.decode(UInt16, item.data[12, 2]) : 0x075A_u16
-            banks = ((item.data.size - 2048) // 16384).to_u32
-            cas_lba_lookup[stripped] ||= {item.start_lba + 1_u32, banks, pitch}
-            cas_lba_lookup[File.basename(stripped)] ||= {item.start_lba + 1_u32, banks, pitch}
+          if kind == PakBuilder::KIND_CAS && item.byte_size >= 2048_u64
+            hdr = item.payload.read_header(32)
+            is_cas = hdr.size >= 16 && hdr[0, 4] == Bytes[0x43, 0x41, 0x53, 0x01]
+            cflags = is_cas ? IO::ByteFormat::LittleEndian.decode(UInt16, hdr[6, 2]) : 0x0001_u16
+            pitch = is_cas ? IO::ByteFormat::LittleEndian.decode(UInt16, hdr[12, 2]) : 0x075A_u16
+            banks = ((item.byte_size - 2048_u64) // 16384_u64).to_u32
+            cas_lba_lookup[stripped] ||= {item.start_lba + 1_u32, banks, pitch, cflags}
+            cas_lba_lookup[File.basename(stripped)] ||= {item.start_lba + 1_u32, banks, pitch, cflags}
           end
         end
       end
@@ -390,21 +488,24 @@ module Citrine
       if custom_sirx.nil? && use_streaming
         track_table = [] of SoundIrxBuilder::TrackInfo
         if !cas_files.empty?
-          cas_files.each do |(fname, data)|
+          cas_files.each do |(fname, payload)|
             norm_f = PakBuilder.strip_assets_prefix(PakBuilder.normalize_path(fname))
             if found = (cas_lba_lookup[norm_f]? || cas_lba_lookup[File.basename(norm_f)]?)
-              track_table << SoundIrxBuilder::TrackInfo.new(found[0], found[1], found[2])
+              track_table << SoundIrxBuilder::TrackInfo.new(found[0], found[1], found[2], found[3])
             else
-              pitch_reg = (data.size >= 32 && data[0, 4] == Bytes[0x43, 0x41, 0x53, 0x01]) ? IO::ByteFormat::LittleEndian.decode(UInt16, data[12, 2]) : 0x075A_u16
-              banks = data.size > 2048 ? ((data.size - 2048) // 16384).to_u32 : 0_u32
-              track_table << SoundIrxBuilder::TrackInfo.new(0_u32, banks, pitch_reg)
+              hdr = payload.read_header(32)
+              is_cas = hdr.size >= 16 && hdr[0, 4] == Bytes[0x43, 0x41, 0x53, 0x01]
+              cflags = is_cas ? IO::ByteFormat::LittleEndian.decode(UInt16, hdr[6, 2]) : 0x0001_u16
+              pitch_reg = is_cas ? IO::ByteFormat::LittleEndian.decode(UInt16, hdr[12, 2]) : 0x075A_u16
+              banks = payload.byte_size > 2048_u64 ? ((payload.byte_size - 2048_u64) // 16384_u64).to_u32 : 0_u32
+              track_table << SoundIrxBuilder::TrackInfo.new(0_u32, banks, pitch_reg, cflags)
             end
           end
         else
-          numbered_vags.each do |(fname, data)|
+          numbered_vags.each do |(fname, payload)|
             norm_f = PakBuilder.strip_assets_prefix(PakBuilder.normalize_path(fname))
             found_lba = toc_entries.find { |te| te.logical_path == norm_f }.try(&.disc_lba) || 0_u32
-            track_table << SoundIrxBuilder::TrackInfo.new(found_lba, (data.size // 16384).to_u32, 0x0000_u16)
+            track_table << SoundIrxBuilder::TrackInfo.new(found_lba, (payload.byte_size // 16384_u64).to_u32, 0x0000_u16, 0x0001_u16)
           end
         end
 
@@ -414,10 +515,14 @@ module Citrine
         all_items[sirx_item_idx] = sirx_item
       end
 
-      # Refresh `DISC.TOC` size in root directory leaf if needed
+      # Refresh `DISC.TOC` / `S.IRX` sizes in root directory leaves if needed
       root_dir.files.each do |leaf|
         it = all_items[leaf.item_index]
-        leaf.size = it.data.size.to_u32
+        leaf.raw_byte_size = it.byte_size
+        leaf.size = it.byte_size.clamp(0_u64, UInt32::MAX.to_u64).to_u32
+        if use_dvd_udf
+          leaf.udf_icb_byte_len = UdfBridgeBuilder.compute_icb_byte_length(it.byte_size)
+        end
       end
 
       @@last_layout_report = DiscLayoutPlanner::LayoutReport.new(
@@ -431,36 +536,138 @@ module Citrine
         @@last_layout_report.not_nil!.verify_contiguous_zones!(manifest)
       end
 
-      # Write ISO9660 image
+      # Write ISO9660 (+ UDF 1.02 Bridge when `use_dvd_udf` is active) image
       FileUtils.mkdir_p(File.dirname(output_path))
       File.open(output_path, "wb") do |io|
         # Sectors 0..15: System Area (32 KB)
-        (16 * SECTOR_SIZE).times { io.write_byte(0_u8) }
+        UdfBridgeBuilder.write_zero_sectors(io, 16)
 
-        # Sector 16: Primary Volume Descriptor (PVD)
-        write_pvd(io, total_sectors, pt_byte_size, sec_l_pt, sec_m_pt, root_dir.sector, root_dir.byte_length)
+        # Sector 16: ISO9660 Primary Volume Descriptor (PVD)
+        pvd_root_len = use_dvd_udf ? root_dir.unpadded_record_len : root_dir.byte_length
+        write_pvd(
+          io,
+          total_sectors,
+          pt_byte_size,
+          sec_l_pt,
+          sec_m_pt,
+          root_dir.sector,
+          pvd_root_len,
+          sec_l_pt_opt: sec_l_pt_opt,
+          sec_m_pt_opt: sec_m_pt_opt,
+          dvd_mode: use_dvd_udf
+        )
 
-        # Sector 17: Volume Descriptor Set Terminator
+        # Sector 17: ISO9660 Volume Descriptor Set Terminator
         write_terminator(io)
 
-        # Type-L & Type-M Path Tables
-        write_path_table(io, bfs_dirs, pt_sectors, little_endian: true)
-        write_path_table(io, bfs_dirs, pt_sectors, little_endian: false)
+        if use_dvd_udf
+          # Sectors 18..20: ECMA-167 Extended Area Descriptors (BEA01, NSR02, TEA01)
+          UdfBridgeBuilder.write_extended_descriptors(io)
+          # Sectors 21..31: Reserved zero sectors (11)
+          UdfBridgeBuilder.write_zero_sectors(io, 11)
+          # Sectors 32..47: UDF 1.02 Main Volume Descriptor Sequence (16)
+          UdfBridgeBuilder.write_udf_vds(io, UdfBridgeBuilder::LBA_UDF_MAIN, partition_start_lba, partition_size)
+          # Sectors 48..63: UDF 1.02 Reserve Volume Descriptor Sequence (16)
+          UdfBridgeBuilder.write_udf_vds(io, UdfBridgeBuilder::LBA_UDF_RSRV, partition_start_lba, partition_size)
+          # Sectors 64..65: UDF Logical Volume Integrity Descriptor + Terminator (2)
+          UdfBridgeBuilder.write_lvid(io, partition_size, udf_file_leaves.size.to_u32, bfs_dirs.size.to_u32)
+          # Sectors 66..255: Reserved zero sectors (190)
+          UdfBridgeBuilder.write_zero_sectors(io, 190)
+          # Sector 256: Main Anchor Volume Descriptor Pointer (AVDP)
+          UdfBridgeBuilder.write_avdp(io, UdfBridgeBuilder::LBA_ANCHOR)
 
-        # Breadth-first Multi-Sector Directory Extents
-        bfs_dirs.each do |dnode|
-          write_directory_extent(io, dnode)
+          # Sectors 257..: 2x Type-L Path Tables + 2x Type-M Path Tables
+          write_path_table(io, bfs_dirs, pt_sectors, little_endian: true)
+          write_path_table(io, bfs_dirs, pt_sectors, little_endian: true)
+          write_path_table(io, bfs_dirs, pt_sectors, little_endian: false)
+          write_path_table(io, bfs_dirs, pt_sectors, little_endian: false)
+
+          # Breadth-first Multi-Sector ISO9660 Directory Extents (with 14-byte XA attributes)
+          bfs_dirs.each do |dnode|
+            write_directory_extent(io, dnode, xa: true)
+          end
+
+          # UDF Partition Start: 2-sector File Set Descriptor + Terminator
+          UdfBridgeBuilder.write_fsd(io, partition_start_lba, root_dir.udf_icb_lba, root_dir.udf_icb_byte_len)
+
+          # UDF File Identifier Descriptors (FIDs) per BFS directory
+          bfs_dirs.each do |dnode|
+            parent_node = dnode.parent || dnode
+            fchildren = dnode.sorted_children_entries.map do |ch|
+              if ch.is_a?(IsoDirNode)
+                UdfBridgeBuilder::FidChildSpec.new(ch.name, true, ch.udf_icb_lba, ch.udf_icb_byte_len)
+              else
+                UdfBridgeBuilder::FidChildSpec.new(ch.sort_key, false, ch.udf_icb_lba, ch.udf_icb_byte_len)
+              end
+            end
+            UdfBridgeBuilder.write_directory_fids(
+              io,
+              dnode.udf_fid_lba,
+              dnode.udf_fid_byte_len,
+              partition_start_lba,
+              parent_node.udf_icb_lba,
+              parent_node.udf_icb_byte_len,
+              fchildren
+            )
+          end
+
+          # UDF Information Control Blocks (ICBs): 1 sector per directory (root uid=0, subdirs/files uid=16+)
+          next_uid = 16_u64
+          bfs_dirs.each_with_index do |dnode, didx|
+            uid = didx == 0 ? 0_u64 : next_uid
+            next_uid += 1_u64 if didx > 0
+            link_cnt = (dnode.subdirs.size + 1).clamp(1, 65535).to_u16
+            UdfBridgeBuilder.write_file_entry_icb(
+              io,
+              dnode.udf_icb_lba,
+              partition_start_lba,
+              dnode.udf_fid_lba,
+              dnode.udf_fid_byte_len.to_u64,
+              is_dir: true,
+              file_link_count: link_cnt,
+              unique_id: uid
+            )
+          end
+          udf_file_leaves.each do |lf|
+            UdfBridgeBuilder.write_file_entry_icb(
+              io,
+              lf.udf_icb_lba,
+              partition_start_lba,
+              lf.sector,
+              lf.raw_byte_size,
+              is_dir: false,
+              file_link_count: 1_u16,
+              unique_id: next_uid
+            )
+            next_uid += 1_u64
+          end
+        else
+          # Type-L & Type-M Path Tables
+          write_path_table(io, bfs_dirs, pt_sectors, little_endian: true)
+          write_path_table(io, bfs_dirs, pt_sectors, little_endian: false)
+
+          # Breadth-first Multi-Sector Directory Extents
+          bfs_dirs.each do |dnode|
+            write_directory_extent(io, dnode, xa: false)
+          end
         end
 
-        # Physical File Extents (in exact PlannedItem LBA order!)
+        # Physical File Extents (streamed in 256 KB chunks directly to disk in exact PlannedItem LBA order!)
         all_items.each do |item|
-          io.write(item.data)
-          if item.data.empty?
+          written = item.payload.write_to(io)
+          if written == 0_u64
             SECTOR_SIZE.times { io.write_byte(0_u8) }
           else
-            pad = (SECTOR_SIZE - (item.data.size % SECTOR_SIZE)) % SECTOR_SIZE
-            pad.times { io.write_byte(0_u8) }
+            rem = (written % SECTOR_SIZE.to_u64).to_i
+            if rem != 0
+              (SECTOR_SIZE - rem).times { io.write_byte(0_u8) }
+            end
           end
+        end
+
+        if use_dvd_udf
+          UdfBridgeBuilder.write_zero_sectors(io, pad_before_backup_avdp) if pad_before_backup_avdp > 0
+          UdfBridgeBuilder.write_avdp(io, backup_avdp_lba)
         end
       end
 
@@ -511,33 +718,31 @@ module Citrine
       list
     end
 
-    private def record_byte_length(name_len : Int32) : Int32
-      33 + name_len + (name_len.even? ? 1 : 0)
+    private def record_byte_length(name_len : Int32, xa : Bool = false) : Int32
+      33 + name_len + (name_len.even? ? 1 : 0) + (xa ? 14 : 0)
     end
 
-    # Computes exact multi-sector byte length of a directory respecting ECMA-119 §6.8.1.3
+    # Computes exact unpadded ISO9660 directory byte length respecting ECMA-119 §6.8.1.3
     # (no directory record may straddle a 2,048-byte sector boundary).
-    private def compute_directory_byte_length(dir : IsoDirNode) : UInt32
-      sectors = 1_u32
-      off_in_sec = 0
+    private def compute_directory_unpadded_length(dir : IsoDirNode, xa : Bool = false) : UInt32
+      total = 0_u32
 
       advance = ->(rec_len : Int32) {
+        off_in_sec = (total % SECTOR_SIZE.to_u32).to_i
         if off_in_sec + rec_len > SECTOR_SIZE
-          sectors += 1_u32
-          off_in_sec = rec_len
-        else
-          off_in_sec += rec_len
+          total += (SECTOR_SIZE - off_in_sec).to_u32
         end
+        total += rec_len.to_u32
       }
 
-      advance.call(record_byte_length(1)) # "."
-      advance.call(record_byte_length(1)) # ".."
+      advance.call(record_byte_length(1, xa: xa)) # "."
+      advance.call(record_byte_length(1, xa: xa)) # ".."
       dir.sorted_children_entries.each do |child|
         id_len = child.is_a?(IsoDirNode) ? child.name.bytesize : child.ident.bytesize
-        advance.call(record_byte_length(id_len))
+        advance.call(record_byte_length(id_len, xa: xa))
       end
 
-      sectors * SECTOR_SIZE.to_u32
+      total
     end
 
     private def compute_path_table_byte_size(bfs_dirs : Array(IsoDirNode)) : UInt32
@@ -576,19 +781,22 @@ module Citrine
       io.write(pt.to_slice)
     end
 
-    private def write_directory_extent(io : IO, dir : IsoDirNode)
+    private def write_directory_extent(io : IO, dir : IsoDirNode, xa : Bool = false)
       target_bytes = dir.byte_length.to_i
       buf = IO::Memory.new(target_bytes)
 
       parent_node = dir.parent || dir
-      write_directory_record_aligned(buf, "\0", dir.sector, dir.byte_length, is_dir: true)
-      write_directory_record_aligned(buf, "\x01", parent_node.sector, parent_node.byte_length, is_dir: true)
+      self_len = xa ? dir.unpadded_record_len : dir.byte_length
+      parent_len = xa ? parent_node.unpadded_record_len : parent_node.byte_length
+      write_directory_record_aligned(buf, "\0", dir.sector, self_len, is_dir: true, xa: xa)
+      write_directory_record_aligned(buf, "\x01", parent_node.sector, parent_len, is_dir: true, xa: xa)
 
       dir.sorted_children_entries.each do |child|
         if child.is_a?(IsoDirNode)
-          write_directory_record_aligned(buf, child.name, child.sector, child.byte_length, is_dir: true)
+          ch_len = xa ? child.unpadded_record_len : child.byte_length
+          write_directory_record_aligned(buf, child.name, child.sector, ch_len, is_dir: true, xa: xa)
         else
-          write_directory_record_aligned(buf, child.ident, child.sector, child.size, is_dir: false)
+          write_directory_record_aligned(buf, child.ident, child.sector, child.size, is_dir: false, xa: xa)
         end
       end
 
@@ -598,13 +806,13 @@ module Citrine
       io.write(buf.to_slice)
     end
 
-    private def write_directory_record_aligned(buf : IO::Memory, name : String, sector : UInt32, size : UInt32, is_dir : Bool)
-      rec_len = record_byte_length(name.bytesize)
+    private def write_directory_record_aligned(buf : IO::Memory, name : String, sector : UInt32, size : UInt32, is_dir : Bool, xa : Bool = false)
+      rec_len = record_byte_length(name.bytesize, xa: xa)
       off_in_sec = buf.pos % SECTOR_SIZE
       if off_in_sec + rec_len > SECTOR_SIZE
         (SECTOR_SIZE - off_in_sec).times { buf.write_byte(0_u8) }
       end
-      write_directory_record(buf, name, sector, size, is_dir)
+      write_directory_record(buf, name, sector, size, is_dir, xa: xa)
     end
 
     private def write_both_endian_u32(io : IO, val : UInt32)
@@ -625,6 +833,9 @@ module Citrine
       sec_m_pt : UInt32,
       root_sector : UInt32,
       root_byte_len : UInt32,
+      sec_l_pt_opt : UInt32 = 0_u32,
+      sec_m_pt_opt : UInt32 = 0_u32,
+      dvd_mode : Bool = false,
     )
       pvd = IO::Memory.new(SECTOR_SIZE)
       pvd.write_byte(1_u8)
@@ -646,17 +857,18 @@ module Citrine
       write_both_endian_u32(pvd, pt_byte_size)
 
       pvd.write_bytes(sec_l_pt, IO::ByteFormat::LittleEndian)
-      pvd.write_bytes(0_u32, IO::ByteFormat::LittleEndian)
+      pvd.write_bytes(sec_l_pt_opt, IO::ByteFormat::LittleEndian)
 
       pvd.write_bytes(sec_m_pt, IO::ByteFormat::BigEndian)
-      pvd.write_bytes(0_u32, IO::ByteFormat::BigEndian)
+      pvd.write_bytes(sec_m_pt_opt, IO::ByteFormat::BigEndian)
 
-      write_directory_record(pvd, "\0", root_sector, root_byte_len, is_dir: true)
+      write_directory_record(pvd, "\0", root_sector, root_byte_len, is_dir: true, xa: false)
 
       pvd.write("CITRINE_VOLUME_SET".ljust(128, ' ').to_slice)
       pvd.write("SOL-VIN CITRINE".ljust(128, ' ').to_slice)
       pvd.write("CITRINE ISO BUILDER".ljust(128, ' ').to_slice)
-      pvd.write("CITRINE PLAYSTATION 2 RUNNER".ljust(128, ' ').to_slice)
+      app_id = dvd_mode ? "PLAYSTATION" : "CITRINE PLAYSTATION 2 RUNNER"
+      pvd.write(app_id.ljust(128, ' ').to_slice)
       pvd.write("".ljust(37, ' ').to_slice)
       pvd.write("".ljust(37, ' ').to_slice)
       pvd.write("".ljust(37, ' ').to_slice)
@@ -688,9 +900,9 @@ module Citrine
       io.write(term.to_slice)
     end
 
-    private def write_directory_record(io : IO, name : String, sector : UInt32, size : UInt32, is_dir : Bool)
+    private def write_directory_record(io : IO, name : String, sector : UInt32, size : UInt32, is_dir : Bool, xa : Bool = false)
       name_bytes = name.to_slice
-      rec_len = record_byte_length(name_bytes.size).to_u8
+      rec_len = record_byte_length(name_bytes.size, xa: xa).to_u8
 
       io.write_byte(rec_len)
       io.write_byte(0_u8)
@@ -708,6 +920,10 @@ module Citrine
 
       if name_bytes.size.even?
         io.write_byte(0_u8)
+      end
+
+      if xa
+        14.times { io.write_byte(0_u8) }
       end
     end
 

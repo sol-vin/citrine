@@ -375,18 +375,22 @@ module Citrine
         emitter.j("gt_ur_unaligned")
         emitter.nop
 
-        # Emit TEXFLUSH (0x3F) so GS invalidates texture cache immediately
+        # Emit TEXA (0x3B: TA0=0x00, AEM=0, TA1=0x80) + TEXFLUSH (0x3F) so PSMCT16/PSMCT24 expand A=1 -> 0x80 full opacity!
         emitter.label("gt_ur_texflush")
-        emitter.ori(T0, ZERO, 0x8001); emitter.sw(T0, 0, S3)
+        emitter.ori(T0, ZERO, 0x8002); emitter.sw(T0, 0, S3)
         emitter.lui(T0, 0x1000); emitter.sw(T0, 4, S3)
         emitter.ori(T0, ZERO, 0x0E); emitter.sw(T0, 8, S3)
         emitter.sw(ZERO, 12, S3)
         emitter.sw(ZERO, 16, S3)
-        emitter.sw(ZERO, 20, S3)
-        emitter.ori(T0, ZERO, 0x3F); emitter.sw(T0, 24, S3)
+        emitter.ori(T0, ZERO, 0x80); emitter.sw(T0, 20, S3)
+        emitter.ori(T0, ZERO, 0x3B); emitter.sw(T0, 24, S3)
         emitter.sw(ZERO, 28, S3)
+        emitter.sw(ZERO, 32, S3)
+        emitter.sw(ZERO, 36, S3)
+        emitter.ori(T0, ZERO, 0x3F); emitter.sw(T0, 40, S3)
+        emitter.sw(ZERO, 44, S3)
         emitter.move(A0, S3)
-        emitter.ori(A1, ZERO, 2)
+        emitter.ori(A1, ZERO, 3)
         emitter.call("gs_tex_dma_kick_wait")
 
         emitter.label("gt_ur_ret")
@@ -1258,6 +1262,17 @@ module Citrine
           emitter.move(T6, S4); emitter.move(S4, S6); emitter.move(S6, T6)
 
           emitter.label("gt_dt_emit_state")
+          # QW_TEXA: TEXA (0x3B) -> TA0=0x00 (A=0 transparent), AEM=0, TA1=0x80 (A=1 opaque for PSMCT16/PSMCT24!)
+          emitter.sw(ZERO, 0, S7)
+          emitter.ori(T0, ZERO, 0x80); emitter.sw(T0, 4, S7)
+          emitter.ori(T0, ZERO, 0x3B); emitter.sw(T0, 8, S7)
+          emitter.sw(ZERO, 12, S7)
+          emitter.addiu(S7, S7, 16)
+          emitter.lui(T0, 0x7000)
+          emitter.lw(T1, 0x94, T0)
+          emitter.addiu(T1, T1, 1)
+          emitter.sw(T1, 0x94, T0)
+
           # QW0: TEX0_1 (0x06)
           emitter.move(A0, S2)
           emitter.call("gs_tex_build_tex0")

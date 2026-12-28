@@ -315,6 +315,9 @@ module Citrine
       when "unload_sound"                                                                                                 then NativeId::AudioUnloadSound
       when "spu_upload_raw"                                                                                               then NativeId::SpuUploadRaw
       when "spu_voice_control"                                                                                            then NativeId::SpuVoiceControl
+      when "spu_stereo_ring"                                                                                              then NativeId::SpuStereoRing
+      when "video_decode_cvf2"                                                                                            then NativeId::VideoDecodeCvf2
+      when "read_file_sectors"                                                                                            then NativeId::ReadFileSectors
       when "play_lba_stream"                                                                                              then NativeId::AudioPlayLbaStream
       when "vfs_control"                                                                                                  then NativeId::VfsControl
       when "cdvd_read_sectors"                                                                                            then NativeId::CdvdReadSectors

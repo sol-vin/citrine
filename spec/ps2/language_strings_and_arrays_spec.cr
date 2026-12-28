@@ -25,7 +25,7 @@ describe "Citrine PS2 Language Parity: Strings, Arrays & Multi-Frame Transport" 
       debug_puts "[CITRINE TEST] String formatting completed: PASS"
     CR
     )
-    bytes, sm = tc.compile
+    bytes, _sm = tc.compile
     bytes.size.should be > 18
 
     result = tc.boot_pcsx2(timeout: 12.seconds)
@@ -61,7 +61,7 @@ describe "Citrine PS2 Language Parity: Strings, Arrays & Multi-Frame Transport" 
       debug_puts "[CITRINE TEST] Array indexing completed: PASS"
     CR
     )
-    bytes, sm = tc.compile
+    bytes, _sm = tc.compile
     bytes.size.should be > 18
 
     result = tc.boot_pcsx2(timeout: 12.seconds)
@@ -78,16 +78,9 @@ describe "Citrine PS2 Language Parity: Strings, Arrays & Multi-Frame Transport" 
   it "executes multi-frame transport state machine with simulated Cross, Right, and Circle inputs on PS2" do
     tc = Citrine::Spec::Ps2TestCase.new("lang_multiframe_transport_test")
 
-    # Inject Cross at frame 15 (Play -> Pause)
     tc.inject_input(frame: 15, button: Citrine::PadButton::Cross, duration: 2)
-
-    # Inject Cross at frame 35 (Pause -> Resume)
     tc.inject_input(frame: 35, button: Citrine::PadButton::Cross, duration: 2)
-
-    # Inject Right at frame 55 (Next Track)
     tc.inject_input(frame: 55, button: Citrine::PadButton::Right, duration: 2)
-
-    # Inject Circle at frame 75 (Stop)
     tc.inject_input(frame: 75, button: Citrine::PadButton::Circle, duration: 2)
 
     tc.source(<<-CR
@@ -148,41 +141,48 @@ describe "Citrine PS2 Language Parity: Strings, Arrays & Multi-Frame Transport" 
     result.should_have_output("[CITRINE] Button Circle pressed!")
   end
 
-  it "verifies code-first album metadata loading, constant folding, and string upcase on PS2 hardware" do
-    tc = Citrine::Spec::Ps2TestCase.new("lang_album_metadata_test")
-    tc.target("examples/10_cd_player/test_album_meta.cr")
-    tc.source(<<-CR
-      TRACK_TITLES = Citrine.album_track_titles
-      TRACK_DURATIONS = Citrine.album_track_durations
-      ALBUM_TITLE = Citrine.album_title
-      ALBUM_ARTIST = Citrine.album_artist
-      TOTAL_TRACKS = TRACK_TITLES.size
-      ALBUM_HEADER = "\#{ALBUM_ARTIST.upcase} - \#{ALBUM_TITLE.upcase}"
+  it "verifies UTF-8 Japanese Unicode strings, StringUtil character indexing, and array indexing on PS2 hardware" do
+    tc = Citrine::Spec::Ps2TestCase.new("lang_unicode_strings_and_arrays_test")
+    tc.source(<<-'CR'
+      require "citrine"
+      require "citrine/string"
 
-      debug_puts "Album Header: \#{ALBUM_HEADER}"
-      debug_puts "Total Tracks: \#{TOTAL_TRACKS}"
-      debug_puts "First Track: \#{TRACK_TITLES[0]}"
-      debug_puts "First Duration: \#{TRACK_DURATIONS[0].to_i}s"
+      ALBUM_TITLES = [
+        "Moonrise",
+        "ネオ東京 (Neo Tokyo)",
+        "完全版「バンドBについて」",
+        "夜韻 Night Tempo"
+      ]
 
-      next_t = (0 + 1) % TOTAL_TRACKS
-      debug_puts "Next Track: \#{TRACK_TITLES[next_t]}"
+      t1 = ALBUM_TITLES[1]
+      t2 = ALBUM_TITLES[2]
+      chars_t1 = Citrine::StringUtil.utf8_char_count(t1)
+      trunc_t2 = Citrine::StringUtil.truncate_utf8(t2, 10)
+      header = "NIGHT TEMPO".upcase
 
-      debug_puts "[CITRINE TEST] Album metadata test completed: PASS"
+      debug_puts "Header: #{header}"
+      debug_puts "Total Albums: #{ALBUM_TITLES.size}"
+      debug_puts "Neo Tokyo Chars: #{chars_t1}"
+      debug_puts "Truncated Equal: #{trunc_t2 == "完全版「バンド..."}"
+      debug_puts "Truncated Bytes: #{trunc_t2.bytesize}"
+      debug_puts "Truncated Chars: #{Citrine::StringUtil.utf8_char_count(trunc_t2)}"
+      debug_puts "[CITRINE TEST] Unicode string & array metadata test completed: PASS"
     CR
     )
 
-    bytes, sm = tc.compile
+    bytes, _sm = tc.compile
     bytes.size.should be > 18
 
     result = tc.boot_pcsx2(timeout: 12.seconds)
     result.should_boot_cleanly
     result.should_have_no_memory_leaks
     result.should_preserve_spram
-    result.should_have_output("Album Header: NIGHT TEMPO - MOONRISE")
-    result.should_have_output("Total Tracks: 13")
-    result.should_have_output("First Track: 01 Overture (feat. Neon Bunny, Super Brass)")
-    result.should_have_output("First Duration: 132s")
-    result.should_have_output("Next Track: 02 Come On! (feat. Super Brass, Tomggg)")
-    result.should_have_output("[CITRINE TEST] Album metadata test completed: PASS")
+    result.should_have_output("Header: NIGHT TEMPO")
+    result.should_have_output("Total Albums: 4")
+    result.should_have_output("Neo Tokyo Chars: 16")
+    result.should_have_output("Truncated Equal: true")
+    result.should_have_output("Truncated Bytes: 24")
+    result.should_have_output("Truncated Chars: 10")
+    result.should_have_output("[CITRINE TEST] Unicode string & array metadata test completed: PASS")
   end
 end

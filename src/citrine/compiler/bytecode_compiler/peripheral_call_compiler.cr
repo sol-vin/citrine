@@ -423,9 +423,14 @@ module Citrine
             p_reg = compile_node(node.args[0], allocator, instructions, fn)
             sz_r = allocator.alloc_temp
             instructions << Instruction.new(Instruction.call_native_raw(sz_r, p_reg, NativeId::FsSize))
-            zero_r = emit_int32_const_reg(0, allocator, instructions)
-            instructions << Instruction.encode_cmp(CompareSubOp::Ge, dest, sz_r, zero_r)
-            [p_reg, sz_r, zero_r].each { |r| allocator.free_temp(r) }
+            miss_r = emit_int32_const_reg(-1, allocator, instructions)
+            dir_r = emit_int32_const_reg(-2, allocator, instructions)
+            ne_miss = allocator.alloc_temp
+            ne_dir = allocator.alloc_temp
+            instructions << Instruction.encode_cmp(CompareSubOp::Ne, ne_miss, sz_r, miss_r)
+            instructions << Instruction.encode_cmp(CompareSubOp::Ne, ne_dir, sz_r, dir_r)
+            instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::And.value, dest, ne_miss, ne_dir)
+            [p_reg, sz_r, miss_r, dir_r, ne_miss, ne_dir].each { |r| allocator.free_temp(r) }
             return dest
           end
         when "directory?"

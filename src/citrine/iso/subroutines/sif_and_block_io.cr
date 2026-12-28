@@ -853,6 +853,50 @@ module Citrine
         emitter.jr(RA)
         emitter.addiu(SP, SP, 48)
 
+        # 1b. cio_cdvd_read_bulk(A0 = lba, A1 = sector_count 1..32, A2 = ee_16b_aligned_dst_ptr -> V0 = 1/0)
+        #     Reads up to 32 sectors (64 KB) in ONE sceCdRead and DMAs directly over SIF1 into A2!
+        emitter.label("cio_cdvd_read_bulk")
+        emitter.addiu(SP, SP, -48)
+        emitter.sw(RA, 44, SP)
+        emitter.sw(S0, 40, SP)
+        emitter.sw(S1, 36, SP) # lba
+        emitter.sw(S2, 32, SP) # count
+        emitter.sw(S3, 28, SP) # dst_ptr
+        emitter.move(S1, A0)
+        emitter.move(S2, A1)
+        emitter.move(S3, A2)
+        emitter.call("cio_ensure_cio")
+        emitter.beqz(V0, "cdblk_fail")
+        emitter.nop
+        emitter.lui(S0, PERIPH_UPPER)
+        emitter.addiu(T1, S0, 0x0600)
+        emitter.sw(S1, 0, T1)
+        emitter.sw(S2, 4, T1)
+        emitter.addiu(A0, S0, 0x0280) # cd_cio
+        emitter.ori(A1, ZERO, CitrineIoIrxBuilder::CMD_CDVD_READ_BULK)
+        emitter.move(A2, T1)
+        emitter.ori(A3, ZERO, 32)
+        emitter.sw(S3, 16, SP) # recv_ptr = S3 (16B-aligned EE destination!)
+        emitter.sll(T2, S2, 11)
+        emitter.sw(T2, 20, SP) # rsize = count * 2048
+        emitter.call("cio_sif_call")
+        emitter.lui(S0, PERIPH_UPPER)
+        emitter.addu(T2, S1, S2)
+        emitter.sw(T2, 0x010C, S0) # update vfs_last_optical_lba
+        emitter.ori(V0, ZERO, 1)
+        emitter.j("cdblk_ret")
+        emitter.nop
+        emitter.label("cdblk_fail")
+        emitter.move(V0, ZERO)
+        emitter.label("cdblk_ret")
+        emitter.lw(S3, 28, SP)
+        emitter.lw(S2, 32, SP)
+        emitter.lw(S1, 36, SP)
+        emitter.lw(S0, 40, SP)
+        emitter.lw(RA, 44, SP)
+        emitter.jr(RA)
+        emitter.addiu(SP, SP, 48)
+
         # 2. cio_cdvd_read_bytes(A0 = base_lba, A1 = byte_offset, A2 = dst_ptr, A3 = byte_count -> V0 = bytes_read)
         #    Streams arbitrary byte slices across 2048B optical sectors with zero size limit!
         emitter.label("cio_cdvd_read_bytes")
@@ -877,6 +921,36 @@ module Citrine
         emitter.label("cdrb_loop")
         emitter.blez(S3, "cdrb_done")
         emitter.nop
+
+        # Fast zero-copy bulk DMA path when sector-aligned (S1 == 0), dst 16B-aligned, and S3 >= 2048!
+        emitter.bnez(S1, "cdrb_small")
+        emitter.nop
+        emitter.andi(T0, S2, 15)
+        emitter.bnez(T0, "cdrb_small")
+        emitter.nop
+        emitter.srl(S5, S3, 11) # full sectors remaining
+        emitter.blez(S5, "cdrb_small")
+        emitter.nop
+        emitter.sltiu(T0, S5, 33)
+        emitter.bnez(T0, "cdrb_bulk_go")
+        emitter.nop
+        emitter.ori(S5, ZERO, 32)
+        emitter.label("cdrb_bulk_go")
+        emitter.move(A0, S0)
+        emitter.move(A1, S5)
+        emitter.move(A2, S2)
+        emitter.call("cio_cdvd_read_bulk")
+        emitter.beqz(V0, "cdrb_done")
+        emitter.nop
+        emitter.addu(S0, S0, S5)
+        emitter.sll(T0, S5, 11)
+        emitter.addu(S2, S2, T0)
+        emitter.subu(S3, S3, T0)
+        emitter.addu(S4, S4, T0)
+        emitter.j("cdrb_loop")
+        emitter.nop
+
+        emitter.label("cdrb_small")
         # Read 2 sectors (4096B) if S1 + S3 > 2048, else 1 sector (2048B)
         emitter.addu(T0, S1, S3)
         emitter.sltiu(T1, T0, 2049)
@@ -998,7 +1072,8 @@ module Citrine
         emitter.lhu(T4, 168, T0)
         emitter.sll(T4, T4, 16)
         emitter.or_(S2, T3, T4)
-        emitter.srl(S2, S2, 11) # root_secs = root_len >> 11
+        emitter.addiu(S2, S2, 2047)
+        emitter.srl(S2, S2, 11) # root_secs = (root_len + 2047) >> 11 (handles unpadded DVD root dirs < 2048B!)
 
         emitter.label("edtoc_sec_loop")
         emitter.blez(S2, "edtoc_mark_none")

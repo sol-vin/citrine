@@ -21,10 +21,15 @@ module Citrine
       CMD_USB_MSC_WRITE =  6
       CMD_NET_TX_RAW    =  7
       CMD_NET_RX_RAW    =  8
-      CMD_CDVD_READ     =  9
-      CMD_SPU2_UPLOAD   = 10
-      CMD_SPU2_VOICE    = 11
-      CMD_READ_RTC      = 12
+      CMD_CDVD_READ       =  9
+      CMD_SPU2_UPLOAD     = 10
+      CMD_SPU2_VOICE      = 11
+      CMD_READ_RTC        = 12
+      CMD_CDVD_READ_BULK  = 13
+      CMD_SPU2_STEREO_RING = 14
+
+      SRING_LEFT_BASE  = 0x0000C000
+      SRING_RIGHT_BASE = 0x00010000
 
       # MIPS R3000A Registers
       ZERO = 0; AT = 1; V0 = 2; V1 = 3
@@ -195,6 +200,18 @@ module Citrine
         def bgtz(rs : Int32, target : String)
           idx = @words.size
           emit((0x07_u32 << 26) | (rs.to_u32 << 21))
+          @fixups << {idx, target, 0_u32}
+        end
+
+        def bltz(rs : Int32, target : String)
+          idx = @words.size
+          emit((0x01_u32 << 26) | (rs.to_u32 << 21))
+          @fixups << {idx, target, 0_u32}
+        end
+
+        def bgez(rs : Int32, target : String)
+          idx = @words.size
+          emit((0x01_u32 << 26) | (rs.to_u32 << 21) | (0x01_u32 << 16))
           @fixups << {idx, target, 0_u32}
         end
 
@@ -1140,19 +1157,220 @@ module Citrine
         a.addiu(SP, SP, 48)
 
         # =====================================================================
-        # 8. SIF RPC Dispatch Handler (`cio_rpc_dispatch`)
-        #    A0 = fno, A1 = buf_ptr, A2 = size -> V0 = buf_ptr
+        # 7b. Helpers for SPU2 Hardware Stereo Ring Buffer (`CMD_SPU2_STEREO_RING`)
         # =====================================================================
-        a.label("cio_rpc_dispatch")
+        a.label("sring_ensure_spu")
+        a.addiu(SP, SP, -24)
+        a.sw(RA, 20, SP)
+        a.la(T0, "bss_spu_inited")
+        a.lw(T1, 0, T0)
+        a.nop
+        a.bne(T1, ZERO, "srens_done")
+        a.nop
+        a.ori(T1, ZERO, 1)
+        a.sw(T1, 0, T0)
+        a.ori(A0, ZERO, 1) # SD_INIT_HOT
+        a.jal("sceSdInit")
+        a.nop
+        [0x0980, 0x0A80, 0x0F81, 0x1081, 0x0981, 0x0A81].each do |mreg|
+          a.ori(A0, ZERO, mreg); a.ori(A1, ZERO, 0x3FFF); a.jal("sceSdSetParam"); a.nop
+        end
+        a.label("srens_done")
+        a.lw(RA, 20, SP)
+        a.nop
+        a.jr(RA)
+        a.addiu(SP, SP, 24)
+
+        # sring_dma_sub(A0 = iop_src, A1 = spu_dst, A2 = byte_size)
+        a.label("sring_dma_sub")
         a.addiu(SP, SP, -40)
         a.sw(RA, 36, SP)
-        a.sw(S0, 32, SP) # fno
-        a.sw(S1, 28, SP) # buf_ptr
+        a.sw(S0, 32, SP)
+        a.sw(S1, 28, SP)
         a.sw(S2, 24, SP)
         a.sw(S3, 20, SP)
+        a.move(S0, A0)
+        a.move(S1, A1)
+        a.move(S2, A2)
+        a.blez(S2, "srdma_ret")
+        a.nop
+        a.ori(S3, ZERO, 32)
+        a.label("srdma_retry")
+        a.ori(A0, ZERO, 1)
+        a.move(A1, ZERO)
+        a.move(A2, S0)
+        a.move(A3, S1)
+        a.sw(S2, 16, SP)
+        a.jal("sceSdVoiceTrans")
+        a.nop
+        a.bgtz(V0, "srdma_wait")
+        a.nop
+        a.addiu(S3, S3, -1)
+        a.blez(S3, "srdma_wait")
+        a.nop
+        a.ori(A0, ZERO, 250)
+        a.jal("DelayThread")
+        a.nop
+        a.b("srdma_retry")
+        a.nop
+        a.label("srdma_wait")
+        a.ori(A0, ZERO, 1)
+        a.ori(A1, ZERO, 1)
+        a.jal("sceSdVoiceTransStatus")
+        a.nop
+        a.ori(A0, ZERO, 220)
+        a.jal("DelayThread")
+        a.nop
+        a.label("srdma_ret")
+        a.lw(S3, 20, SP)
+        a.lw(S2, 24, SP)
+        a.lw(S1, 28, SP)
+        a.lw(S0, 32, SP)
+        a.lw(RA, 36, SP)
+        a.nop
+        a.jr(RA)
+        a.addiu(SP, SP, 40)
+
+        # sring_write_channel(A0 = iop_src_ptr, A1 = num_blocks, A2 = spu_ring_base, A3 = cur_wr_block)
+        # Scrubs ADPCM loop flags (0x02), splits across 1,024-block (16 KB) ring wrap, maintains
+        # block 0 = 0x06 (LOOP_START|REPEAT) and block 1023 = 0x03 (LOOP_END|REPEAT), and DMAs to SPU2.
+        a.label("sring_write_channel")
+        a.addiu(SP, SP, -48)
+        a.sw(RA, 44, SP)
+        a.sw(S0, 40, SP) # iop_src_ptr
+        a.sw(S1, 36, SP) # num_blocks
+        a.sw(S2, 32, SP) # spu_ring_base
+        a.sw(S3, 28, SP) # cur_wr_block
+        a.sw(S4, 24, SP) # part1_blks
+        a.move(S0, A0)
+        a.move(S1, A1)
+        a.move(S2, A2)
+        a.move(S3, A3)
+        a.blez(S1, "srwc_ret")
+        a.nop
+
+        # Scrub byte +1 of every 16B block in [S0 .. S0 + S1*16) to 0x02 (LOOP_REPEAT)
+        a.move(T0, S0)
+        a.move(T1, S1)
+        a.ori(T2, ZERO, 0x02)
+        a.label("srwc_scrub")
+        a.sb(T2, 1, T0)
+        a.addiu(T0, T0, 16)
+        a.addiu(T1, T1, -1)
+        a.bgtz(T1, "srwc_scrub")
+        a.nop
+
+        # part1_blks = min(num_blocks, 1024 - cur_wr_block)
+        a.ori(T0, ZERO, 1024)
+        a.subu(T0, T0, S3) # rem_to_wrap
+        a.move(S4, S1)
+        a.sltu(T1, T0, S4)
+        a.beq(T1, ZERO, "srwc_p1_flags")
+        a.nop
+        a.move(S4, T0)
+
+        a.label("srwc_p1_flags")
+        a.bne(S3, ZERO, "srwc_p1_chk_end")
+        a.nop
+        a.ori(T2, ZERO, 0x06)
+        a.sb(T2, 1, S0) # block 0 of ring = LOOP_START | LOOP_REPEAT
+        a.label("srwc_p1_chk_end")
+        a.addu(T3, S3, S4)
+        a.ori(T4, ZERO, 1024)
+        a.bne(T3, T4, "srwc_p1_dma")
+        a.nop
+        a.addiu(T5, S4, -1)
+        a.sll(T5, T5, 4)
+        a.addu(T5, S0, T5)
+        a.ori(T2, ZERO, 0x03)
+        a.sb(T2, 1, T5) # block 1023 of ring = LOOP_END | LOOP_REPEAT
+
+        a.label("srwc_p1_dma")
+        a.jal("FlushDcache")
+        a.nop
+        a.move(A0, S0)
+        a.sll(T0, S3, 4)
+        a.addu(A1, S2, T0)
+        a.sll(A2, S4, 4)
+        a.jal("sring_dma_sub")
+        a.nop
+
+        # part2_blks = num_blocks - part1_blks
+        a.subu(T0, S1, S4)
+        a.blez(T0, "srwc_ret")
+        a.nop
+        a.sll(T1, S4, 4)
+        a.addu(S0, S0, T1) # p2_src
+        a.move(S4, T0)     # part2_blks
+        a.ori(T2, ZERO, 0x06)
+        a.sb(T2, 1, S0) # wrapped to block 0!
+        a.ori(T4, ZERO, 1024)
+        a.bne(S4, T4, "srwc_p2_dma")
+        a.nop
+        a.ori(T2, ZERO, 0x03)
+        a.sb(T2, 0x3FF1, S0)
+        a.label("srwc_p2_dma")
+        a.jal("FlushDcache")
+        a.nop
+        a.move(A0, S0)
+        a.move(A1, S2)
+        a.sll(A2, S4, 4)
+        a.jal("sring_dma_sub")
+        a.nop
+
+        a.label("srwc_ret")
+        a.lw(S4, 24, SP)
+        a.lw(S3, 28, SP)
+        a.lw(S2, 32, SP)
+        a.lw(S1, 36, SP)
+        a.lw(S0, 40, SP)
+        a.lw(RA, 44, SP)
+        a.nop
+        a.jr(RA)
+        a.addiu(SP, SP, 48)
+
+        # sring_koff_voices: silences & keys off Voices 22 & 23 cleanly
+        a.label("sring_koff_voices")
+        a.addiu(SP, SP, -24)
+        a.sw(RA, 20, SP)
+        [0x002C, 0x012C, 0x022C, 0x042C, 0x002E, 0x012E, 0x022E, 0x042E].each do |reg|
+          a.ori(A0, ZERO, reg); a.move(A1, ZERO); a.jal("sceSdSetParam"); a.nop
+        end
+        a.ori(A0, ZERO, 0x1600) # SD_S_KOFF
+        a.lui(A1, 0x00C0)       # Voices 22 & 23
+        a.jal("sceSdSetSwitch")
+        a.nop
+        a.ori(A0, ZERO, 80)
+        a.jal("DelayThread")
+        a.nop
+        a.ori(A0, ZERO, 0x1600)
+        a.move(A1, ZERO)
+        a.jal("sceSdSetSwitch")
+        a.nop
+        a.lw(RA, 20, SP)
+        a.nop
+        a.jr(RA)
+        a.addiu(SP, SP, 24)
+
+        # =====================================================================
+        # 8. SIF RPC Dispatch Handler (`cio_rpc_dispatch`)
+        #    A0 = fno, A1 = buf_ptr, A2 = size -> V0 = ret_buf_ptr
+        # =====================================================================
+        a.label("cio_rpc_dispatch")
+        a.addiu(SP, SP, -64)
+        a.sw(RA, 56, SP)
+        a.sw(S0, 52, SP) # fno
+        a.sw(S1, 48, SP) # buf_ptr
+        a.sw(S2, 44, SP)
+        a.sw(S3, 40, SP)
+        a.sw(S4, 36, SP)
+        a.sw(S5, 32, SP)
+        a.sw(S6, 28, SP)
+        a.sw(S7, 24, SP) # ret_buf_ptr (defaults to S1)
 
         a.move(S0, A0)
         a.move(S1, A1)
+        a.move(S7, A1)
 
         # --- CMD 1: PROBE ---
         a.ori(T0, ZERO, CMD_PROBE)
@@ -2006,7 +2224,7 @@ module Citrine
         # --- CMD 12: PS2 MECHACON REAL-TIME CLOCK & IOP 36.864 MHz SYSTEM TIME ENTROPY ---
         a.label("chk_cmd_rtc")
         a.ori(T0, ZERO, CMD_READ_RTC)
-        a.bne(S0, T0, "cio_rpc_done")
+        a.bne(S0, T0, "chk_cmd_cdvd_bulk")
         a.nop
         a.sw(ZERO, 16, S1)
         a.sw(ZERO, 20, S1)
@@ -2046,22 +2264,395 @@ module Citrine
         a.sw(ZERO, 0, S1) # status = 0
         a.sw(T0, 4, S1)   # mixed 32-bit RTC + IOP tick seed
         a.lw(T1, 20, S1)
+        a.nop
         a.sw(T1, 8, S1) # raw BCD pad/day/month/year
         a.lw(T2, 16, S1)
+        a.nop
         a.sw(T2, 12, S1) # raw BCD stat/sec/min/hour
+        a.jal("FlushDcache")
+        a.nop
+        a.b("cio_rpc_done")
+        a.nop
+
+        # --- CMD 13: ZERO-COPY BULK CDVD SECTOR READ (1..32 SECTORS = UP TO 64 KB -> SIF1 DMA) ---
+        a.label("chk_cmd_cdvd_bulk")
+        a.ori(T0, ZERO, CMD_CDVD_READ_BULK)
+        a.bne(S0, T0, "chk_cmd_sring")
+        a.nop
+        a.lw(S2, 0, S1) # lba
+        a.lw(S3, 4, S1) # sector_count (1..32)
+        a.la(S5, "bss_cdvd_buf")
+        a.move(S7, S5) # return V0 = bss_cdvd_buf so SIF1 DMAs directly into EE dst_ptr!
+        a.blez(S3, "cdbulk_fail")
+        a.nop
+        a.sltiu(T0, S3, 33)
+        a.bne(T0, ZERO, "cdbulk_cnt_ok")
+        a.nop
+        a.ori(S3, ZERO, 32)
+        a.label("cdbulk_cnt_ok")
+
+        a.ori(S4, ZERO, 256)
+        a.label("cdbulk_retry")
+        a.ori(A0, ZERO, 1)
+        a.jal("sceCdSync")
+        a.nop
+        a.bne(V0, ZERO, "cdbulk_busy")
+        a.nop
+        a.la(A3, "bss_usb_scratch")
+        a.ori(T0, ZERO, 5) # trycount=5, spindlctrl=0, datapattern=0 (2048B)
+        a.sw(T0, 0, A3)
+        a.move(A0, S2)
+        a.move(A1, S3)
+        a.move(A2, S5)
+        a.jal("sceCdRead")
+        a.nop
+        a.bgtz(V0, "cdbulk_sync")
+        a.nop
+        a.label("cdbulk_busy")
+        a.addiu(S4, S4, -1)
+        a.blez(S4, "cdbulk_fail")
+        a.nop
+        a.ori(A0, ZERO, 1500)
+        a.jal("DelayThread")
+        a.nop
+        a.b("cdbulk_retry")
+        a.nop
+
+        a.label("cdbulk_sync")
+        a.ori(S4, ZERO, 8000)
+        a.label("cdbulk_poll")
+        a.ori(A0, ZERO, 1)
+        a.jal("sceCdSync")
+        a.nop
+        a.beq(V0, ZERO, "cdbulk_done")
+        a.nop
+        a.addiu(S4, S4, -1)
+        a.blez(S4, "cdbulk_done")
+        a.nop
+        a.ori(A0, ZERO, 250)
+        a.jal("DelayThread")
+        a.nop
+        a.b("cdbulk_poll")
+        a.nop
+
+        a.label("cdbulk_fail")
+        a.sw(ZERO, 0, S5)
+        a.sw(ZERO, 4, S5)
+        a.sw(ZERO, 8, S5)
+        a.sw(ZERO, 12, S5)
+        a.label("cdbulk_done")
+        a.jal("FlushDcache")
+        a.nop
+        a.b("cio_rpc_done")
+        a.nop
+
+        # --- CMD 14: CONTINUOUS HARDWARE SPU2 STEREO ADPCM RING & NAX MASTER CLOCK ---
+        # Request in S1:
+        #   0(S1) = op: 0=STOP, 1=START_RESET, 2=PAUSE, 3=RESUME, 4=SET_VOL, 5=PUSH_AND_QUERY
+        #   4(S1) = arg0 (op1: pitch_reg | (is_stereo<<16); op4: vol_reg 0..0x3FFF; op5: blocks_per_ch 0..256)
+        #   8(S1) = arg1 (op1: base_audio_block; op5: is_stereo 0/1)
+        #  0x40(S1) = Left ADPCM slice (blocks * 16 B), followed by Right ADPCM slice (blocks * 16 B)
+        # Reply in 0..15(S1):
+        #   0(S1) = 0 (OK), 4(S1) = total_played_blocks, 8(S1) = buffered_blocks, 12(S1) = wr_block
+        a.label("chk_cmd_sring")
+        a.ori(T0, ZERO, CMD_SPU2_STEREO_RING)
+        a.bne(S0, T0, "cio_rpc_done")
+        a.nop
+
+        a.jal("sring_ensure_spu")
+        a.nop
+        a.la(S6, "bss_sring_state")
+        a.lw(S2, 0, S1) # op
+        a.lw(S3, 4, S1) # arg0
+        a.lw(S4, 8, S1) # arg1
+        a.nop
+
+        # op == 0: STOP
+        a.bne(S2, ZERO, "sring_chk_start")
+        a.nop
+        a.jal("sring_koff_voices")
+        a.nop
+        a.sw(ZERO, 0, S6)  # active = 0
+        a.sw(ZERO, 4, S6)  # wr_block = 0
+        a.sw(ZERO, 8, S6)  # total_pushed = 0
+        a.sw(ZERO, 12, S6) # total_played = 0
+        a.sw(ZERO, 16, S6) # last_nax_blk = 0
+        a.b("sring_reply")
+        a.nop
+
+        # op == 1: START_RESET (arg0 = pitch_reg | (is_stereo << 16), arg1 = base_audio_block, 12(S1) = vol_reg)
+        a.label("sring_chk_start")
+        a.ori(T0, ZERO, 1)
+        a.bne(S2, T0, "sring_chk_pause")
+        a.nop
+        a.jal("sring_koff_voices")
+        a.nop
+
+        # Fill 16 KB of bss_cdvd_buf with clean ADPCM silence (0x0C, 0x02, 0...) and clear both L & R SPU2 rings
+        a.la(S5, "bss_cdvd_buf")
+        a.move(T0, S5)
+        a.ori(T1, ZERO, 1024)
+        a.ori(T2, ZERO, 0x020C)
+        a.label("sring_zero_loop")
+        a.sw(T2, 0, T0)
+        a.sw(ZERO, 4, T0)
+        a.sw(ZERO, 8, T0)
+        a.sw(ZERO, 12, T0)
+        a.addiu(T0, T0, 16)
+        a.addiu(T1, T1, -1)
+        a.bgtz(T1, "sring_zero_loop")
+        a.nop
+
+        a.move(A0, S5)
+        a.ori(A1, ZERO, 1024)
+        a.li(A2, SRING_LEFT_BASE)
+        a.move(A3, ZERO)
+        a.jal("sring_write_channel")
+        a.nop
+
+        a.move(A0, S5)
+        a.ori(A1, ZERO, 1024)
+        a.li(A2, SRING_RIGHT_BASE)
+        a.move(A3, ZERO)
+        a.jal("sring_write_channel")
+        a.nop
+
+        a.andi(T0, S3, 0x3FFF) # pitch_reg
+        a.bne(T0, ZERO, "sring_p_ok")
+        a.nop
+        a.ori(T0, ZERO, 0x0800) # 24 kHz fallback
+        a.label("sring_p_ok")
+        a.srl(T1, S3, 16)
+        a.andi(T1, T1, 1)      # is_stereo
+        a.lw(T2, 12, S1)       # vol_reg (0..0x3FFF)
+        a.nop
+        a.bgtz(T2, "sring_v_ok")
+        a.nop
+        a.ori(T2, ZERO, 0x3800)
+        a.label("sring_v_ok")
+
+        a.ori(T3, ZERO, 3) # active = 3 (PRIMED: latched at 0x0C000/0x10000 with PITCH=0 until first audio push!)
+        a.sw(T3, 0, S6)
+        a.sw(ZERO, 4, S6)  # wr_block = 0
+        a.sw(S4, 8, S6)    # total_pushed = base_audio_block
+        a.sw(S4, 12, S6)   # total_played = base_audio_block
+        a.sw(ZERO, 16, S6) # last_nax_blk = 0
+        a.sw(T0, 20, S6)   # pitch_reg
+        a.sw(T2, 24, S6)   # vol_reg
+        a.sw(T1, 28, S6)   # is_stereo
+
+        # Program Voice 22 (Left, 0x0C000) & Voice 23 (Right, 0x10000) ADSR, SSA, LSA, muted/pitch=0, then KON!
+        [0x032C, 0x032E].each do |areg|
+          a.ori(A0, ZERO, areg); a.ori(A1, ZERO, 0x00FF); a.jal("sceSdSetParam"); a.nop
+        end
+        [0x042C, 0x042E].each do |areg|
+          a.ori(A0, ZERO, areg); a.ori(A1, ZERO, 0x5FC7); a.jal("sceSdSetParam"); a.nop
+        end
+        a.ori(A0, ZERO, 0x206C); a.li(A1, SRING_LEFT_BASE); a.jal("sceSdSetAddr"); a.nop
+        a.ori(A0, ZERO, 0x216C); a.li(A1, SRING_LEFT_BASE); a.jal("sceSdSetAddr"); a.nop
+        a.ori(A0, ZERO, 0x206E); a.li(A1, SRING_RIGHT_BASE); a.jal("sceSdSetAddr"); a.nop
+        a.ori(A0, ZERO, 0x216E); a.li(A1, SRING_RIGHT_BASE); a.jal("sceSdSetAddr"); a.nop
+
+        [0x002C, 0x012C, 0x022C, 0x002E, 0x012E, 0x022E].each do |zreg|
+          a.ori(A0, ZERO, zreg); a.move(A1, ZERO); a.jal("sceSdSetParam"); a.nop
+        end
+        a.ori(A0, ZERO, 0x1500) # SD_S_KON
+        a.lui(A1, 0x00C0)       # Voices 22 & 23 atomically
+        a.jal("sceSdSetSwitch")
+        a.nop
+        a.ori(A0, ZERO, 80)
+        a.jal("DelayThread")
+        a.nop
+        a.ori(A0, ZERO, 0x1500)
+        a.move(A1, ZERO)
+        a.jal("sceSdSetSwitch")
+        a.nop
+        a.b("sring_reply")
+        a.nop
+
+        # op == 2: PAUSE
+        a.label("sring_chk_pause")
+        a.ori(T0, ZERO, 2)
+        a.bne(S2, T0, "sring_chk_resume")
+        a.nop
+        a.lw(T1, 0, S6) # active
+        a.nop
+        a.ori(T2, ZERO, 1)
+        a.bne(T1, T2, "sring_reply")
+        a.nop
+        [0x022C, 0x002C, 0x012C, 0x022E, 0x002E, 0x012E].each do |zreg|
+          a.ori(A0, ZERO, zreg); a.move(A1, ZERO); a.jal("sceSdSetParam"); a.nop
+        end
+        a.ori(T2, ZERO, 2)
+        a.sw(T2, 0, S6)
+        a.b("sring_reply")
+        a.nop
+
+        # op == 3: RESUME
+        a.label("sring_chk_resume")
+        a.ori(T0, ZERO, 3)
+        a.bne(S2, T0, "sring_chk_vol")
+        a.nop
+        a.lw(T1, 0, S6)
+        a.nop
+        a.ori(T2, ZERO, 2)
+        a.bne(T1, T2, "sring_reply")
+        a.nop
+        a.ori(A0, ZERO, 0x002C); a.lw(A1, 24, S6); a.jal("sceSdSetParam"); a.nop
+        a.ori(A0, ZERO, 0x012E); a.lw(A1, 24, S6); a.jal("sceSdSetParam"); a.nop
+        a.ori(A0, ZERO, 0x022C); a.lw(A1, 20, S6); a.jal("sceSdSetParam"); a.nop
+        a.ori(A0, ZERO, 0x022E); a.lw(A1, 20, S6); a.jal("sceSdSetParam"); a.nop
+        a.ori(T2, ZERO, 1)
+        a.sw(T2, 0, S6)
+        a.b("sring_reply")
+        a.nop
+
+        # op == 4: SET_VOL (arg0 = vol_reg 0..0x3FFF)
+        a.label("sring_chk_vol")
+        a.ori(T0, ZERO, 4)
+        a.bne(S2, T0, "sring_chk_push")
+        a.nop
+        a.andi(S3, S3, 0x3FFF)
+        a.sw(S3, 24, S6)
+        a.lw(T1, 0, S6)
+        a.nop
+        a.ori(T2, ZERO, 1)
+        a.bne(T1, T2, "sring_reply")
+        a.nop
+        a.ori(A0, ZERO, 0x002C); a.move(A1, S3); a.jal("sceSdSetParam"); a.nop
+        a.ori(A0, ZERO, 0x012E); a.move(A1, S3); a.jal("sceSdSetParam"); a.nop
+        a.b("sring_reply")
+        a.nop
+
+        # op == 5: PUSH_AND_QUERY (S3 = blocks_per_ch 0..256, S4 = is_stereo 0/1)
+        a.label("sring_chk_push")
+        a.ori(T0, ZERO, 5)
+        a.bne(S2, T0, "sring_reply")
+        a.nop
+
+        # 1) Sample Voice 22 hardware SD_VA_NAX (0x226C) when active == 1
+        a.lw(T0, 0, S6)
+        a.nop
+        a.ori(T1, ZERO, 1)
+        a.bne(T0, T1, "sring_do_push")
+        a.nop
+        a.ori(A0, ZERO, 0x226C)
+        a.jal("sceSdGetAddr")
+        a.nop
+        a.li(T0, SRING_LEFT_BASE)
+        a.subu(T1, V0, T0)
+        a.sltiu(T2, T1, 0x4000) # within [0x0C000 .. 0x0FFFF]?
+        a.beq(T2, ZERO, "sring_do_push")
+        a.nop
+        a.srl(T1, T1, 4)
+        a.andi(T1, T1, 1023) # cur_blk (0..1023)
+        a.lw(T2, 16, S6)     # last_nax_blk
+        a.nop
+        a.subu(T3, T1, T2)
+        a.andi(T3, T3, 1023) # delta_blk
+        a.sltiu(T4, T3, 768)
+        a.beq(T4, ZERO, "sring_do_push")
+        a.nop
+        a.sw(T1, 16, S6) # last_nax_blk = cur_blk
+        a.lw(T5, 12, S6) # total_played
+        a.lw(T6, 8, S6)  # total_pushed
+        a.nop
+        a.addu(T5, T5, T3)
+        a.sltu(T7, T6, T5) # total_pushed < total_played?
+        a.beq(T7, ZERO, "sring_st_played")
+        a.nop
+        a.move(T5, T6)
+        a.label("sring_st_played")
+        a.sw(T5, 12, S6)
+
+        # 2) Optional stereo/mono ADPCM push (S3 = blocks_per_ch)
+        a.label("sring_do_push")
+        a.blez(S3, "sring_reply")
+        a.nop
+        a.sltiu(T0, S3, 257)
+        a.bne(T0, ZERO, "sring_blk_clamped")
+        a.nop
+        a.ori(S3, ZERO, 256)
+        a.label("sring_blk_clamped")
+        a.jal("FlushDcache")
+        a.nop
+
+        a.lw(S5, 4, S6) # cur_wr_block
+        a.nop
+        # Write Left channel (S1 + 0x40 -> SRING_LEFT_BASE)
+        a.addiu(A0, S1, 0x40)
+        a.move(A1, S3)
+        a.li(A2, SRING_LEFT_BASE)
+        a.move(A3, S5)
+        a.jal("sring_write_channel")
+        a.nop
+
+        # Write Right channel (S1 + 0x40 + S3*16 when stereo, else S1 + 0x40 -> SRING_RIGHT_BASE)
+        a.addiu(A0, S1, 0x40)
+        a.beq(S4, ZERO, "sring_r_src_ok")
+        a.nop
+        a.sll(T0, S3, 4)
+        a.addu(A0, A0, T0)
+        a.label("sring_r_src_ok")
+        a.move(A1, S3)
+        a.li(A2, SRING_RIGHT_BASE)
+        a.move(A3, S5)
+        a.jal("sring_write_channel")
+        a.nop
+
+        # Advance wr_block & total_pushed
+        a.addu(T0, S5, S3)
+        a.andi(T0, T0, 1023)
+        a.sw(T0, 4, S6)
+        a.lw(T1, 8, S6)
+        a.nop
+        a.addu(T1, T1, S3)
+        a.sw(T1, 8, S6)
+
+        # If active == 3 (PRIMED), unfreeze VOLL/VOLR & PITCH now that real audio sits at 0x0C000!
+        a.lw(T2, 0, S6)
+        a.nop
+        a.ori(T3, ZERO, 3)
+        a.bne(T2, T3, "sring_reply")
+        a.nop
+        a.ori(A0, ZERO, 0x002C); a.lw(A1, 24, S6); a.jal("sceSdSetParam"); a.nop
+        a.ori(A0, ZERO, 0x012E); a.lw(A1, 24, S6); a.jal("sceSdSetParam"); a.nop
+        a.ori(A0, ZERO, 0x022C); a.lw(A1, 20, S6); a.jal("sceSdSetParam"); a.nop
+        a.ori(A0, ZERO, 0x022E); a.lw(A1, 20, S6); a.jal("sceSdSetParam"); a.nop
+        a.ori(T3, ZERO, 1)
+        a.sw(T3, 0, S6)
+
+        a.label("sring_reply")
+        a.lw(T0, 12, S6) # total_played
+        a.lw(T1, 8, S6)  # total_pushed
+        a.lw(T2, 4, S6)  # wr_block
+        a.nop
+        a.subu(T3, T1, T0) # buffered_blocks
+        a.bgez(T3, "sring_buf_nonneg")
+        a.nop
+        a.move(T3, ZERO)
+        a.label("sring_buf_nonneg")
+        a.sw(ZERO, 0, S1)
+        a.sw(T0, 4, S1)
+        a.sw(T3, 8, S1)
+        a.sw(T2, 12, S1)
         a.jal("FlushDcache")
         a.nop
 
         a.label("cio_rpc_done")
-        a.move(V0, S1)
-        a.lw(S3, 20, SP)
-        a.lw(S2, 24, SP)
-        a.lw(S1, 28, SP)
-        a.lw(S0, 32, SP)
-        a.lw(RA, 36, SP)
+        a.move(V0, S7)
+        a.lw(S7, 24, SP)
+        a.lw(S6, 28, SP)
+        a.lw(S5, 32, SP)
+        a.lw(S4, 36, SP)
+        a.lw(S3, 40, SP)
+        a.lw(S2, 44, SP)
+        a.lw(S1, 48, SP)
+        a.lw(S0, 52, SP)
+        a.lw(RA, 56, SP)
         a.nop
         a.jr(RA)
-        a.addiu(SP, SP, 40)
+        a.addiu(SP, SP, 64)
 
         # =====================================================================
         # 9. IOP RPC Worker Thread (`cio_rpc_thread`)
@@ -2171,6 +2762,7 @@ module Citrine
           {"sceSdSetParam", 5},
           {"sceSdSetSwitch", 7},
           {"sceSdSetAddr", 9},
+          {"sceSdGetAddr", 10},
           {"sceSdVoiceTrans", 17},
           {"sceSdVoiceTransStatus", 20},
         ])
@@ -2194,7 +2786,9 @@ module Citrine
         }
         alloc_bss.call("bss_rpc_qd", 32_u32, 16_u32)
         alloc_bss.call("bss_rpc_sd", 80_u32, 16_u32)
-        alloc_bss.call("bss_rpc_buf", 4608_u32, 64_u32)
+        alloc_bss.call("bss_rpc_buf", 8704_u32, 64_u32)
+        alloc_bss.call("bss_cdvd_buf", 65536_u32, 64_u32)
+        alloc_bss.call("bss_sring_state", 32_u32, 16_u32)
         alloc_bss.call("bss_smap_inited", 4_u32, 4_u32)
         alloc_bss.call("bss_tx_fifo_ptr", 4_u32, 4_u32)
         alloc_bss.call("bss_tx_bd_idx", 4_u32, 4_u32)

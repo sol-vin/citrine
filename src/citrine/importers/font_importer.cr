@@ -14,12 +14,18 @@ module Citrine
       property x_offset : Int32
       property y_offset : Int32
       property x_advance : Int32
+      property page : Int32
+      property sx : Int32
+      property sy : Int32
 
       def initialize(
         @char_code : Int32,
         @u0 : Float32, @v0 : Float32, @u1 : Float32, @v1 : Float32,
         @width : Int32, @height : Int32,
         @x_offset : Int32, @y_offset : Int32, @x_advance : Int32,
+        @page : Int32 = 0,
+        @sx : Int32 = -1,
+        @sy : Int32 = -1,
       )
       end
 
@@ -45,12 +51,23 @@ module Citrine
       property base : Int32
       property glyphs : Hash(Int32, GlyphMetric)
       property atlas_pixels : Bytes
+      property pages : Array(Bytes)
 
-      def initialize(@name : String, @size : Int32, @atlas_width : Int32, @atlas_height : Int32)
+      def initialize(@name : String, @size : Int32, @atlas_width : Int32, @atlas_height : Int32, page_count : Int32 = 1)
         @line_height = (@size * 1.2).round.to_i
         @base = (@size * 0.82).round.to_i
         @glyphs = {} of Int32 => GlyphMetric
-        @atlas_pixels = Bytes.new(@atlas_width * @atlas_height, 0_u8)
+        eff_pages = ::Math.max(1, page_count)
+        @pages = Array(Bytes).new(eff_pages) { Bytes.new(@atlas_width * @atlas_height, 0_u8) }
+        @atlas_pixels = @pages[0]
+      end
+
+      def page_count : Int32
+        @pages.size
+      end
+
+      def vram_bytes : Int32
+        @pages.size * (@atlas_width * @atlas_height + 1024)
       end
 
       def texture_w : Int32
@@ -87,6 +104,305 @@ module Citrine
         y_offset : Int32,
         x_advance : Int32,
         bitmap : Bytes
+
+      private record ParsedTtfFace,
+        bytes : Bytes,
+        units_per_em : Int32,
+        loca_fmt : Int32,
+        ascent_fu : Int32,
+        descent_fu : Int32,
+        line_gap_fu : Int32,
+        num_hmetrics : Int32,
+        num_glyphs : Int32,
+        hmtx_off : Int32,
+        hmtx_len : Int32,
+        cmap_sub_off : Int32,
+        cmap_end : Int32,
+        loca_off : Int32,
+        loca_len : Int32,
+        glyf_off : Int32,
+        glyf_len : Int32
+
+      private def self.parse_sfnt_face(bytes : Bytes, face_index : Int32 = 0) : ParsedTtfFace?
+        return nil if bytes.size < 12
+        sfnt_base = 0
+        if bytes.size >= 16 && bytes[0] == 116_u8 && bytes[1] == 116_u8 && bytes[2] == 99_u8 && bytes[3] == 102_u8 # "ttcf"
+          num_fonts = be_u32(bytes, 8).to_i
+          return nil if num_fonts <= 0 || 12 + num_fonts * 4 > bytes.size
+          f_idx = face_index.clamp(0, num_fonts - 1)
+          sfnt_base = be_u32(bytes, 12 + f_idx * 4).to_i
+          return nil if sfnt_base < 0 || sfnt_base + 12 > bytes.size
+        end
+
+        num_tables = be_u16(bytes, sfnt_base + 4).to_i
+        return nil if num_tables <= 0 || sfnt_base + 12 + num_tables * 16 > bytes.size
+
+        tables = {} of String => Tuple(Int32, Int32)
+        num_tables.times do |ti|
+          rec = sfnt_base + 12 + ti * 16
+          tag = String.new(bytes[rec, 4])
+          off = be_u32(bytes, rec + 8).to_i
+          len = be_u32(bytes, rec + 12).to_i
+          if off >= 0 && len > 0 && off + len <= bytes.size
+            tables[tag] = {off, len}
+          end
+        end
+
+        head_t = tables["head"]?
+        hhea_t = tables["hhea"]?
+        maxp_t = tables["maxp"]?
+        hmtx_t = tables["hmtx"]?
+        cmap_t = tables["cmap"]?
+        loca_t = tables["loca"]?
+        glyf_t = tables["glyf"]?
+        return nil unless head_t && hhea_t && maxp_t && hmtx_t && cmap_t && loca_t && glyf_t
+
+        head_off, head_len = head_t
+        hhea_off, hhea_len = hhea_t
+        maxp_off, maxp_len = maxp_t
+        hmtx_off, hmtx_len = hmtx_t
+        cmap_off, cmap_len = cmap_t
+        loca_off, loca_len = loca_t
+        glyf_off, glyf_len = glyf_t
+        return nil if head_len < 54 || hhea_len < 36 || maxp_len < 6
+
+        units_per_em = be_u16(bytes, head_off + 18).to_i
+        units_per_em = 1000 if units_per_em <= 0
+        loca_fmt = be_i16(bytes, head_off + 50).to_i
+        ascent_fu = be_i16(bytes, hhea_off + 4).to_i
+        descent_fu = be_i16(bytes, hhea_off + 6).to_i
+        line_gap_fu = be_i16(bytes, hhea_off + 8).to_i
+        num_hmetrics = be_u16(bytes, hhea_off + 34).to_i
+        num_glyphs = be_u16(bytes, maxp_off + 4).to_i
+        return nil if num_glyphs <= 0 || num_hmetrics <= 0
+
+        best_sub = select_best_cmap_subtable(bytes, cmap_off, cmap_len)
+        return nil if best_sub < 0
+
+        ParsedTtfFace.new(
+          bytes: bytes,
+          units_per_em: units_per_em,
+          loca_fmt: loca_fmt,
+          ascent_fu: ascent_fu > 0 ? ascent_fu : (units_per_em * 0.8).to_i,
+          descent_fu: descent_fu,
+          line_gap_fu: line_gap_fu,
+          num_hmetrics: num_hmetrics,
+          num_glyphs: num_glyphs,
+          hmtx_off: hmtx_off,
+          hmtx_len: hmtx_len,
+          cmap_sub_off: best_sub,
+          cmap_end: cmap_off + cmap_len,
+          loca_off: loca_off,
+          loca_len: loca_len,
+          glyf_off: glyf_off,
+          glyf_len: glyf_len
+        )
+      end
+
+      private def self.select_best_cmap_subtable(b : Bytes, cmap_off : Int32, cmap_len : Int32) : Int32
+        return -1 if cmap_len < 4
+        num_sub = be_u16(b, cmap_off + 2).to_i
+        best_sub_off = -1
+        best_rank = -1
+        num_sub.times do |si|
+          rec = cmap_off + 4 + si * 8
+          break if rec + 8 > cmap_off + cmap_len
+          plat = be_u16(b, rec).to_i
+          enc = be_u16(b, rec + 2).to_i
+          rel = be_u32(b, rec + 4).to_i
+          sub = cmap_off + rel
+          next if sub < cmap_off || sub + 6 > cmap_off + cmap_len
+          fmt = be_u16(b, sub).to_i
+          next unless fmt == 12 || fmt == 4 || fmt == 6 || fmt == 0
+          rank = case {plat, enc, fmt}
+                 when {3, 10, 12} then 100
+                 when {0, _, 12}  then 95
+                 when {3, 1, 4}   then 90
+                 when {0, _, 4}   then 85
+                 when {3, 0, 4}   then 80
+                 else                  fmt == 4 ? 70 : (fmt == 12 ? 75 : (fmt == 6 ? 40 : 20))
+                 end
+          if rank > best_rank
+            best_rank = rank
+            best_sub_off = sub
+          end
+        end
+        best_sub_off
+      end
+
+      # Builds a sorted set of Unicode codepoints from preset script tags and any corpus text.
+      def self.expand_unicode_codepoints(
+        presets : Array(Symbol) = [:ascii],
+        corpus : String = "",
+      ) : Array(Int32)
+        set = Set(Int32).new
+        (32..126).each { |c| set << c }
+        set << 0xFFFD # Unicode replacement character
+
+        presets.each do |tag|
+          case tag
+          when :ascii
+            (32..126).each { |c| set << c }
+          when :latin_ext, :latin1
+            (0x00A0..0x024F).each { |c| set << c }
+          when :punctuation, :symbols
+            (0x2010..0x203E).each { |c| set << c }
+            [0x2190, 0x2191, 0x2192, 0x2193, 0x25A0, 0x25B2, 0x25B6, 0x25BC, 0x25C0, 0x25CF, 0x2605, 0x2606, 0x266A, 0x266B].each { |c| set << c }
+          when :hiragana
+            (0x3041..0x309F).each { |c| set << c }
+          when :katakana
+            (0x30A0..0x30FF).each { |c| set << c }
+            (0x31F0..0x31FF).each { |c| set << c }
+          when :cjk_symbols, :cjk_punctuation
+            (0x3000..0x303F).each { |c| set << c }
+            (0xFF01..0xFF9F).each { |c| set << c }
+          when :jis_common
+            # Frequent Japanese Kanji starter range when no explicit corpus is supplied
+            (0x4E00..0x51FF).each { |c| set << c }
+          end
+        end
+
+        corpus.each_char do |ch|
+          ord = ch.ord
+          set << ord if ord >= 32 && ord != 0x7F && ord != 0xFEFF
+        end
+
+        set.to_a.sort!
+      end
+
+      # Rasterizes an arbitrary Unicode + CJK character set across a primary `.ttf`/`.ttc` font
+      # and optional `fallback_fonts`, packing glyphs into `1..max_pages` `PSMT8` pages (`CBF2`).
+      def self.import_unicode_ttf(
+        bytes : Bytes,
+        point_size : Int32 = 16,
+        name : String = "unicode_font",
+        presets : Array(Symbol) = [:ascii, :latin_ext, :punctuation, :hiragana, :katakana, :cjk_symbols],
+        corpus : String = "",
+        fallback_fonts : Array(Bytes) = [] of Bytes,
+        pixel_snap : Bool = false,
+        bold : Bool = false,
+        contrast_gamma : Float64 = 0.72,
+        max_page_dim : Int32 = 512,
+        max_pages : Int32 = 8,
+        face_index : Int32 = 0,
+      ) : BitmapFont
+        pt = point_size.clamp(6, 72)
+        faces = [] of ParsedTtfFace
+        if primary = parse_sfnt_face(bytes, face_index)
+          faces << primary
+        end
+        fallback_fonts.each do |fb|
+          if f = parse_sfnt_face(fb, 0)
+            faces << f
+          end
+        end
+        return bake_builtin_5x7(name, pt) if faces.empty?
+
+        lead = faces[0]
+        lead_scale = pt.to_f64 / lead.units_per_em.to_f64
+        baseline_px = (lead.ascent_fu.to_f64 * lead_scale).ceil.to_i
+        raw_line_h = ((lead.ascent_fu - lead.descent_fu + lead.line_gap_fu).to_f64 * lead_scale).ceil.to_i
+        line_height_px = ::Math.max(pt, raw_line_h)
+
+        codepoints = expand_unicode_codepoints(presets, corpus)
+        raster_glyphs = Array(RasterizedGlyph).new(codepoints.size)
+        sub_rows = pixel_snap ? 1 : 16
+
+        codepoints.each do |char_code|
+          if char_code == 32
+            adv_fu, _ = read_hmtx(lead.bytes, lead.hmtx_off, lead.hmtx_len, lead.num_hmetrics, 0)
+            gid_sp = lookup_cmap_subtable(lead.bytes, lead.cmap_sub_off, lead.cmap_end, 32)
+            if gid_sp > 0 && gid_sp < lead.num_glyphs
+              adv_fu, _ = read_hmtx(lead.bytes, lead.hmtx_off, lead.hmtx_len, lead.num_hmetrics, gid_sp)
+            end
+            x_adv = (adv_fu.to_f64 * lead_scale).round.to_i
+            x_adv = ::Math.max(2, pt // 3) if x_adv <= 0
+            raster_glyphs << RasterizedGlyph.new(32, 0, 0, 0, 0, x_adv, Bytes.empty)
+            next
+          elsif char_code == 0x3000 # Ideographic fullwidth space
+            raster_glyphs << RasterizedGlyph.new(0x3000, 0, 0, 0, 0, pt, Bytes.empty)
+            next
+          end
+
+          chosen_face : ParsedTtfFace? = nil
+          chosen_gid = 0
+          faces.each do |fc|
+            g = lookup_cmap_subtable(fc.bytes, fc.cmap_sub_off, fc.cmap_end, char_code)
+            if g == 0 && char_code < 256
+              g = lookup_cmap_subtable(fc.bytes, fc.cmap_sub_off, fc.cmap_end, 0xF000 + char_code)
+            end
+            if g <= 0 && char_code >= 97 && char_code <= 122
+              g = lookup_cmap_subtable(fc.bytes, fc.cmap_sub_off, fc.cmap_end, char_code - 32)
+            elsif g <= 0 && char_code >= 65 && char_code <= 90
+              g = lookup_cmap_subtable(fc.bytes, fc.cmap_sub_off, fc.cmap_end, char_code + 32)
+            end
+            if g > 0 && g < fc.num_glyphs
+              chosen_face = fc
+              chosen_gid = g
+              break
+            end
+          end
+
+          unless chosen_face
+            # Synthesize crisp toad/box for 0xFFFD if font lacks it; skip other missing non-ASCII glyphs
+            if char_code == 0xFFFD
+              bw = ::Math.max(6, pt - 2)
+              bh = ::Math.max(8, pt - 2)
+              box = Bytes.new(bw * bh, 0_u8)
+              bh.times do |by|
+                bw.times do |bx|
+                  if bx == 0 || bx == bw - 1 || by == 0 || by == bh - 1
+                    box[by * bw + bx] = 220_u8
+                  end
+                end
+              end
+              raster_glyphs << RasterizedGlyph.new(0xFFFD, bw, bh, 1, ::Math.max(0, baseline_px - bh), bw + 2, box)
+            end
+            next
+          end
+
+          fc = chosen_face.not_nil!
+          px_scale = pt.to_f64 / fc.units_per_em.to_f64
+          adv_fu, _ = read_hmtx(fc.bytes, fc.hmtx_off, fc.hmtx_len, fc.num_hmetrics, chosen_gid)
+          x_adv = (adv_fu.to_f64 * px_scale).round.to_i
+          x_adv = (char_code >= 0x3000 ? pt : ::Math.max(1, pt // 2)) if x_adv <= 0
+
+          contours = extract_glyph_contours(fc.bytes, fc.loca_off, fc.loca_len, fc.loca_fmt, fc.glyf_off, fc.glyf_len, fc.num_glyphs, chosen_gid, 0)
+          if contours.empty?
+            raster_glyphs << RasterizedGlyph.new(char_code, 0, 0, 0, 0, x_adv, Bytes.empty)
+            next
+          end
+
+          min_x = Float64::MAX
+          min_y = Float64::MAX
+          max_x = -Float64::MAX
+          max_y = -Float64::MAX
+          px_contours = contours.map do |ctr|
+            ctr.map do |(fx, fy)|
+              sx = fx * px_scale
+              sy = baseline_px.to_f64 - fy * px_scale
+              min_x = sx if sx < min_x
+              max_x = sx if sx > max_x
+              min_y = sy if sy < min_y
+              max_y = sy if sy > max_y
+              {sx, sy}
+            end
+          end
+
+          ix0 = min_x.floor.to_i
+          iy0 = min_y.floor.to_i
+          ix1 = max_x.ceil.to_i + (bold ? 1 : 0)
+          iy1 = max_y.ceil.to_i
+          gw = (ix1 - ix0).clamp(1, 128)
+          gh = (iy1 - iy0).clamp(1, 128)
+
+          bmp = rasterize_contours(px_contours, ix0, iy0, gw, gh, sub_rows, pixel_snap, bold, contrast_gamma)
+          eff_adv = bold ? (x_adv + 1) : x_adv
+          raster_glyphs << RasterizedGlyph.new(char_code, gw, gh, ix0, iy0, eff_adv, bmp)
+        end
+
+        pack_multipage_glyphs(name, pt, baseline_px, line_height_px, raster_glyphs, max_page_dim: max_page_dim, max_pages: max_pages)
+      end
 
       # Parses TrueType (`.ttf`) SFNT outlines in pure Crystal (with built-in 5x7 bitmap fallback for
       # outline-less SFNT stubs) and bakes an anti-aliased 8-bit `PSMT8` GS glyph atlas (`CBF1`).
@@ -310,33 +626,74 @@ module Citrine
         font
       end
 
-      # Serializes `BitmapFont` to Citrine Bitmap Font (`CBF1` `.cbf`) for PlayStation 2 GS upload.
-      # Version field encodes `0x0200 | (line_height & 0xFF)` when custom `line_height` is present
-      # while remaining 100% layout-compatible with `CBF1` v1 readers.
+      # Serializes `BitmapFont` to Citrine Bitmap Font (`CBF1` for single-page ASCII, `CBF2` for Unicode / multi-page)
+      # for PlayStation 2 GS upload.
       def self.export_cbf(font : BitmapFont) : Bytes
-        io = IO::Memory.new
-        io.write("CBF1".to_slice)
+        has_unicode = font.glyphs.each_key.any? { |code| code >= 128 }
+        is_multipage = font.pages.size > 1
+
+        if !has_unicode && !is_multipage
+          io = IO::Memory.new
+          io.write("CBF1".to_slice)
+          ver_u16 = (0x0200 | font.line_height.clamp(6, 255)).to_u16
+          io.write_bytes(ver_u16, IO::ByteFormat::LittleEndian)
+          io.write_bytes(font.size.to_u16, IO::ByteFormat::LittleEndian)
+          io.write_bytes(font.atlas_width.to_u16, IO::ByteFormat::LittleEndian)
+          io.write_bytes(font.atlas_height.to_u16, IO::ByteFormat::LittleEndian)
+          io.write_bytes(font.glyphs.size.to_u32, IO::ByteFormat::LittleEndian)
+
+          font.glyphs.each_value do |g|
+            io.write_bytes(g.char_code.to_u32, IO::ByteFormat::LittleEndian)
+            io.write_bytes(g.u0, IO::ByteFormat::LittleEndian)
+            io.write_bytes(g.v0, IO::ByteFormat::LittleEndian)
+            io.write_bytes(g.u1, IO::ByteFormat::LittleEndian)
+            io.write_bytes(g.v1, IO::ByteFormat::LittleEndian)
+            io.write_bytes(g.width.to_u16, IO::ByteFormat::LittleEndian)
+            io.write_bytes(g.height.to_u16, IO::ByteFormat::LittleEndian)
+            io.write_bytes(g.x_offset.to_i16, IO::ByteFormat::LittleEndian)
+            io.write_bytes(g.y_offset.to_i16, IO::ByteFormat::LittleEndian)
+            io.write_bytes(g.x_advance.to_u16, IO::ByteFormat::LittleEndian)
+          end
+
+          io.write(font.atlas_pixels)
+          return io.to_slice
+        end
+
+        # CBF2: Compact 20-byte integer-UV glyph records + 1..N PSMT8 atlas pages for Unicode & CJK!
+        sorted_glyphs = font.glyphs.values.sort_by(&.char_code)
+        page_cnt = ::Math.max(1, font.pages.size)
+        fw = font.atlas_width.to_f32
+        fh = font.atlas_height.to_f32
+
+        io = IO::Memory.new(20 + sorted_glyphs.size * 20 + page_cnt * font.atlas_width * font.atlas_height)
+        io.write("CBF2".to_slice)
         ver_u16 = (0x0200 | font.line_height.clamp(6, 255)).to_u16
         io.write_bytes(ver_u16, IO::ByteFormat::LittleEndian)
         io.write_bytes(font.size.to_u16, IO::ByteFormat::LittleEndian)
         io.write_bytes(font.atlas_width.to_u16, IO::ByteFormat::LittleEndian)
         io.write_bytes(font.atlas_height.to_u16, IO::ByteFormat::LittleEndian)
-        io.write_bytes(font.glyphs.size.to_u32, IO::ByteFormat::LittleEndian)
+        io.write_bytes(sorted_glyphs.size.to_u32, IO::ByteFormat::LittleEndian)
+        io.write_bytes(page_cnt.to_u16, IO::ByteFormat::LittleEndian)
+        io.write_bytes(font.base.clamp(0, 65535).to_u16, IO::ByteFormat::LittleEndian)
 
-        font.glyphs.each_value do |g|
+        sorted_glyphs.each do |g|
+          px_sx = g.sx >= 0 ? g.sx : (g.u0 * fw + 0.5_f32).to_i
+          px_sy = g.sy >= 0 ? g.sy : (g.v0 * fh + 0.5_f32).to_i
           io.write_bytes(g.char_code.to_u32, IO::ByteFormat::LittleEndian)
-          io.write_bytes(g.u0, IO::ByteFormat::LittleEndian)
-          io.write_bytes(g.v0, IO::ByteFormat::LittleEndian)
-          io.write_bytes(g.u1, IO::ByteFormat::LittleEndian)
-          io.write_bytes(g.v1, IO::ByteFormat::LittleEndian)
-          io.write_bytes(g.width.to_u16, IO::ByteFormat::LittleEndian)
-          io.write_bytes(g.height.to_u16, IO::ByteFormat::LittleEndian)
-          io.write_bytes(g.x_offset.to_i16, IO::ByteFormat::LittleEndian)
-          io.write_bytes(g.y_offset.to_i16, IO::ByteFormat::LittleEndian)
-          io.write_bytes(g.x_advance.to_u16, IO::ByteFormat::LittleEndian)
+          io.write_bytes(px_sx.clamp(0, 65535).to_u16, IO::ByteFormat::LittleEndian)
+          io.write_bytes(px_sy.clamp(0, 65535).to_u16, IO::ByteFormat::LittleEndian)
+          io.write_bytes(g.width.clamp(0, 65535).to_u16, IO::ByteFormat::LittleEndian)
+          io.write_bytes(g.height.clamp(0, 65535).to_u16, IO::ByteFormat::LittleEndian)
+          io.write_bytes(g.x_offset.clamp(-32768, 32767).to_i16, IO::ByteFormat::LittleEndian)
+          io.write_bytes(g.y_offset.clamp(-32768, 32767).to_i16, IO::ByteFormat::LittleEndian)
+          io.write_bytes(g.x_advance.clamp(0, 65535).to_u16, IO::ByteFormat::LittleEndian)
+          io.write_byte(g.page.clamp(0, page_cnt - 1).to_u8)
+          io.write_byte(1_u8)
         end
 
-        io.write(font.atlas_pixels)
+        font.pages.each do |pg|
+          io.write(pg)
+        end
         io.to_slice
       end
 
@@ -847,6 +1204,140 @@ module Citrine
         end
 
         bmp
+      end
+
+      private def self.pack_multipage_glyphs(
+        name : String,
+        pt : Int32,
+        baseline_px : Int32,
+        line_height_px : Int32,
+        glyphs : Array(RasterizedGlyph),
+        max_page_dim : Int32 = 512,
+        max_pages : Int32 = 8,
+      ) : BitmapFont
+        pad = 1
+        cap_dim = next_pow2(max_page_dim).clamp(128, 1024)
+        atlas_w = 256
+        atlas_h = 256
+
+        # First see if all glyphs fit onto a single page <= cap_dim x cap_dim
+        loop do
+          cx = 1
+          cy = 1
+          row_h = 0
+          fits = true
+          glyphs.each do |rg|
+            next if rg.width <= 0 || rg.height <= 0
+            if cx + rg.width + pad > atlas_w
+              cx = 1
+              cy += row_h + pad
+              row_h = 0
+            end
+            if cy + rg.height + pad > atlas_h || rg.width + 2 > atlas_w
+              fits = false
+              break
+            end
+            row_h = rg.height if rg.height > row_h
+            cx += rg.width + pad
+          end
+          break if fits
+          if atlas_w <= atlas_h && atlas_w < cap_dim
+            atlas_w <<= 1
+          elsif atlas_h < cap_dim
+            atlas_h <<= 1
+          else
+            break
+          end
+        end
+
+        # Dry-run multi-page count at (atlas_w x atlas_h)
+        req_pages = 1
+        cx = 1
+        cy = 1
+        row_h = 0
+        glyphs.each do |rg|
+          next if rg.width <= 0 || rg.height <= 0
+          if cx + rg.width + pad > atlas_w
+            cx = 1
+            cy += row_h + pad
+            row_h = 0
+          end
+          if cy + rg.height + pad > atlas_h
+            break if req_pages >= max_pages
+            req_pages += 1
+            cx = 1
+            cy = 1
+            row_h = 0
+          end
+          row_h = rg.height if rg.height > row_h
+          cx += rg.width + pad
+        end
+
+        font = BitmapFont.new(name, pt, atlas_w, atlas_h, page_count: req_pages)
+        font.base = baseline_px
+        font.line_height = line_height_px
+        fw = atlas_w.to_f32
+        fh = atlas_h.to_f32
+
+        cur_page = 0
+        cx = 1
+        cy = 1
+        row_h = 0
+
+        glyphs.each do |rg|
+          if rg.width <= 0 || rg.height <= 0
+            font.glyphs[rg.char_code] = GlyphMetric.new(
+              char_code: rg.char_code,
+              u0: 0.0_f32, v0: 0.0_f32, u1: 0.0_f32, v1: 0.0_f32,
+              width: 0, height: 0,
+              x_offset: rg.x_offset, y_offset: rg.y_offset,
+              x_advance: rg.x_advance,
+              page: 0, sx: 0, sy: 0
+            )
+            next
+          end
+
+          if cx + rg.width + pad > atlas_w
+            cx = 1
+            cy += row_h + pad
+            row_h = 0
+          end
+
+          if cy + rg.height + pad > atlas_h
+            next if cur_page + 1 >= req_pages
+            cur_page += 1
+            cx = 1
+            cy = 1
+            row_h = 0
+          end
+
+          pg_buf = font.pages[cur_page]
+          rg.height.times do |py|
+            rg.width.times do |px|
+              pg_buf[(cy + py) * atlas_w + (cx + px)] = rg.bitmap[py * rg.width + px]
+            end
+          end
+
+          font.glyphs[rg.char_code] = GlyphMetric.new(
+            char_code: rg.char_code,
+            u0: cx.to_f32 / fw,
+            v0: cy.to_f32 / fh,
+            u1: (cx + rg.width).to_f32 / fw,
+            v1: (cy + rg.height).to_f32 / fh,
+            width: rg.width,
+            height: rg.height,
+            x_offset: rg.x_offset,
+            y_offset: rg.y_offset,
+            x_advance: rg.x_advance,
+            page: cur_page,
+            sx: cx,
+            sy: cy
+          )
+          row_h = rg.height if rg.height > row_h
+          cx += rg.width + pad
+        end
+
+        font
       end
 
       private def self.pack_rasterized_glyphs(

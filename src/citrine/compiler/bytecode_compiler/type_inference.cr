@@ -637,7 +637,7 @@ module Citrine
         end
       elsif (obj_s.empty? || obj_s == "Citrine") && ["rtc_seed", "cpu_cycles", "cdvd_seek_entropy"].includes?(node.name)
         return "UInt32"
-      elsif (obj_s.empty? || obj_s == "Citrine") && ["draw_tex_batch_3d", "overlay_load", "overlay_unload", "overlay_call", "overlay_step", "overlay_draw", "overlay_active_id", "overlay_code_bytes", "overlay_rodata_bytes", "overlay_shared_state", "system_metric", "register_overlay", "fs_size", "fs_read_chunk", "set_video_mode", "get_video_mode", "video_mode", "get_fps"].includes?(node.name)
+      elsif (obj_s.empty? || obj_s == "Citrine") && ["draw_tex_batch_3d", "overlay_load", "overlay_unload", "overlay_call", "overlay_step", "overlay_draw", "overlay_active_id", "overlay_code_bytes", "overlay_rodata_bytes", "overlay_shared_state", "system_metric", "register_overlay", "fs_size", "fs_read_chunk", "read_file_sectors", "spu_stereo_ring", "video_decode_cvf2", "set_video_mode", "get_video_mode", "video_mode", "get_fps"].includes?(node.name)
         return "Int32"
       elsif (obj_s.empty? || obj_s == "Citrine") && node.name == "sound_duration"
         return "Float32"
@@ -905,17 +905,12 @@ module Citrine
           end
           return elem_t
         end
-        if recv_t == "Citrine::Audio::Album" || recv_t == "Album" || recv_t == "Audio::Album"
-          return "Track"
-        end
       when "to_unsafe"
         recv_t = infer_expr_type(node.obj, depth)
         if raw_e = raw_container_elem_type(recv_t)
           return "Pointer(#{raw_e})"
         end
         return "Pointer(UInt8)"
-      when "tracks"
-        return "Array(Track)"
       when "map"
         unless user_type_defines_method?(node.obj, node.name)
           if blk = node.block

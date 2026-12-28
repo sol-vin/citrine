@@ -147,6 +147,9 @@ module Citrine
     VideoFinished            =  93
     PauseVideo               =  94
     StopVideo                =  95
+    VideoDecodeCvf2          =  96
+    SpuStereoRing            =  97
+    ReadFileSectors          =  98
     Panic                    =  99
     DrawQuad                 = 100
     GLBegin                  = 101

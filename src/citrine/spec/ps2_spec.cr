@@ -1,6 +1,7 @@
 require "spec"
 require "../parser/dsl_parser"
 require "../compiler/bytecode_compiler"
+require "../compiler/tool_runner"
 require "../iso/elf_builder"
 require "../iso/iso_builder"
 require "../debugger/radare2_bridge"
@@ -404,6 +405,7 @@ module Citrine
         end
 
         ISO::DiscManifest.reset!
+        ToolRunner.reset_session!
         parser = DslParser.new(@target_file || "test.cr")
         prog = parser.parse(src)
         compiler = BytecodeCompiler.new(@target_file || "test.cr")
@@ -530,27 +532,61 @@ module Citrine
         temp_iso = "tmp_spec_#{@name.gsub(/[^a-zA-Z0-9_]/, "_")}_#{unique_suffix}.iso"
 
         extra_files = @custom_iso_files.dup
+        extra_file_paths = Hash(String, String).new
         audio_tracks = [] of String
+
+        # Ingest all compile-time tool / DiscManifest data files as disk-backed paths
+        ISO::DiscManifest.current.data_files.each do |asset|
+          tname = asset.target_name
+          spath = asset.source_path
+          if File.exists?(spath) && !extra_files.has_key?(tname)
+            extra_file_paths[tname] ||= spath
+          end
+        end
 
         if tf = @target_file
           target_dir = File.dirname(tf)
           if Dir.exists?(target_dir)
             Dir.glob(File.join(target_dir, "*.cbt").gsub('\\', '/')).each do |f|
-              extra_files[File.basename(f)] = File.read(f).to_slice
+              b = File.basename(f)
+              extra_file_paths[b] ||= f unless extra_files.has_key?(b)
             end
             Dir.glob(File.join(target_dir, "*.vag").gsub('\\', '/')).each do |f|
-              extra_files[File.basename(f)] = File.read(f).to_slice
+              b = File.basename(f)
+              extra_file_paths[b] ||= f unless extra_files.has_key?(b)
             end
             Dir.glob(File.join(target_dir, "*.cas").gsub('\\', '/')).each do |f|
-              extra_files[File.basename(f)] = File.read(f).to_slice
+              b = File.basename(f)
+              extra_file_paths[b] ||= f unless extra_files.has_key?(b)
             end
             assets_sub = File.join(target_dir, "assets")
             if Dir.exists?(assets_sub)
               abs_assets = File.expand_path(assets_sub).gsub('\\', '/').rstrip('/')
+              cache_root = File.join(target_dir, ".citrine", "cache")
               Dir.glob("#{abs_assets}/**/*").each do |f|
                 next if File.directory?(f)
                 rel = f.gsub('\\', '/')[(abs_assets.size + 1)..-1]
-                extra_files[rel] ||= File.read(f).to_slice
+                ext = File.extname(rel).downcase
+                stem_rel = rel[0...(rel.size - ext.size)]
+                # Prefer cached converted runtime formats (.cbt/.cbm/.vag/.cbf/.cvf) if present, and skip raw multi-MB .ttf/.ttc source fonts if not converted
+                mapped_cand = case ext
+                              when ".bmp", ".png", ".jpg", ".jpeg" then {"#{stem_rel}.cbt", File.join(cache_root, "#{stem_rel}.cbt")}
+                              when ".obj", ".glb", ".gltf"         then {"#{stem_rel}.cbm", File.join(cache_root, "#{stem_rel}.cbm")}
+                              when ".wav"                          then {"#{stem_rel}.vag", File.join(cache_root, "#{stem_rel}.vag")}
+                              when ".ttf", ".ttc", ".otf", ".fnt"  then {"#{stem_rel}.cbf", File.join(cache_root, "#{stem_rel}.cbf")}
+                              when ".mp4", ".mkv", ".avi", ".mov"  then {"#{stem_rel}.cvf", File.join(cache_root, "#{stem_rel}.cvf")}
+                              else                                      nil
+                              end
+                if mc = mapped_cand
+                  if File.exists?(mc[1])
+                    extra_file_paths[mc[0]] ||= mc[1] unless extra_files.has_key?(mc[0])
+                    next
+                  elsif ext == ".ttf" || ext == ".ttc" || ext == ".otf"
+                    # Skip raw multi-MB TrueType font sources when handled by a compile-time tool
+                    next if !ISO::DiscManifest.current.data_files.empty?
+                  end
+                end
+                extra_file_paths[rel] ||= f unless extra_files.has_key?(rel)
               end
               @pack_extra = true
             end
@@ -577,7 +613,16 @@ module Citrine
                                   nil
                                 end
 
-        IsoBuilder.build(temp_iso, bytes, extra_files: extra_files, input_schedule: @input_schedule, audio_tracks: audio_tracks, boot_screen: effective_boot_screen, pack_extra: @pack_extra)
+        IsoBuilder.build(
+          temp_iso,
+          bytes,
+          extra_files: extra_files,
+          input_schedule: @input_schedule,
+          audio_tracks: audio_tracks,
+          boot_screen: effective_boot_screen,
+          pack_extra: @pack_extra,
+          extra_file_paths: extra_file_paths
+        )
 
         bridge = Debugger::Pcsx2Bridge.new
         lines = [] of String

@@ -20,6 +20,10 @@ module Citrine
     property active_context_name : String?
     property boot_screen : Bool = true
     property scratch_only_structs : Set(String) = Set(String).new
+    property project_dir : String
+    property shared_macros : Hash(String, Crystal::Macro) = {} of String => Crystal::Macro
+    property shared_macro_origins : Hash(String, String) = {} of String => String
+    property scanned_macro_files : Set(String) = Set(String).new
 
     def initialize(@filename : String? = nil)
       @defs = {} of String => Crystal::Def
@@ -34,6 +38,7 @@ module Citrine
       @vm_contexts = {} of String => VmContextDef
       @active_context_name = nil
       @boot_screen = true
+      @project_dir = @filename ? File.dirname(File.expand_path(@filename.not_nil!)) : Dir.current
     end
   end
 
@@ -65,7 +70,13 @@ module Citrine
         )
       end
 
-      expander = MacroExpander.new(@filename)
+      expander = MacroExpander.new(
+        @filename,
+        project_dir: program.project_dir,
+        macros: program.shared_macros,
+        macro_origins: program.shared_macro_origins,
+        scanned_macro_files: program.scanned_macro_files
+      )
       ast = expander.expand(ast)
 
       process_node(ast, program)
@@ -320,8 +331,8 @@ module Citrine
           return
         end
         program.top_level_nodes << node if namespace.empty?
-      when Crystal::Nop
-        # Skip empty
+      when Crystal::Nop, Crystal::Macro
+        # Skip empty or expanded compile-time macro definitions
       else
         program.top_level_nodes << node if namespace.empty?
       end

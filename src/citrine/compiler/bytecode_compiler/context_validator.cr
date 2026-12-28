@@ -258,7 +258,7 @@ module Citrine
     BUILTIN_VALUE_STRUCTS = Set{
       "Vector2", "Vector3", "Vector4", "Matrix4", "MatrixState", "Quaternion",
       "BoundingBox", "Color", "Rect", "Rectangle", "RasterConfig", "BlendConfig",
-      "Transform", "Transform2D", "Style", "AABB", "Album", "Track",
+      "Transform", "Transform2D", "Style", "AABB",
       "Texture", "Sprite", "Palette", "Sound", "Camera3D", "Camera2D",
     }
 

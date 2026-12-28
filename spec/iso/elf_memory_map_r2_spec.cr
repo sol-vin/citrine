@@ -14,12 +14,13 @@ private def require_r2_or_skip
   pending! "Skipped radare2 ELF memory-map audit (radare2 not installed on PATH)"
 end
 
-private def build_and_audit_elf(name : String, source : String, boot_screen : Bool = false) : Tuple(String, Citrine::Debugger::Radare2Bridge::MemoryMapAudit)
+private def build_and_audit_elf(name : String, source : String, boot_screen : Bool = false, filename : String? = nil) : Tuple(String, Citrine::Debugger::Radare2Bridge::MemoryMapAudit)
   require_r2_or_skip
   Citrine::ISO::DiscManifest.reset!
-  parser = Citrine::DslParser.new("#{name}.cr")
+  eff_file = filename || "#{name}.cr"
+  parser = Citrine::DslParser.new(eff_file)
   prog = parser.parse(source)
-  compiler = Citrine::BytecodeCompiler.new("#{name}.cr")
+  compiler = Citrine::BytecodeCompiler.new(eff_file)
   cbc = compiler.compile(prog)
 
   elf_path = File.join(Dir.tempdir, "citrine_elf_r2_spec_#{name}_#{Process.pid}_#{Random.rand(1000..9999)}.elf")
@@ -132,7 +133,7 @@ describe "Citrine PS2 ELF Memory Map & radare2 Layout Verification Protocol" do
     ["01_hello_world", "10_cd_player", "14_creative_coding", "18_3d_models_and_materials", "20_crystal_vanguard_shmup", "21_gta_streaming_and_fmv"].each do |ex_dir|
       src_path = "examples/#{ex_dir}/main.cr"
       next unless File.exists?(src_path)
-      elf_path, audit = build_and_audit_elf(ex_dir, File.read(src_path), boot_screen: false)
+      elf_path, audit = build_and_audit_elf(ex_dir, File.read(src_path), boot_screen: false, filename: src_path)
       begin
         audit.errors.should be_empty
         audit.valid.should be_true

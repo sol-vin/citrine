@@ -341,23 +341,45 @@ module Citrine
           emitter.jr(RA)
           emitter.addiu(SP, SP, 48)
         when "Citrine_AudioPlayLbaStream"
-          # A0 = start_lba, A1 = num_banks, A2 = pitch_reg -> V0 = 1
+          # A0 = start_lba (28-bit), A1 = num_banks (28-bit), A2 = pitch_reg | ((flags | 0x8000) << 16) -> V0 = 1
           emitter.addiu(SP, SP, -32)
           emitter.sw(RA, 28, SP)
-          emitter.sw(S0, 24, SP)
-          emitter.sw(S1, 20, SP)
+          emitter.sw(S0, 24, SP) # num_banks
+          emitter.sw(S1, 20, SP) # pitch_reg
+          emitter.sw(S2, 16, SP) # flags
 
-          emitter.andi(S0, A1, 0x3FFF)
-          emitter.bgtz(S0, "apls_b_ok")
+          emitter.li(T1, 0x0FFFFFFF_u32)
+          emitter.and_(S0, A1, T1)
+          emitter.bnez(S0, "apls_b_ok")
           emitter.nop
           emitter.ori(S0, ZERO, 1)
           emitter.label("apls_b_ok")
+
           emitter.andi(S1, A2, 0x3FFF)
           emitter.bgtz(S1, "apls_p_ok")
           emitter.nop
           emitter.ori(S1, ZERO, 0x0800) # 24 kHz default
           emitter.label("apls_p_ok")
 
+          emitter.srl(T0, A2, 16)
+          emitter.beqz(T0, "apls_def_flags")
+          emitter.nop
+          emitter.andi(S2, T0, 0x3FFF)
+          emitter.j("apls_flags_ok")
+          emitter.nop
+          emitter.label("apls_def_flags")
+          emitter.ori(S2, ZERO, 1) # default: loop=1, mono=0
+          # Estimate sample_rate = (pitch_reg * 48000) >> 12 into 0x002B0138 when called directly without CasHeader
+          emitter.lui(T0, PERIPH_UPPER)
+          emitter.li(T2, 48_000)
+          emitter.multu(S1, T2)
+          emitter.mflo(T3)
+          emitter.srl(T3, T3, 12)
+          emitter.sw(T3, 0x0138, T0)
+          emitter.li(T4, 28_672)
+          emitter.sw(T4, 0x013C, T0)
+
+          emitter.label("apls_flags_ok")
           # Update vfs_last_optical_lba at 0x002B010C so VFS knows laser head is at stream start!
           emitter.lui(T0, PERIPH_UPPER)
           emitter.sw(A0, 0x010C, T0)
@@ -369,14 +391,20 @@ module Citrine
           emitter.or_(A0, A0, T2)
           emitter.call("Citrine_SendSoundCmd")
 
-          # Cmd 7: 0x70000000 | (pitch_reg << 14) | num_banks
-          emitter.sll(T0, S1, 14)
-          emitter.or_(A0, T0, S0)
+          # Cmd 8: 0x80000000 | (num_banks & 0x0FFFFFFF) (28-bit bank count!)
+          emitter.lui(T2, 0x8000)
+          emitter.or_(A0, S0, T2)
+          emitter.call("Citrine_SendSoundCmd")
+
+          # Cmd 7: 0x70000000 | ((flags & 0x3FFF) << 14) | (pitch_reg & 0x3FFF)
+          emitter.sll(T0, S2, 14)
+          emitter.or_(A0, T0, S1)
           emitter.lui(T2, 0x7000)
           emitter.or_(A0, A0, T2)
           emitter.call("Citrine_SendSoundCmd")
 
           emitter.ori(V0, ZERO, 1)
+          emitter.lw(S2, 16, SP)
           emitter.lw(S1, 20, SP)
           emitter.lw(S0, 24, SP)
           emitter.lw(RA, 28, SP)
@@ -694,7 +722,7 @@ module Citrine
           emitter.j("psnd_ret")
           emitter.nop
 
-          # 2. Check if A0 >= 0x00100000 (String pointer: "track01.cas" or arbitrary VFS .cas path!)
+          # 2. Check if A0 >= 0x00100000 (String pointer: arbitrary VFS .cas path or legacy "trackXX.cas")
           emitter.label("psnd_chk_str")
           emitter.lui(T0, 0x0010)
           emitter.sltu(T1, A0, T0)
@@ -702,11 +730,90 @@ module Citrine
           emitter.nop
           emitter.move(S0, A0)
 
-          # Check legacy "trackXX.cas" pattern ('t','r','a','c','k' + 2 digits at +5, +6)
-          emitter.lbu(T0, 0, S0); emitter.ori(T0, T0, 0x20); emitter.ori(T1, ZERO, 0x74); emitter.bne(T0, T1, "psnd_vfs_cas"); emitter.nop
-          emitter.lbu(T0, 1, S0); emitter.ori(T0, T0, 0x20); emitter.ori(T1, ZERO, 0x72); emitter.bne(T0, T1, "psnd_vfs_cas"); emitter.nop
-          emitter.lbu(T2, 5, S0); emitter.addiu(T2, T2, -0x30); emitter.sltiu(T4, T2, 10); emitter.beqz(T4, "psnd_vfs_cas"); emitter.nop
-          emitter.lbu(T3, 6, S0); emitter.addiu(T3, T3, -0x30); emitter.sltiu(T4, T3, 10); emitter.beqz(T4, "psnd_vfs_cas"); emitter.nop
+          # Always try VFS (`DISC.TOC`) resolution + 32B `CAS\1` header inspection FIRST so multi-album discs
+          # (>13 tracks), stereo `.cas` files, and 6-hour+ streams use full 28-bit LBA & bank metadata!
+          emitter.label("psnd_vfs_cas")
+          emitter.move(A0, S0)
+          emitter.call("cio_vfs_resolve")
+          emitter.beqz(V0, "psnd_legacy_track_pat")
+          emitter.nop
+          emitter.move(S1, V0) # disc_lba
+          emitter.move(S2, V1) # byte_size (unsigned 32-bit)
+
+          # Read 32B CAS\1 header at disc_lba into SP + 16..47
+          emitter.move(A0, S1)
+          emitter.move(A1, ZERO)
+          emitter.addiu(A2, SP, 16)
+          emitter.ori(A3, ZERO, 32)
+          emitter.call("cio_cdvd_read_bytes")
+          emitter.slti(T0, V0, 24)
+          emitter.bnez(T0, "psnd_legacy_track_pat")
+          emitter.nop
+
+          # Read flags (+6), sample_rate (+8), pitch_reg (+12), total_blocks (+20) from CAS\1 header at 16(SP)
+          emitter.lhu(T4, 22, SP) # flags (bit 0 = loop, bit 1 = stereo)
+          emitter.lw(T5, 24, SP)  # sample_rate (u32)
+          emitter.lhu(T6, 28, SP) # pitch_reg (u16)
+          emitter.lw(T7, 36, SP)  # total_blocks (u32)
+
+          # Store active stream sample_rate (0x002B0138) & samples_per_bank (0x002B013C: 14336 stereo / 28672 mono)
+          emitter.lui(T0, PERIPH_UPPER)
+          emitter.bgtz(T5, "psnd_sr_valid")
+          emitter.nop
+          emitter.li(T5, 24_000)
+          emitter.label("psnd_sr_valid")
+          emitter.sw(T5, 0x0138, T0)
+          emitter.andi(T1, T4, 2)
+          emitter.bnez(T1, "psnd_spb_stereo")
+          emitter.nop
+          emitter.li(T2, 28_672)
+          emitter.j("psnd_spb_store")
+          emitter.nop
+          emitter.label("psnd_spb_stereo")
+          emitter.li(T2, 14_336)
+          emitter.label("psnd_spb_store")
+          emitter.sw(T2, 0x013C, T0)
+
+          # Compute unsigned 28-bit num_banks from total_blocks (+20) or unsigned byte_size (S2):
+          emitter.beqz(T7, "psnd_banks_from_size")
+          emitter.nop
+          emitter.addiu(T1, T7, 1023)
+          emitter.srl(A1, T1, 10) # (total_blocks + 1023) >> 10
+          emitter.j("psnd_banks_ready")
+          emitter.nop
+
+          emitter.label("psnd_banks_from_size")
+          emitter.li(T0, 2049)
+          emitter.sltu(T1, S2, T0)
+          emitter.beqz(T1, "psnd_cas_sz_ok")
+          emitter.nop
+          emitter.ori(T1, ZERO, 16384)
+          emitter.j("psnd_cas_sz_div")
+          emitter.nop
+          emitter.label("psnd_cas_sz_ok")
+          emitter.addiu(T1, S2, -2048)
+          emitter.label("psnd_cas_sz_div")
+          emitter.li(T2, 16383)
+          emitter.addu(T1, T1, T2)
+          emitter.srl(A1, T1, 14)
+
+          emitter.label("psnd_banks_ready")
+          # Pack ((flags | 0x8000) << 16) | pitch_reg into A2
+          emitter.ori(T4, T4, 0x8000)
+          emitter.sll(T4, T4, 16)
+          emitter.andi(T6, T6, 0x3FFF)
+          emitter.or_(A2, T4, T6)
+          emitter.addiu(A0, S1, 1) # ADPCM banks start at disc_lba + 1
+          emitter.call("Citrine_AudioPlayLbaStream")
+          emitter.j("psnd_ret")
+          emitter.nop
+
+          # Fallback for legacy "trackXX.cas" static table when DISC.TOC is absent:
+          emitter.label("psnd_legacy_track_pat")
+          emitter.lbu(T0, 0, S0); emitter.ori(T0, T0, 0x20); emitter.ori(T1, ZERO, 0x74); emitter.bne(T0, T1, "psnd_fail"); emitter.nop
+          emitter.lbu(T0, 1, S0); emitter.ori(T0, T0, 0x20); emitter.ori(T1, ZERO, 0x72); emitter.bne(T0, T1, "psnd_fail"); emitter.nop
+          emitter.lbu(T2, 5, S0); emitter.addiu(T2, T2, -0x30); emitter.sltiu(T4, T2, 10); emitter.beqz(T4, "psnd_fail"); emitter.nop
+          emitter.lbu(T3, 6, S0); emitter.addiu(T3, T3, -0x30); emitter.sltiu(T4, T3, 10); emitter.beqz(T4, "psnd_fail"); emitter.nop
           emitter.li(T4, 10)
           emitter.mult(T2, T4)
           emitter.mflo(T2)
@@ -716,39 +823,6 @@ module Citrine
           emitter.nop
           emitter.move(A0, ZERO)
           emitter.j("cdda_map_track")
-          emitter.nop
-
-          # Arbitrary path .cas streaming via VFS + CasHeader!
-          emitter.label("psnd_vfs_cas")
-          emitter.move(A0, S0)
-          emitter.call("cio_vfs_resolve")
-          emitter.beqz(V0, "psnd_fail")
-          emitter.nop
-          emitter.move(S1, V0) # disc_lba
-          emitter.move(S2, V1) # byte_size
-
-          # Read 32B CAS\1 header at disc_lba into SP + 16..47
-          emitter.move(A0, S1)
-          emitter.move(A1, ZERO)
-          emitter.addiu(A2, SP, 16)
-          emitter.ori(A3, ZERO, 32)
-          emitter.call("cio_cdvd_read_bytes")
-          emitter.slti(T0, V0, 16)
-          emitter.bnez(T0, "psnd_fail")
-          emitter.nop
-
-          emitter.lhu(A2, 28, SP) # pitch_reg at CasHeader +12 (16 + 12 = 28(SP))
-          emitter.addiu(T1, S2, -2048)
-          emitter.bgtz(T1, "psnd_cas_sz_ok")
-          emitter.nop
-          emitter.ori(T1, ZERO, 32768)
-          emitter.label("psnd_cas_sz_ok")
-          emitter.li(T2, 16383)
-          emitter.addu(T1, T1, T2)
-          emitter.srl(A1, T1, 14)  # num_banks = ceil(adpcm_bytes / 16384) (CasConfig 8-sector 16 KB banks!)
-          emitter.addiu(A0, S1, 1) # ADPCM starts at disc_lba + 1!
-          emitter.call("Citrine_AudioPlayLbaStream")
-          emitter.j("psnd_ret")
           emitter.nop
 
           emitter.label("cdda_idx_check")
@@ -836,14 +910,18 @@ module Citrine
           emitter.jr(RA)
           emitter.addiu(SP, SP, 32)
         when "Citrine_AudioSeekStream"
-          # A0 = seconds (Int32 or IEEE-754 Float32) or pre-encoded bank cmd (0x00020000..0x0002FFFF)
+          # A0 = seconds (Int32 or IEEE-754 Float32) or pre-encoded bank cmd (0x0002XXXX / 0x9XXXXXXX)
           emitter.addiu(SP, SP, -32)
           emitter.sw(RA, 28, SP)
           emitter.sw(A0, 24, SP)
 
-          # Check if A0 is already a pre-encoded 0x0002XXXX bank seek command: (A0 >> 16) == 2
+          # Check if A0 is already a pre-encoded 0x0002XXXX or 0x9XXXXXXX bank seek command:
           emitter.srl(T0, A0, 16)
           emitter.ori(T1, ZERO, 2)
+          emitter.beq(T0, T1, "seek_play_entry")
+          emitter.nop
+          emitter.srl(T0, A0, 28)
+          emitter.ori(T1, ZERO, 9)
           emitter.beq(T0, T1, "seek_play_entry")
           emitter.nop
 
@@ -856,37 +934,64 @@ module Citrine
           emitter.beqz(T4, "seek_from_f32")
           emitter.nop
 
-          # Integer seconds -> milliseconds in T3 (clamping negative to 0)
-          emitter.blez(A0, "seek_zero_ms")
+          # Integer seconds -> F1 (Float32 seconds >= 0.0)
+          emitter.blez(A0, "seek_zero_f32")
           emitter.nop
-          emitter.li(T2, 1000)
-          emitter.mult(A0, T2)
-          emitter.mflo(T3)
-          emitter.j("seek_calc_bank")
+          emitter.mtc1(A0, F1)
+          emitter.cvt_s_w(F1, F1)
+          emitter.j("seek_calc_bank_f32")
           emitter.nop
 
           emitter.label("seek_from_f32")
-          emitter.bltz(A0, "seek_zero_ms")
+          emitter.bltz(A0, "seek_zero_f32")
           emitter.nop
           emitter.mtc1(A0, F1)
+          emitter.j("seek_calc_bank_f32")
+          emitter.nop
+
+          emitter.label("seek_zero_f32")
+          emitter.mtc1(ZERO, F1)
+
+          emitter.label("seek_calc_bank_f32")
+          # Use exact active stream sample_rate (0x002B0138) & samples_per_bank (0x002B013C) when available:
+          emitter.lui(T0, PERIPH_UPPER)
+          emitter.lw(T2, 0x0138, T0) # sample_rate
+          emitter.lw(T3, 0x013C, T0) # samples_per_bank (14336 stereo / 28672 mono)
+          emitter.blez(T2, "seek_fallback_dur")
+          emitter.nop
+          emitter.blez(T3, "seek_fallback_dur")
+          emitter.nop
+          emitter.mtc1(T2, F2)
+          emitter.cvt_s_w(F2, F2)
+          emitter.mtc1(T3, F3)
+          emitter.cvt_s_w(F3, F3)
+          emitter.mul_s(F1, F1, F2)
+          emitter.div_s_fpu(F1, F1, F3)
+          emitter.cvt_w_s(F1, F1)
+          emitter.mfc1(T1, F1)
+          emitter.j("seek_pack_cmd28")
+          emitter.nop
+
+          emitter.label("seek_fallback_dur")
+          seek_bank_dur = profile.try(&.bank_dur_ms) || 1195_u32
           emitter.li(T2, 0x447A0000_u32) # 1000.0_f32
           emitter.mtc1(T2, F2)
           emitter.mul_s(F1, F1, F2)
+          emitter.li(T3, seek_bank_dur.to_i)
+          emitter.mtc1(T3, F3)
+          emitter.cvt_s_w(F3, F3)
+          emitter.div_s_fpu(F1, F1, F3)
           emitter.cvt_w_s(F1, F1)
-          emitter.mfc1(T3, F1)
-          emitter.bgez(T3, "seek_calc_bank")
+          emitter.mfc1(T1, F1)
+
+          emitter.label("seek_pack_cmd28")
+          emitter.bgez(T1, "seek_bank_nonneg")
           emitter.nop
-
-          emitter.label("seek_zero_ms")
-          emitter.move(T3, ZERO)
-
-          emitter.label("seek_calc_bank")
-          seek_bank_dur = profile.try(&.bank_dur_ms) || 1195_u32
-          emitter.li(T2, seek_bank_dur.to_i)
-          emitter.divu(T3, T2)
-          emitter.mflo(T1)
-          emitter.andi(T1, T1, 0xFFFF)
-          emitter.lui(A0, 0x0002)
+          emitter.move(T1, ZERO)
+          emitter.label("seek_bank_nonneg")
+          emitter.li(T2, 0x0FFFFFFF_u32)
+          emitter.and_(T1, T1, T2)
+          emitter.lui(A0, 0x9000) # 28-bit bank seek command 0x9XXXXXXX
           emitter.or_(A0, A0, T1)
 
           emitter.label("seek_play_entry")
@@ -950,6 +1055,413 @@ module Citrine
           emitter.lw(RA, 28, SP)
           emitter.jr(RA)
           emitter.addiu(SP, SP, 32)
+        when "Citrine_SpuStereoRing"
+          # Continuous Hardware SPU2 Stereo ADPCM Ring & SD_VA_NAX Master Sample Clock (Voices 22+23, 0x0C000/0x10000)
+          # A0 = op (0=STOP, 1=START_RESET, 2=PAUSE, 3=RESUME, 4=SET_VOL, 5=PUSH_AND_QUERY)
+          # A1 = arg0, A2 = arg1, A3 = left_ptr, 16(SP) = right_ptr, 20(SP) = out_state_ptr
+          # Returns V0 = played_blocks (or 0 on failure)
+          emitter.addiu(SP, SP, -64)
+          emitter.sw(RA, 60, SP)
+          emitter.sw(S0, 56, SP) # op
+          emitter.sw(S1, 52, SP) # arg0
+          emitter.sw(S2, 48, SP) # arg1
+          emitter.sw(S3, 44, SP) # left_ptr
+          emitter.sw(S4, 40, SP) # right_ptr
+          emitter.sw(S5, 36, SP) # out_state_ptr
+          emitter.sw(S6, 32, SP) # staging base 0x002B5000
+
+          emitter.move(S0, A0)
+          emitter.move(S1, A1)
+          emitter.move(S2, A2)
+          emitter.move(S3, A3)
+          emitter.lw(S4, 80, SP) # caller 16(SP) = right_ptr
+          emitter.lw(S5, 84, SP) # caller 20(SP) = out_state_ptr
+
+          emitter.call("cio_ensure_cio")
+          emitter.beqz(V0, "sring_ee_fail")
+          emitter.nop
+
+          emitter.lui(T0, PERIPH_UPPER)
+          emitter.addiu(S6, T0, 0x5000) # 0x002B5000 (9 KB 16B-aligned staging workspace)
+          emitter.sw(S0, 0, S6)
+          emitter.sw(S1, 4, S6)
+          emitter.sw(S2, 8, S6)
+          emitter.ori(T1, ZERO, 0x3800)
+          emitter.sw(T1, 12, S6)
+          emitter.ori(A3, ZERO, 64) # default ssize = 64
+
+          emitter.ori(T2, ZERO, 5)
+          emitter.bne(S0, T2, "sring_ee_rpc")
+          emitter.nop
+          emitter.blez(S1, "sring_ee_rpc")
+          emitter.nop
+          emitter.sltiu(T2, S1, 257)
+          emitter.bnez(T2, "sring_ee_cnt_ok")
+          emitter.nop
+          emitter.ori(S1, ZERO, 256)
+          emitter.sw(S1, 4, S6)
+          emitter.label("sring_ee_cnt_ok")
+
+          # Copy Left ADPCM slice (S1 * 16 bytes) from S3 -> S6 + 0x40 (word loop when 4B aligned)
+          emitter.lui(T2, 0x0010)
+          emitter.sltu(T3, S3, T2)
+          emitter.bnez(T3, "sring_ee_fail")
+          emitter.nop
+          emitter.sll(T4, S1, 4) # chan_bytes = blocks * 16
+          emitter.addiu(T5, S6, 0x40)
+          emitter.move(T6, S3)
+          emitter.move(T7, T4)
+          emitter.label("sring_cp_l")
+          emitter.blez(T7, "sring_cp_l_done")
+          emitter.nop
+          emitter.lw(T8, 0, T6)
+          emitter.sw(T8, 0, T5)
+          emitter.addiu(T6, T6, 4)
+          emitter.addiu(T5, T5, 4)
+          emitter.addiu(T7, T7, -4)
+          emitter.j("sring_cp_l")
+          emitter.nop
+          emitter.label("sring_cp_l_done")
+          emitter.addiu(A3, T4, 64) # ssize = 64 + chan_bytes
+
+          emitter.beqz(S2, "sring_ee_rpc") # mono: only Left payload needed
+          emitter.nop
+          emitter.sltu(T3, S4, T2)
+          emitter.bnez(T3, "sring_ee_mono_fb")
+          emitter.nop
+          emitter.move(T6, S4)
+          emitter.move(T7, T4)
+          emitter.label("sring_cp_r")
+          emitter.blez(T7, "sring_cp_r_done")
+          emitter.nop
+          emitter.lw(T8, 0, T6)
+          emitter.sw(T8, 0, T5)
+          emitter.addiu(T6, T6, 4)
+          emitter.addiu(T5, T5, 4)
+          emitter.addiu(T7, T7, -4)
+          emitter.j("sring_cp_r")
+          emitter.nop
+          emitter.label("sring_cp_r_done")
+          emitter.sll(T4, T4, 1)
+          emitter.addiu(A3, T4, 64) # ssize = 64 + 2 * chan_bytes
+          emitter.j("sring_ee_rpc")
+          emitter.nop
+
+          emitter.label("sring_ee_mono_fb")
+          emitter.sw(ZERO, 8, S6) # fallback to mono duplication if right_ptr is null
+
+          emitter.label("sring_ee_rpc")
+          emitter.lui(T0, PERIPH_UPPER)
+          emitter.addiu(A0, T0, 0x0280) # cd_cio
+          emitter.ori(A1, ZERO, CitrineIoIrxBuilder::CMD_SPU2_STEREO_RING)
+          emitter.move(A2, S6)
+          emitter.sw(S6, 16, SP)
+          emitter.ori(T1, ZERO, 16)
+          emitter.sw(T1, 20, SP)
+          emitter.call("cio_sif_call")
+
+          # Copy 16B state [status, total_played, buffered_blocks, wr_block] to S5 if >= 0x00100000
+          emitter.lui(T0, 0x0010)
+          emitter.sltu(T1, S5, T0)
+          emitter.bnez(T1, "sring_ee_ret_played")
+          emitter.nop
+          emitter.lw(T2, 0, S6); emitter.sw(T2, 0, S5)
+          emitter.lw(T2, 4, S6); emitter.sw(T2, 4, S5)
+          emitter.lw(T2, 8, S6); emitter.sw(T2, 8, S5)
+          emitter.lw(T2, 12, S6); emitter.sw(T2, 12, S5)
+          emitter.label("sring_ee_ret_played")
+          emitter.lw(V0, 4, S6) # return total_played_blocks!
+          emitter.j("sring_ee_ret")
+          emitter.nop
+
+          emitter.label("sring_ee_fail")
+          emitter.move(V0, ZERO)
+          emitter.label("sring_ee_ret")
+          emitter.lw(S6, 32, SP)
+          emitter.lw(S5, 36, SP)
+          emitter.lw(S4, 40, SP)
+          emitter.lw(S3, 44, SP)
+          emitter.lw(S2, 48, SP)
+          emitter.lw(S1, 52, SP)
+          emitter.lw(S0, 56, SP)
+          emitter.lw(RA, 60, SP)
+          emitter.jr(RA)
+          emitter.addiu(SP, SP, 64)
+        when "Citrine_VideoDecodeCvf2"
+          # Native 300 MHz MIPS R5900 SWAR 4x4 Block Video Decoder (`PSMCT16` RGB5551)
+          # A0 = canvas_ptr (16B-aligned u16[w*h]), A1 = width, A2 = height, A3 = payload_ptr, 16(SP) = payload_len -> V0 = 1/0
+          # Block tags (2 bits/block): 00=SKIP (0B), 01=FLAT (2B), 10=CCC4 (8B SWAR 4-color), 11=RAW16 (32B lossless)
+          emitter.addiu(SP, SP, -64)
+          emitter.sw(RA, 60, SP)
+          emitter.sw(S0, 56, SP) # row_base_ptr
+          emitter.sw(S1, 52, SP) # bw (width >> 2)
+          emitter.sw(S2, 48, SP) # bh_rem
+          emitter.sw(S3, 44, SP) # tag_ptr
+          emitter.sw(S4, 40, SP) # data_ptr
+          emitter.sw(S5, 36, SP) # stride_bytes (width * 2)
+          emitter.sw(S6, 32, SP) # b_idx
+          emitter.sw(S7, 28, SP) # bx_rem
+
+          emitter.lw(T0, 80, SP) # caller 16(SP) = payload_len
+          emitter.blez(T0, "cvf2d_fail")
+          emitter.nop
+          emitter.blez(A1, "cvf2d_fail")
+          emitter.nop
+          emitter.blez(A2, "cvf2d_fail")
+          emitter.nop
+          emitter.lui(T1, 0x0010)
+          emitter.sltu(T2, A0, T1)
+          emitter.bnez(T2, "cvf2d_fail")
+          emitter.nop
+          emitter.sltu(T2, A3, T1)
+          emitter.bnez(T2, "cvf2d_fail")
+          emitter.nop
+
+          emitter.move(S0, A0)    # row_base_ptr = canvas_ptr
+          emitter.srl(S1, A1, 2)  # bw = width >> 2
+          emitter.srl(S2, A2, 2)  # bh = height >> 2
+          emitter.sll(S5, A1, 1)  # stride_bytes = width * 2
+          emitter.multu(S1, S2)
+          emitter.mflo(T3)        # total_blocks = bw * bh
+          # tag_bytes = ((total_blocks + 15) >> 4) << 2
+          emitter.addiu(T4, T3, 15)
+          emitter.srl(T4, T4, 4)
+          emitter.sll(T4, T4, 2)
+          emitter.move(S3, A3)        # tag_ptr = payload_ptr
+          emitter.addu(S4, A3, T4)    # data_ptr = payload_ptr + tag_bytes
+          emitter.move(S6, ZERO)      # b_idx = 0
+
+          emitter.label("cvf2d_by_loop")
+          emitter.blez(S2, "cvf2d_ok")
+          emitter.nop
+          emitter.move(T9, S0)        # cur_blk_ptr = row_base_ptr
+          emitter.move(S7, S1)        # bx_rem = bw
+
+          emitter.label("cvf2d_bx_loop")
+          emitter.blez(S7, "cvf2d_next_by")
+          emitter.nop
+
+          # Extract 2-bit tag = (tag_ptr[b_idx >> 2] >> ((b_idx & 3) << 1)) & 3
+          emitter.srl(T0, S6, 2)
+          emitter.addu(T0, S3, T0)
+          emitter.lbu(T1, 0, T0)
+          emitter.andi(T2, S6, 3)
+          emitter.sll(T2, T2, 1)
+          emitter.srlv(T1, T1, T2)
+          emitter.andi(T1, T1, 3)
+
+          # tag == 0: SKIP (0 bytes)
+          emitter.beqz(T1, "cvf2d_adv_blk")
+          emitter.nop
+
+          # tag == 1: FLAT (2 bytes -> fill 4x4 u16 with single color)
+          emitter.ori(T2, ZERO, 1)
+          emitter.bne(T1, T2, "cvf2d_chk_ccc4")
+          emitter.nop
+          emitter.lhu(T0, 0, S4)
+          emitter.addiu(S4, S4, 2)
+          emitter.sll(T2, T0, 16)
+          emitter.or_(T0, T0, T2) # T0 = (c << 16) | c
+          emitter.move(T3, T9)
+          emitter.sw(T0, 0, T3); emitter.sw(T0, 4, T3); emitter.addu(T3, T3, S5)
+          emitter.sw(T0, 0, T3); emitter.sw(T0, 4, T3); emitter.addu(T3, T3, S5)
+          emitter.sw(T0, 0, T3); emitter.sw(T0, 4, T3); emitter.addu(T3, T3, S5)
+          emitter.sw(T0, 0, T3); emitter.sw(T0, 4, T3)
+          emitter.j("cvf2d_adv_blk")
+          emitter.nop
+
+          # tag == 2: CCC4 (8 bytes: c0_u16, c1_u16, idx_lo_u16, idx_hi_u16)
+          emitter.label("cvf2d_chk_ccc4")
+          emitter.ori(T2, ZERO, 2)
+          emitter.bne(T1, T2, "cvf2d_raw16")
+          emitter.nop
+
+          emitter.lhu(T0, 0, S4) # c0
+          emitter.lhu(T1, 2, S4) # c1
+          # Store pal[0] = c0 at 0(SP), pal[3] = c1 at 6(SP)
+          emitter.sh(T0, 0, SP)
+          emitter.sh(T1, 6, SP)
+
+          # SWAR interpolation for pal[1] = (3*c0 + c1 + round)>>2 and pal[2] = (c0 + 3*c1 + round)>>2
+          emitter.ori(T8, ZERO, 0x7C1F)
+          emitter.and_(T2, T0, T8) # rb0
+          emitter.and_(T3, T1, T8) # rb1
+          emitter.ori(T4, ZERO, 0x03E0)
+          emitter.and_(T5, T0, T4) # g0
+          emitter.and_(T6, T1, T4) # g1
+
+          # pal[1] -> 2(SP)
+          emitter.sll(T7, T2, 1)
+          emitter.addu(T7, T7, T2) # 3 * rb0
+          emitter.addu(T7, T7, T3)
+          emitter.addiu(T7, T7, 0x0802)
+          emitter.srl(T7, T7, 2)
+          emitter.and_(T7, T7, T8) # rb_p1
+
+          emitter.sll(A0, T5, 1)
+          emitter.addu(A0, A0, T5) # 3 * g0
+          emitter.addu(A0, A0, T6)
+          emitter.addiu(A0, A0, 0x0040)
+          emitter.srl(A0, A0, 2)
+          emitter.andi(A0, A0, 0x03E0) # g_p1
+          emitter.or_(T7, T7, A0)
+          emitter.ori(T7, T7, 0x8000)
+          emitter.sh(T7, 2, SP)
+
+          # pal[2] -> 4(SP)
+          emitter.sll(T7, T3, 1)
+          emitter.addu(T7, T7, T3) # 3 * rb1
+          emitter.addu(T7, T7, T2)
+          emitter.addiu(T7, T7, 0x0802)
+          emitter.srl(T7, T7, 2)
+          emitter.and_(T7, T7, T8) # rb_p2
+
+          emitter.sll(A0, T6, 1)
+          emitter.addu(A0, A0, T6) # 3 * g1
+          emitter.addu(A0, A0, T5)
+          emitter.addiu(A0, A0, 0x0040)
+          emitter.srl(A0, A0, 2)
+          emitter.andi(A0, A0, 0x03E0) # g_p2
+          emitter.or_(T7, T7, A0)
+          emitter.ori(T7, T7, 0x8000)
+          emitter.sh(T7, 4, SP)
+
+          # Load 32-bit index word via two 2B-aligned lhu loads
+          emitter.lhu(T0, 4, S4)
+          emitter.lhu(T1, 6, S4)
+          emitter.addiu(S4, S4, 8)
+          emitter.sll(T1, T1, 16)
+          emitter.or_(T0, T0, T1) # T0 = 16 x 2-bit indices (rows 0..3)
+
+          emitter.move(T3, T9)
+          emitter.ori(T4, ZERO, 4)
+          emitter.label("cvf2d_ccc_row")
+          emitter.andi(T1, T0, 3); emitter.sll(T1, T1, 1); emitter.addu(T1, SP, T1); emitter.lhu(T5, 0, T1)
+          emitter.srl(T0, T0, 2)
+          emitter.andi(T1, T0, 3); emitter.sll(T1, T1, 1); emitter.addu(T1, SP, T1); emitter.lhu(T6, 0, T1)
+          emitter.srl(T0, T0, 2)
+          emitter.sll(T6, T6, 16); emitter.or_(T5, T5, T6); emitter.sw(T5, 0, T3)
+
+          emitter.andi(T1, T0, 3); emitter.sll(T1, T1, 1); emitter.addu(T1, SP, T1); emitter.lhu(T5, 0, T1)
+          emitter.srl(T0, T0, 2)
+          emitter.andi(T1, T0, 3); emitter.sll(T1, T1, 1); emitter.addu(T1, SP, T1); emitter.lhu(T6, 0, T1)
+          emitter.srl(T0, T0, 2)
+          emitter.sll(T6, T6, 16); emitter.or_(T5, T5, T6); emitter.sw(T5, 4, T3)
+
+          emitter.addu(T3, T3, S5)
+          emitter.addiu(T4, T4, -1)
+          emitter.bgtz(T4, "cvf2d_ccc_row")
+          emitter.nop
+          emitter.j("cvf2d_adv_blk")
+          emitter.nop
+
+          # tag == 3: RAW16 (32 bytes = 16 exact u16 pixels, read via 2B-safe lhu pairs)
+          emitter.label("cvf2d_raw16")
+          emitter.move(T3, T9)
+          emitter.ori(T4, ZERO, 4)
+          emitter.label("cvf2d_raw_row")
+          emitter.lhu(T5, 0, S4); emitter.lhu(T6, 2, S4); emitter.sll(T6, T6, 16); emitter.or_(T5, T5, T6); emitter.sw(T5, 0, T3)
+          emitter.lhu(T5, 4, S4); emitter.lhu(T6, 6, S4); emitter.sll(T6, T6, 16); emitter.or_(T5, T5, T6); emitter.sw(T5, 4, T3)
+          emitter.addiu(S4, S4, 8)
+          emitter.addu(T3, T3, S5)
+          emitter.addiu(T4, T4, -1)
+          emitter.bgtz(T4, "cvf2d_raw_row")
+          emitter.nop
+
+          emitter.label("cvf2d_adv_blk")
+          emitter.addiu(T9, T9, 8)  # next 4x4 block (+4 u16 = +8 bytes)
+          emitter.addiu(S6, S6, 1)  # b_idx += 1
+          emitter.addiu(S7, S7, -1) # bx_rem -= 1
+          emitter.j("cvf2d_bx_loop")
+          emitter.nop
+
+          emitter.label("cvf2d_next_by")
+          emitter.sll(T0, S5, 2)    # 4 * stride_bytes
+          emitter.addu(S0, S0, T0)  # row_base_ptr += 4 rows
+          emitter.addiu(S2, S2, -1)
+          emitter.j("cvf2d_by_loop")
+          emitter.nop
+
+          emitter.label("cvf2d_ok")
+          emitter.ori(V0, ZERO, 1)
+          emitter.j("cvf2d_ret")
+          emitter.nop
+          emitter.label("cvf2d_fail")
+          emitter.move(V0, ZERO)
+          emitter.label("cvf2d_ret")
+          emitter.lw(S7, 28, SP)
+          emitter.lw(S6, 32, SP)
+          emitter.lw(S5, 36, SP)
+          emitter.lw(S4, 40, SP)
+          emitter.lw(S3, 44, SP)
+          emitter.lw(S2, 48, SP)
+          emitter.lw(S1, 52, SP)
+          emitter.lw(S0, 56, SP)
+          emitter.lw(RA, 60, SP)
+          emitter.jr(RA)
+          emitter.addiu(SP, SP, 64)
+        when "Citrine_ReadFileSectors"
+          # Sector-addressed (2,048B/sector) random-access reader safe past 2 GiB / 4 GiB DVD boundaries!
+          # A0 = path_str, A1 = sector_offset, A2 = sector_count, A3 = dst_ptr -> V0 = sectors_read
+          emitter.addiu(SP, SP, -48)
+          emitter.sw(RA, 44, SP)
+          emitter.sw(S0, 40, SP) # path_str
+          emitter.sw(S1, 36, SP) # sector_offset
+          emitter.sw(S2, 32, SP) # sector_count
+          emitter.sw(S3, 28, SP) # dst_ptr
+
+          emitter.blez(A2, "rfsec_zero")
+          emitter.nop
+          emitter.bltz(A1, "rfsec_zero")
+          emitter.nop
+          emitter.move(S0, A0)
+          emitter.move(S1, A1)
+          emitter.move(S2, A2)
+          emitter.move(S3, A3)
+
+          # Check HDD install cache first; if absent, try DISC.TOC optical LBA resolution!
+          emitter.call("cio_try_hdd_cache")
+          emitter.bnez(V0, "rfsec_chunk_fb")
+          emitter.nop
+          emitter.move(A0, S0)
+          emitter.call("cio_vfs_resolve")
+          emitter.beqz(V0, "rfsec_chunk_fb")
+          emitter.nop
+
+          # Fast optical LBA path (safe up to 8.79 TB!): lba = disc_lba + sector_offset
+          emitter.addu(A0, V0, S1)
+          emitter.move(A1, ZERO)
+          emitter.move(A2, S3)
+          emitter.sll(A3, S2, 11)
+          emitter.call("cio_cdvd_read_bytes")
+          emitter.srl(V0, V0, 11)
+          emitter.j("rfsec_ret")
+          emitter.nop
+
+          # Fallback for host:/hdd0:/mass: when DISC.TOC does not own path
+          emitter.label("rfsec_chunk_fb")
+          emitter.move(A0, S0)
+          emitter.sll(A1, S1, 11)
+          emitter.move(A2, S3)
+          emitter.sll(A3, S2, 11)
+          emitter.call("Citrine_FsReadChunk")
+          emitter.blez(V0, "rfsec_zero")
+          emitter.nop
+          emitter.addiu(V0, V0, 2047)
+          emitter.srl(V0, V0, 11)
+          emitter.j("rfsec_ret")
+          emitter.nop
+
+          emitter.label("rfsec_zero")
+          emitter.move(V0, ZERO)
+          emitter.label("rfsec_ret")
+          emitter.lw(S3, 28, SP)
+          emitter.lw(S2, 32, SP)
+          emitter.lw(S1, 36, SP)
+          emitter.lw(S0, 40, SP)
+          emitter.lw(RA, 44, SP)
+          emitter.jr(RA)
+          emitter.addiu(SP, SP, 48)
         else
           return false
         end

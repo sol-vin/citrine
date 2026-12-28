@@ -1,5 +1,6 @@
 require "file_utils"
 require "../compiler/bytecode_compiler"
+require "../compiler/tool_runner"
 require "../parser/dsl_parser"
 require "../iso/iso_builder"
 require "../iso/elf_builder"
@@ -64,11 +65,9 @@ module Citrine
     end
 
     def compile_game(source_path : String, output_cbc_path : String, release : Bool = false) : BytecodeCompiler
-      # Reset disc manifest for clean build session
+      # Reset disc manifest and compile-time tool session ID for clean build session
       Citrine::ISO::DiscManifest.reset!
-
-      src_dir = File.dirname(source_path)
-      auto_prepare_assets(src_dir)
+      Citrine::ToolRunner.reset_session!
 
       source = File.read(source_path)
       parser = DslParser.new(filename: source_path)
@@ -89,116 +88,31 @@ module Citrine
       compiler
     end
 
-    def auto_prepare_assets(src_dir : String)
-      album_dir = File.join(src_dir, "album")
-      return unless Dir.exists?(album_dir)
-
-      metadata_file = File.join(src_dir, "album_metadata.json")
-      track02_file = File.join(src_dir, "track02.raw")
-      audio_exts = [".ogg", ".mp3", ".wav", ".flac", ".m4a"]
-
-      album_audio_files = Dir.children(album_dir).select do |f|
-        audio_exts.includes?(File.extname(f).downcase)
-      end
-
-      # 1. Check if cover needs conversion (cover.jpg/png -> cover.cbt)
-      ["cover.jpg", "cover.png", "folder.jpg", "cover.jpeg"].each do |cname|
-        cpath = File.join(album_dir, cname)
-        out_cbt = File.join(src_dir, "cover.cbt")
-        if File.exists?(cpath)
-          cbt_stale = !File.exists?(out_cbt) || (File.info(cpath).modification_time > File.info(out_cbt).modification_time)
-          if cbt_stale
-            puts "[Citrine Media] Auto-converting album cover #{cpath} -> #{out_cbt} (GS CLUT8)..."
-            Importers::FluoriteMedia.convert_texture(cpath, out_cbt, Importers::FluoriteMedia::TextureConfig.new(width: 128, height: 128, clut_bits: 8))
-          end
-          break
-        end
-      end
-
-      # 2. Check if modern .cas streaming tracks are present
-      has_cas = Dir.children(src_dir).any? { |f| f =~ /^track\d+\.cas$/i }
-      if has_cas
-        # Prune any stale legacy .vag preview clips
-        Dir.children(src_dir).select { |f| f =~ /^track\d+\.vag$/i }.each do |f|
-          File.delete(File.join(src_dir, f)) rescue nil
-        end
-        # Prune any stale legacy raw CD-DA tracks and cue sheets
-        Dir.children(src_dir).select { |f| f =~ /^track\d+\.raw$/i || f.ends_with?(".cue") }.each do |f|
-          File.delete(File.join(src_dir, f)) rescue nil
-        end
-        return
-      end
-
-      # 3. Check if CD-DA album tracks need transcoding
-      needs_import = false
-      if !File.exists?(metadata_file) || !File.exists?(track02_file)
-        needs_import = true
-      else
-        meta_mtime = File.info(metadata_file).modification_time
-        if album_audio_files.any? { |f| File.info(File.join(album_dir, f)).modification_time > meta_mtime }
-          needs_import = true
-        else
-          begin
-            meta_json = JSON.parse(File.read(metadata_file)).as_a
-            needs_import = (meta_json.size != album_audio_files.size)
-          rescue
-            needs_import = true
-          end
-        end
-      end
-
-      if needs_import
-        puts "[Citrine Media] Auto-importing CD-DA album tracks from #{album_dir}..."
-        # Clean up old raw track files
-        Dir.children(src_dir).select { |f| f =~ /^track\d+\.raw$/i }.each do |f|
-          File.delete(File.join(src_dir, f)) rescue nil
-        end
-        # Delete old track*.vag so SPU2 tracks get regenerated
-        Dir.children(src_dir).select { |f| f =~ /^track\d+\.vag$/i }.each do |f|
-          File.delete(File.join(src_dir, f)) rescue nil
-        end
-
-        Importers::FluoriteMedia.import_album(album_dir, src_dir) { |msg| puts "[Citrine Media] #{msg}" }
-      end
-
-      # 4. Check if album track VAGs need conversion (for SPU2 playback)
-      album_audio_files.sort.each_with_index do |audio_file, idx|
-        tnum = sprintf("%02d", idx + 1)
-        track_vag = File.join(src_dir, "track#{tnum}.vag")
-        audio_path = File.join(album_dir, audio_file)
-        vag_stale = !File.exists?(track_vag) ||
-                    (File.info(audio_path).modification_time > File.info(track_vag).modification_time) ||
-                    (File.size(track_vag) < 200_000 && File.size(audio_path) > 500_000)
-        if vag_stale
-          puts "[Citrine Media] Auto-converting album track #{idx + 1} #{audio_path} -> #{track_vag} (SPU2 4-bit ADPCM)..."
-          Importers::FluoriteMedia.convert_audio(
-            audio_path,
-            track_vag,
-            Importers::FluoriteMedia::AudioConfig.new(sample_rate: 22050, loop_audio: true, duration_seconds: nil)
-          )
-        end
-      end
-    end
-
-    def build_iso(cbc_path : String, output_iso_path : String, extra_files : Hash(String, Bytes) = {} of String => Bytes, audio_tracks : Array(String) = [] of String, loose : Bool = false) : String
+    def build_iso(
+      cbc_path : String,
+      output_iso_path : String,
+      extra_files : Hash(String, Bytes) = {} of String => Bytes,
+      audio_tracks : Array(String) = [] of String,
+      loose : Bool = false,
+      extra_file_paths : Hash(String, String) = {} of String => String,
+    ) : String
       cbc_data = File.read(cbc_path).to_slice
       src_dir = File.dirname(cbc_path)
-      auto_prepare_assets(src_dir)
       Citrine::ISO::DiscManifest.current.pack_by_default = false if loose
 
-      # 1. Ingest all data assets registered via Citrine DiscManifest
+      # 1. Ingest all data assets registered via Citrine DiscManifest as disk-backed file paths (zero multi-GB RAM slurp!)
       Citrine::ISO::DiscManifest.current.data_files.each do |asset|
         tname = asset.target_name
         spath = asset.source_path
-        if File.exists?(spath)
-          extra_files[tname] ||= File.read(spath).to_slice
+        if File.exists?(spath) && !extra_files.has_key?(tname)
+          extra_file_paths[tname] ||= spath
         end
       end
 
       # 2. Recursively discover & incrementally import `assets/**/*` into `.citrine/cache/`
       assets_dir = File.join(src_dir, "assets")
       if Dir.exists?(assets_dir)
-        ingest_project_assets_dir(src_dir, assets_dir, extra_files)
+        ingest_project_assets_dir(src_dir, assets_dir, extra_files, extra_file_paths)
       end
 
       # 3. Auto-discover root-level project assets in src_dir (cbt, cbm, cbf, cvf, pak, vag, cas, json, fnt, mesh)
@@ -207,16 +121,17 @@ module Citrine
           next if child == "SYSTEM.CNF" || child.ends_with?(".elf") || child.ends_with?(".cbc") || child.ends_with?(".iso") || child.ends_with?(".cue") || child.ends_with?(".cr")
           ext = File.extname(child).downcase
           if [".vag", ".cas", ".cbt", ".cbm", ".cbf", ".cvf", ".pak", ".json", ".fnt", ".mesh"].includes?(ext)
-            next if extra_files.keys.any? { |k| k.downcase == child.downcase }
+            next if extra_files.keys.any? { |k| k.downcase == child.downcase } || extra_file_paths.keys.any? { |k| k.downcase == child.downcase }
             cpath = File.join(src_dir, child)
             if File.file?(cpath)
-              extra_files[child] ||= File.read(cpath).to_slice
+              extra_file_paths[child] ||= cpath
             end
           end
         end
       end
 
       has_cas = extra_files.keys.any? { |k| k.downcase.ends_with?(".cas") } ||
+                extra_file_paths.keys.any? { |k| k.downcase.ends_with?(".cas") } ||
                 (Dir.exists?(src_dir) && Dir.children(src_dir).any? { |f| f =~ /^track\d+\.cas$/i })
 
       vag_files = if has_cas
@@ -279,17 +194,31 @@ module Citrine
 
       vag_files.each do |vag_file|
         base = File.basename(vag_file)
-        extra_files[base] ||= File.read(vag_file).to_slice
+        extra_file_paths[base] ||= vag_file unless extra_files.has_key?(base)
       end
 
-      IsoBuilder.build(output_iso_path, cbc_data, elf_data, extra_files, audio_tracks: tracks, vag_bytes: first_vag_data, vag_tracks: all_vag_data)
+      IsoBuilder.build(
+        output_iso_path,
+        cbc_data,
+        elf_data,
+        extra_files,
+        audio_tracks: tracks,
+        vag_bytes: first_vag_data,
+        vag_tracks: all_vag_data,
+        extra_file_paths: extra_file_paths
+      )
       output_iso_path
     end
 
     # Recursively scans `assets_dir`, incrementally converting source formats (.bmp/.png/.jpg -> .cbt,
     # .obj/.glb/.gltf -> .cbm, .wav -> .vag, .ttf/.fnt -> .cbf) into `.citrine/cache/` and registering
-    # `"assets/<rel_path>"` in `extra_files` for pack-by-default `.PAK` / `DiscLayoutPlanner` placement.
-    private def ingest_project_assets_dir(src_dir : String, assets_dir : String, extra_files : Hash(String, Bytes))
+    # `"assets/<rel_path>"` in `extra_file_paths` for pack-by-default `.PAK` / `DiscLayoutPlanner` placement.
+    private def ingest_project_assets_dir(
+      src_dir : String,
+      assets_dir : String,
+      extra_files : Hash(String, Bytes),
+      extra_file_paths : Hash(String, String) = {} of String => String,
+    )
       cache_root = File.join(src_dir, ".citrine", "cache")
       abs_assets = File.expand_path(assets_dir).gsub('\\', '/').rstrip('/')
 
@@ -308,7 +237,7 @@ module Citrine
             tex = Importers::ImageImporter.to_psmt8(Importers::ImageImporter.import_bmp(File.read(full_file).to_slice))
             File.write(cached, tex.to_cbt)
           end
-          extra_files["assets/#{stem_rel}.cbt"] ||= File.read(cached).to_slice
+          extra_file_paths["assets/#{stem_rel}.cbt"] ||= cached unless extra_files.has_key?("assets/#{stem_rel}.cbt")
         when ".png", ".jpg", ".jpeg"
           cached = File.join(cache_root, "#{stem_rel}.cbt")
           if cache_stale?(full_file, cached)
@@ -320,7 +249,9 @@ module Citrine
               File.write(cached, tex.to_cbt)
             end
           end
-          extra_files["assets/#{stem_rel}.cbt"] ||= File.read(cached).to_slice if File.exists?(cached)
+          if File.exists?(cached) && !extra_files.has_key?("assets/#{stem_rel}.cbt")
+            extra_file_paths["assets/#{stem_rel}.cbt"] ||= cached
+          end
         when ".obj", ".glb", ".gltf"
           cached = File.join(cache_root, "#{stem_rel}.cbm")
           if cache_stale?(full_file, cached)
@@ -332,7 +263,7 @@ module Citrine
                     end
             File.write(cached, Importers::MeshImporter.export_cbm2(model))
           end
-          extra_files["assets/#{stem_rel}.cbm"] ||= File.read(cached).to_slice
+          extra_file_paths["assets/#{stem_rel}.cbm"] ||= cached unless extra_files.has_key?("assets/#{stem_rel}.cbm")
         when ".wav"
           cached = File.join(cache_root, "#{stem_rel}.vag")
           if cache_stale?(full_file, cached)
@@ -340,7 +271,7 @@ module Citrine
             snd = Importers::SoundImporter.import_wav(File.read(full_file).to_slice)
             File.write(cached, snd.to_vag(File.basename(stem_rel)))
           end
-          extra_files["assets/#{stem_rel}.vag"] ||= File.read(cached).to_slice
+          extra_file_paths["assets/#{stem_rel}.vag"] ||= cached unless extra_files.has_key?("assets/#{stem_rel}.vag")
         when ".ttf", ".otf", ".fnt"
           cached = File.join(cache_root, "#{stem_rel}.cbf")
           if cache_stale?(full_file, cached)
@@ -348,16 +279,18 @@ module Citrine
             fnt = ext == ".fnt" ? Importers::FontImporter.import_fnt(File.read(full_file), File.basename(stem_rel)) : Importers::FontImporter.import_ttf(File.read(full_file).to_slice, 16, File.basename(stem_rel))
             File.write(cached, fnt.to_cbf)
           end
-          extra_files["assets/#{stem_rel}.cbf"] ||= File.read(cached).to_slice
+          extra_file_paths["assets/#{stem_rel}.cbf"] ||= cached unless extra_files.has_key?("assets/#{stem_rel}.cbf")
         when ".mp4", ".mkv", ".avi", ".mov", ".webm"
           cached = File.join(cache_root, "#{stem_rel}.cvf")
           if cache_stale?(full_file, cached) && Importers::FluoriteMedia.ffmpeg_installed?
             FileUtils.mkdir_p(File.dirname(cached))
             Importers::FluoriteMedia.convert_to_cvf(full_file, cached) rescue nil
           end
-          extra_files["assets/#{stem_rel}.cvf"] ||= File.read(cached).to_slice if File.exists?(cached)
+          if File.exists?(cached) && !extra_files.has_key?("assets/#{stem_rel}.cvf")
+            extra_file_paths["assets/#{stem_rel}.cvf"] ||= cached
+          end
         else
-          extra_files["assets/#{rel_in_assets}"] ||= File.read(full_file).to_slice
+          extra_file_paths["assets/#{rel_in_assets}"] ||= full_file unless extra_files.has_key?("assets/#{rel_in_assets}")
         end
       end
     end

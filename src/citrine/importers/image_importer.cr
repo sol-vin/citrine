@@ -124,38 +124,20 @@ module Citrine
       end
 
       # Converts a 32-bit RGBA texture to 8-bit paletted (PSMT8) saving 75% VRAM!
+      # Uses adaptive Median-Cut 256-color quantization so black (0,0,0), white (255,255,255),
+      # and smooth gradients never collide on a single bucket or overwrite palette entries.
       def self.to_psmt8(texture : TextureAsset) : TextureAsset
         return texture if texture.format == GSColorFormat::PSMT8
-
-        # Build 256-color palette (RGBA32)
-        # Index 0 is reserved for transparent pixels (A = 0)
-        palette = Bytes.new(256 * 4, 0_u8)
-        indices = Bytes.new(texture.width * texture.height, 0_u8)
-
-        # Color quantization / indexing with transparency preservation
-        (texture.width * texture.height).times do |i|
-          r = texture.pixels[i * 4]
-          g = texture.pixels[i * 4 + 1]
-          b = texture.pixels[i * 4 + 2]
-          a = texture.pixels[i * 4 + 3]
-
-          if a < 32_u8
-            indices[i] = 0_u8
-          else
-            # Map opaque colors to palette index 1..255 (3 bits R, 3 bits G, 2 bits B)
-            raw_idx = ((r.to_u32 >> 5) << 5) | ((g.to_u32 >> 5) << 2) | (b.to_u32 >> 6)
-            palette_idx = ((raw_idx % 255) + 1).to_u8
-            indices[i] = palette_idx
-
-            pal_offset = palette_idx.to_i * 4
-            palette[pal_offset] = r
-            palette[pal_offset + 1] = g
-            palette[pal_offset + 2] = b
-            palette[pal_offset + 3] = a
-          end
-        end
-
-        TextureAsset.new(texture.width, texture.height, GSColorFormat::PSMT8, indices, palette)
+        expected = texture.width * texture.height * 4
+        rgba = if texture.pixels.size >= expected
+                 texture.pixels[0, expected]
+               else
+                 padded = Bytes.new(expected, 0_u8)
+                 padded[0, texture.pixels.size].copy_from(texture.pixels)
+                 padded
+               end
+        pal_tex, _ = TextureConditioner.quantize_psmt8_adaptive(rgba, texture.width, texture.height, alpha_cutout: false)
+        pal_tex
       end
 
       def self.to_paletted_8bit(texture : TextureAsset) : TextureAsset
@@ -187,3 +169,5 @@ module Citrine
     end
   end
 end
+
+require "./texture_conditioner"

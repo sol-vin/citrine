@@ -5,7 +5,8 @@ module Citrine
   module ISO
     # Plans physical 2,048-byte sector placement on PlayStation 2 CD-ROM and 4.70 GB DVD-ROM media.
     # Implements:
-    # - Pack-by-default (`ASSETS.PAK`) for `assets/**/*`
+    # - Disk-backed `PayloadSource` streaming for multi-gigabyte 4.70 GB DVD images (<100 MB host RAM)
+    # - Pack-by-default (`ASSETS.PAK`) for small static `assets/**/*` while keeping `.cas`/`.cvf` streams loose unless zoned
     # - Zone-specific `.PAK` containers (`Citrine.disc_layout { zone :downtown ... }`)
     # - GTA-style physical spatial duplication (`replicate "shared/..."`) across multiple zones
     # - Zero-gap `side_by_side` physical LBA adjacency to prevent optical head seeks
@@ -13,10 +14,92 @@ module Citrine
       DVD_MAX_SECTORS = 2_295_104_u64 # 4.70 GB single-layer PS2 DVD-ROM
       CD_MAX_SECTORS  =   333_000_u64 # ~681 MB PS2 CD-ROM
 
+      struct PayloadSource
+        getter memory_bytes : Bytes?
+        getter file_path : String?
+        getter byte_size : UInt64
+
+        def self.from_bytes(bytes : Bytes) : PayloadSource
+          new(bytes, nil, bytes.size.to_u64)
+        end
+
+        def self.from_file(path : String) : PayloadSource
+          sz = File.exists?(path) ? File.size(path).to_u64 : 0_u64
+          new(nil, path, sz)
+        end
+
+        def initialize(@memory_bytes : Bytes?, @file_path : String?, @byte_size : UInt64)
+        end
+
+        def size : UInt64
+          @byte_size
+        end
+
+        def empty? : Bool
+          @byte_size == 0_u64
+        end
+
+        # Reads at most `max_bytes` from the start of the payload without loading large disk files into RAM.
+        def read_header(max_bytes : Int32 = 64) : Bytes
+          if mem = @memory_bytes
+            n = Math.min(mem.size, max_bytes)
+            return mem[0, n]
+          elsif path = @file_path
+            return Bytes.empty unless File.exists?(path) && @byte_size > 0_u64
+            n = Math.min(@byte_size, max_bytes.to_u64).to_i
+            buf = Bytes.new(n)
+            File.open(path, "rb") do |f|
+              total = 0
+              while total < n
+                r = f.read(buf[total, n - total])
+                break if r <= 0
+                total += r
+              end
+              return buf[0, total]
+            end
+          end
+          Bytes.empty
+        end
+
+        # Materializes full `Bytes` in memory (intended only for `.PAK`-eligible static assets).
+        def to_bytes : Bytes
+          if mem = @memory_bytes
+            return mem
+          elsif path = @file_path
+            return Bytes.empty unless File.exists?(path)
+            if @byte_size > 512_u64 * 1024_u64 * 1024_u64
+              raise "Refusing to materialize #{@byte_size} bytes from '#{path}' into RAM; keep huge streams as loose disc extents"
+            end
+            return File.read(path).to_slice
+          end
+          Bytes.empty
+        end
+
+        # Streams payload bytes directly into `io` in 256 KB chunks.
+        def write_to(io : IO) : UInt64
+          if mem = @memory_bytes
+            io.write(mem)
+            return mem.size.to_u64
+          elsif path = @file_path
+            return 0_u64 unless File.exists?(path)
+            written = 0_u64
+            buf = Bytes.new(262_144)
+            File.open(path, "rb") do |f|
+              while (n = f.read(buf)) > 0
+                io.write(buf[0, n])
+                written &+= n.to_u64
+              end
+            end
+            return written
+          end
+          0_u64
+        end
+      end
+
       struct PlannedItem
         property iso_path : String      # Relative ISO9660 path (e.g. "DOWNTOWN.PAK" or "SUB/CONFIG.INI")
         property logical_path : String? # Virtual VFS path for loose files
-        property data : Bytes
+        property payload : PayloadSource
         property zone_id : UInt16
         property zone_name : String
         property pak_archive : PakBuilder::PakArchive?
@@ -25,7 +108,19 @@ module Citrine
 
         def initialize(
           @iso_path : String,
-          @data : Bytes,
+          data : Bytes,
+          @zone_id : UInt16 = 0_u16,
+          @zone_name : String = "default",
+          @logical_path : String? = nil,
+          @pak_archive : PakBuilder::PakArchive? = nil,
+          @is_system : Bool = false,
+        )
+          @payload = PayloadSource.from_bytes(data)
+        end
+
+        def initialize(
+          @iso_path : String,
+          @payload : PayloadSource,
           @zone_id : UInt16 = 0_u16,
           @zone_name : String = "default",
           @logical_path : String? = nil,
@@ -34,8 +129,20 @@ module Citrine
         )
         end
 
+        def byte_size : UInt64
+          @payload.byte_size
+        end
+
+        def data : Bytes
+          @payload.to_bytes
+        end
+
+        def data=(bytes : Bytes)
+          @payload = PayloadSource.from_bytes(bytes)
+        end
+
         def sector_count : UInt32
-          PakBuilder.sectors_for_bytes(@data.size)
+          PakBuilder.sectors_for_bytes(@payload.byte_size)
         end
 
         def end_lba : UInt32
@@ -81,7 +188,6 @@ module Citrine
             end
 
             zitem = zone_items[0]
-            # Verify no foreign non-system item overlaps `[zitem.start_lba .. zitem.end_lba]`
             @items.each do |other|
               next if other.iso_path == zitem.iso_path && other.start_lba == zitem.start_lba
               if other.start_lba <= zitem.end_lba && zitem.start_lba <= other.end_lba
@@ -133,7 +239,7 @@ module Citrine
                          else
                            "LOOSE"
                          end
-              kb = (item.data.size + 1023) // 1024
+              kb = (item.byte_size + 1023_u64) // 1024_u64
               lba_range = sprintf("%07d..%07d", item.start_lba, item.end_lba)
               io.puts sprintf("  %-18s %-12d %-10d %-10s %-12s %s",
                 lba_range, item.sector_count, kb, item.zone_name[0, Math.min(10, item.zone_name.size)], kind_str, item.iso_path)
@@ -180,23 +286,33 @@ module Citrine
         false
       end
 
-      # Plans non-system assets into ordered `PlannedItem`s (zone `.PAK`s, default `ASSETS.PAK`,
-      # `side_by_side` adjacent groups, and loose ISO9660 files).
+      # Backward-compatible in-memory `Hash(String, Bytes)` entry point.
       def self.plan_assets(
         raw_assets : Hash(String, Bytes),
         manifest : DiscManifest = DiscManifest.current,
         pack_unclaimed : Bool = false,
       ) : Tuple(Array(PlannedItem), Int32, UInt64)
-        # Normalize input map while preserving deterministic insertion order
-        norm_map = Hash(String, Tuple(String, Bytes)).new
-        raw_assets.each do |orig_key, bytes|
+        payloads = Hash(String, PayloadSource).new(initial_capacity: raw_assets.size)
+        raw_assets.each { |k, v| payloads[k] = PayloadSource.from_bytes(v) }
+        plan_payload_assets(payloads, manifest: manifest, pack_unclaimed: pack_unclaimed)
+      end
+
+      # Plans non-system `PayloadSource` assets into ordered `PlannedItem`s (zone `.PAK`s, default `ASSETS.PAK`,
+      # `side_by_side` adjacent groups, and disk-streamed loose ISO9660 extents).
+      def self.plan_payload_assets(
+        raw_assets : Hash(String, PayloadSource),
+        manifest : DiscManifest = DiscManifest.current,
+        pack_unclaimed : Bool = false,
+      ) : Tuple(Array(PlannedItem), Int32, UInt64)
+        norm_map = Hash(String, Tuple(String, PayloadSource)).new
+        raw_assets.each do |orig_key, payload|
           norm = PakBuilder.normalize_path(orig_key)
           next if ["system.cnf", "citrine.elf", "game.cbc", "s.irx", "cio.irx", "disc.toc"].includes?(norm)
-          norm_map[norm] = {orig_key.gsub('\\', '/').lstrip('/'), bytes}
+          norm_map[norm] = {orig_key.gsub('\\', '/').lstrip('/'), payload}
         end
 
         claimed = Set(String).new
-        planned_pool = Hash(String, PlannedItem).new # key (upper iso_path or norm_path) => PlannedItem
+        planned_pool = Hash(String, PlannedItem).new
         ordered_keys = [] of String
         replica_count = 0
         replica_bytes = 0_u64
@@ -208,87 +324,86 @@ module Citrine
         }
 
         # 1. Pre-built `.pak` files in `raw_assets` stay intact and get parsed for `DISC.TOC`
-        norm_map.each do |norm, (orig_path, bytes)|
-          if norm.ends_with?(".pak") && bytes.size >= 32 && bytes[0, 4] == "CPA1".to_slice
-            entries = PakBuilder.read(bytes)
-            zid = IO::ByteFormat::LittleEndian.decode(UInt16, bytes[6, 2])
-            pak = PakBuilder::PakArchive.new(
-              name: orig_path.upcase,
-              zone_id: zid,
-              bytes: bytes,
-              entries: entries,
-              toc_sectors: IO::ByteFormat::LittleEndian.decode(UInt32, bytes[12, 4]),
-              data_start_sector: IO::ByteFormat::LittleEndian.decode(UInt32, bytes[16, 4]),
-              total_sectors: PakBuilder.sectors_for_bytes(bytes.size)
-            )
-            claimed << norm
-            register_item.call(orig_path, PlannedItem.new(orig_path.upcase, bytes, zid, "pak_#{zid}", pak_archive: pak))
+        norm_map.each do |norm, (orig_path, payload)|
+          if norm.ends_with?(".pak") && payload.byte_size >= 32_u64
+            hdr = payload.read_header(32)
+            if hdr.size >= 32 && hdr[0, 4] == "CPA1".to_slice
+              bytes = payload.to_bytes
+              entries = PakBuilder.read(bytes)
+              zid = IO::ByteFormat::LittleEndian.decode(UInt16, bytes[6, 2])
+              pak = PakBuilder::PakArchive.new(
+                name: orig_path.upcase,
+                zone_id: zid,
+                bytes: bytes,
+                entries: entries,
+                toc_sectors: IO::ByteFormat::LittleEndian.decode(UInt32, bytes[12, 4]),
+                data_start_sector: IO::ByteFormat::LittleEndian.decode(UInt32, bytes[16, 4]),
+                total_sectors: PakBuilder.sectors_for_bytes(bytes.size)
+              )
+              claimed << norm
+              register_item.call(orig_path, PlannedItem.new(orig_path.upcase, bytes, zid, "pak_#{zid}", pak_archive: pak))
+            end
           end
         end
 
-        # 2. Explicit `DiscZoneSpec` zones (primary placed assets + GTA-style replicated assets!)
+        # 2. Explicit `DiscZoneSpec` zones (primary placed assets + GTA-style replicated assets)
         manifest.zones.each do |zone|
           is_contig = zone.contiguous || manifest.require_contiguous_zones
           pak_inputs = [] of Tuple(String, Bytes, UInt16)
           deferred_streams = [] of Tuple(String, Bytes, UInt16)
           seen_in_zone = Set(String).new
 
-          # Part 1 (Contiguous Zone Lead): Dynamic COV1 code overlay placed right at sector offset 1
           if is_contig && (ov_tgt = zone.overlay_target)
             norm_ov = PakBuilder.normalize_path(ov_tgt)
-            norm_map.each do |norm, (_orig, bytes)|
+            norm_map.each do |norm, (_orig, payload)|
               if norm == norm_ov || matches_pattern?(norm, norm_ov)
                 seen_in_zone << norm
                 claimed << norm
-                pak_inputs << {norm, bytes, 0_u16}
+                pak_inputs << {norm, payload.to_bytes, 0_u16}
               end
             end
           end
 
-          # Primary zone assets (defer `.cas`/`.cvf` streams to tail when contiguous!)
           zone.place_patterns.each do |pat|
-            norm_map.each do |norm, (_orig, bytes)|
+            norm_map.each do |norm, (_orig, payload)|
               next if norm.ends_with?(".pak")
               if matches_pattern?(norm, pat) && !seen_in_zone.includes?(norm)
                 seen_in_zone << norm
                 claimed << norm
                 kind = PakBuilder.detect_asset_kind(norm)
                 if is_contig && (kind == PakBuilder::KIND_CAS || kind == PakBuilder::KIND_CVF)
-                  deferred_streams << {norm, bytes, PakBuilder::FLAG_STREAM}
+                  deferred_streams << {norm, payload.to_bytes, PakBuilder::FLAG_STREAM}
                 else
-                  pak_inputs << {norm, bytes, 0_u16}
+                  pak_inputs << {norm, payload.to_bytes, 0_u16}
                 end
               end
             end
           end
 
-          # Replicated shared assets (GTA-style locality copies stored right inside this zone's PAK!)
           zone.replicate_patterns.each do |pat|
-            norm_map.each do |norm, (_orig, bytes)|
+            norm_map.each do |norm, (_orig, payload)|
               next if norm.ends_with?(".pak")
               if matches_pattern?(norm, pat) && !seen_in_zone.includes?(norm)
                 seen_in_zone << norm
-                # Note: If already claimed (or replicated elsewhere), count as physical replica!
                 if claimed.includes?(norm)
                   replica_count += 1
-                  replica_bytes += bytes.size.to_u64
+                  replica_bytes += payload.byte_size
                 else
                   claimed << norm
                 end
-                pak_inputs << {norm, bytes, PakBuilder::FLAG_REPLICA}
+                pak_inputs << {norm, payload.to_bytes, PakBuilder::FLAG_REPLICA}
               end
             end
           end
 
-          # Part 3 (Contiguous Zone Tail): Streaming `.cas` / `.cvf` tracks aligned at the end of the PAK
           if is_contig
             zone.stream_patterns.each do |spat|
-              norm_map.each do |norm, (_orig, bytes)|
+              norm_map.each do |norm, (_orig, payload)|
                 next if norm.ends_with?(".pak")
                 if matches_pattern?(norm, spat) && !seen_in_zone.includes?(norm)
                   seen_in_zone << norm
                   claimed << norm
-                  deferred_streams << {norm, bytes, PakBuilder::FLAG_STREAM}
+                  deferred_streams << {norm, payload.to_bytes, PakBuilder::FLAG_STREAM}
                 end
               end
             end
@@ -306,30 +421,36 @@ module Citrine
           end
         end
 
-        # 3. Identify explicitly loose items (matching `manifest.loose_patterns` or numbered `trackNN.cas` / `.vag`)
+        # 3. Identify loose items:
+        #    - Explicit `manifest.loose_patterns`
+        #    - Optical `.cas` / `.cvf` streams not placed inside a contiguous zone (prevents default ASSETS.PAK from absorbing multi-GB streams!)
+        #    - Files >= 16 MB not explicitly placed in a zone
+        #    - `side_by_side` members & numbered `trackNN.cas` / `.vag`
         loose_keys = Set(String).new
-        norm_map.each do |norm, (_orig, _bytes)|
+        norm_map.each do |norm, (_orig, payload)|
           next if claimed.includes?(norm)
           base = File.basename(norm)
+          kind = PakBuilder.detect_asset_kind(norm)
+          is_stream = (kind == PakBuilder::KIND_CAS || kind == PakBuilder::KIND_CVF)
+          is_huge = payload.byte_size >= 16_u64 * 1024_u64 * 1024_u64
           is_numbered_track = (base =~ /\Atrack\d+\.(cas|vag)\z/i) != nil
           is_explicit_loose = manifest.loose_patterns.any? { |lp| matches_pattern?(norm, lp) }
-          # Also keep any asset explicitly referenced in a `side_by_side` group as an addressable loose item alongside its neighbor!
           is_sbs_member = manifest.side_by_side_groups.any? do |grp|
             grp.any? { |g| matches_pattern?(norm, g) }
           end
-          if is_numbered_track || is_explicit_loose || is_sbs_member || (!pack_unclaimed && !norm.starts_with?("assets/"))
+          if is_stream || is_huge || is_numbered_track || is_explicit_loose || is_sbs_member || (!pack_unclaimed && !norm.starts_with?("assets/"))
             loose_keys << norm
           end
         end
 
-        # 4. Pack remaining unclaimed `assets/**` (or all unclaimed when `pack_unclaimed && manifest.pack_by_default`) into `ASSETS.PAK`
+        # 4. Pack remaining unclaimed static `assets/**` into `ASSETS.PAK`
         if manifest.pack_by_default
           default_pak_inputs = [] of Tuple(String, Bytes, UInt16)
-          norm_map.each do |norm, (_orig, bytes)|
+          norm_map.each do |norm, (_orig, payload)|
             next if claimed.includes?(norm) || loose_keys.includes?(norm)
             if pack_unclaimed || norm.starts_with?("assets/")
               claimed << norm
-              default_pak_inputs << {norm, bytes, 0_u16}
+              default_pak_inputs << {norm, payload.to_bytes, 0_u16}
             end
           end
 
@@ -340,16 +461,15 @@ module Citrine
           end
         end
 
-        # 5. Remaining unclaimed items become loose ISO9660 files (preserving nested subdirectory paths!)
-        norm_map.each do |norm, (orig_path, bytes)|
+        # 5. Remaining unclaimed items become loose ISO9660 files (preserving disk-backed `PayloadSource` without reading into RAM!)
+        norm_map.each do |norm, (orig_path, payload)|
           next if claimed.includes?(norm)
           claimed << norm
           iso_rel = sanitize_iso_rel_path(orig_path)
-          register_item.call(norm, PlannedItem.new(iso_rel, bytes, 0_u16, "loose", logical_path: norm))
+          register_item.call(norm, PlannedItem.new(iso_rel, payload, 0_u16, "loose", logical_path: norm))
         end
 
-        # 6. Enforce `side_by_side` physical LBA adjacency groups!
-        # Reorders `ordered_keys` so items in each `side_by_side` group sit consecutively with zero interleaved files.
+        # 6. Enforce `side_by_side` physical LBA adjacency groups
         manifest.side_by_side_groups.each do |group|
           matched_group_keys = [] of String
           group.each do |g_pat|
@@ -389,7 +509,6 @@ module Citrine
         parts.map_with_index do |seg, idx|
           up = seg.upcase.gsub(/[^A-Z0-9_\.]/, "_")
           if idx < parts.size - 1
-            # ISO9660 directory identifier (no dots in standard d-characters)
             up.gsub('.', '_')[0, Math.min(31, up.size)]
           else
             up[0, Math.min(30, up.size)]

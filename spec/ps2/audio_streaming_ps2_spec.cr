@@ -31,46 +31,28 @@ describe "Citrine PS2 Audio Streaming Suite" do
     IO::ByteFormat::LittleEndian.decode(UInt32, elf[thbase_pos + 28, 4]).should eq 0_u32          # terminator
   end
 
-  it "verifies IsoBuilder deterministically calculates sector LBAs for disc streaming" do
+  it "verifies IsoBuilder deterministically calculates sector LBAs for disk-backed stereo .cas disc streaming" do
     tc = Citrine::Spec::Ps2TestCase.new("10_iso_streaming_layout")
     tc.target("examples/10_cd_player/main.cr")
-    bytes, sm = tc.compile
+    bytes, _sm = tc.compile
     bytes.size.should be > 18
 
-    # Ensure all 13 full-length album tracks exist
-    album_tracks = Dir.glob("examples/10_cd_player/*.cas").sort_by do |p|
-      if md = p.match(/(\d+)/)
-        md[1].to_i
-      else
-        999
-      end
-    end
-    if album_tracks.empty?
-      album_tracks = Dir.glob("examples/10_cd_player/*.vag").sort_by do |p|
-        if md = p.match(/(\d+)/)
-          md[1].to_i
-        else
-          999
-        end
-      end
-    end
-    album_tracks.size.should be >= 13
+    manifest = Citrine::ISO::DiscManifest.current
+    cas_assets = manifest.data_files.select { |df| df.target_name.ends_with?(".cas") }
+    cas_assets.size.should be >= 13
 
-    extra_files = Hash(String, Bytes).new
-    album_tracks.each do |vpath|
-      extra_files[File.basename(vpath)] = File.read(vpath).to_slice
-    end
-    if File.exists?("examples/10_cd_player/cover.cbt")
-      extra_files["cover.cbt"] = File.read("examples/10_cd_player/cover.cbt").to_slice
+    extra_file_paths = Hash(String, String).new
+    manifest.data_files.each do |df|
+      extra_file_paths[df.target_name] = df.source_path if File.exists?(df.source_path)
     end
 
     temp_iso = "tmp_spec_streaming_layout.iso"
     begin
-      Citrine::IsoBuilder.build(temp_iso, bytes, extra_files: extra_files)
+      Citrine::IsoBuilder.build(temp_iso, bytes, extra_file_paths: extra_file_paths)
       File.exists?(temp_iso).should be_true
       iso_size = File.size(temp_iso)
-      # 13 tracks + cover + ELF + S.IRX should be > 10 MB at 32 kbps
-      iso_size.should be > 10_000_000
+      # 13 stereo 32 kHz tracks + 1 MB PSMCT32 cover + CBF2 font + ELF + S.IRX > 40 MB
+      iso_size.should be > 40_000_000
     ensure
       File.delete(temp_iso) if File.exists?(temp_iso)
     end

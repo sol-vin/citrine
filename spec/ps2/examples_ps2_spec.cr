@@ -24,6 +24,7 @@ describe "Citrine PS2 Examples Runner Suite" do
     {"19_memory_card_save_manager", "Example 19: Memory Card & Save Data Manager", false},
     {"20_crystal_vanguard_shmup", "Example 20: Crystal Vanguard Arcade Starfighter", false},
     {"21_gta_streaming_and_fmv", "Example 21: GTA Disc Streaming & FMV", false},
+    {"22_video_player", "Example 22: DVD Video Player", false},
   ]
 
   examples.each do |(dir_name, label, expects_panic)|

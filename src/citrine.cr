@@ -16,6 +16,7 @@ require "./citrine/cli/iso_command"
 require "./citrine/cli/pack_command"
 require "./citrine/cli/test_command"
 require "./citrine/cli/import_command"
+require "./citrine/cli/tool_command"
 require "./citrine/cli/mem_check_command"
 require "./citrine/cli/mem_dump_command"
 require "./citrine/cli/profile_command"
@@ -111,7 +112,8 @@ module Citrine
       mem-dump <file> [options]         Capture & forensically audit 32 MB RDRAM + 16 KB SPRAM dumps
       profile [file|--all-examples]     Run radare2 ELF map + live PCSX2 PINE heap/GC profiler
       test [spec_path | --headless]     Run PS2 automated test suite & headless PCSX2 regression battery
-      import <type> <file> [options]    Import & optimize media via Fluorite (video, audio, textures)
+      import <type> <file> [options]    Import & optimize media (video, stream, audio, texture, font, model)
+      tool <run|list|new|clean> [args]  Compile, cache, and run compile-time Citrine asset tools
       disasm <file.cbc>                 Disassemble bytecode and inspect symbols
       inspect <elf|iso> [--gif|--disasm] Validate PS2 ELF sections, GS GIF packets, and MIPS code
       monitor [--port <port>]           Connect live telemetry monitor to PS2 / PCSX2
@@ -158,6 +160,8 @@ module Citrine
       CLI::TestCommand.run(args[1..])
     when "import"
       CLI::ImportCommand.run(args[1..])
+    when "tool", "tools"
+      CLI::ToolCommand.run(args[1..])
     when "disasm"
       CLI::DisasmCommand.run(args[1..])
     when "inspect"

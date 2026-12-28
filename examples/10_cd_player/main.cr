@@ -1,404 +1,741 @@
 require "citrine"
 require "citrine/draw2d"
 require "citrine/audio"
+require "./src/music_macros"
+require "./src/library"
 
-# 10 CD Player: Night Tempo - Moonrise CD-DA Album Player
-# Demonstrates multi-track optical ADPCM (.cas) streaming on PlayStation 2.
-# All 13 tracks from "Moonrise" (Track 02..14 on mixed-mode disc).
+# ==============================================================================
+# 10_cd_player: Citrine PS2 Spotify-Esque Multi-Album Optical Music Player
+# ==============================================================================
+# Features:
+#   - Project-local `citrine tools` macros (`add_album`, `add_tracks`, `add_collection`)
+#   - 1.00 MB GS VRAM (`512x512` 32-bit truecolor `PSMCT32`) Center-Stage Cover Art
+#   - True Hardware Stereo SPU2 ADPCM Optical Streaming (28-bit bank counts, 24h+ safe)
+#   - Multi-page `CBF2` Unicode Font (`VonwaonBitmap-16px`) for Japanese Kanji/Kana
+#   - Conditional Album Library Grid (shown ONLY when `ALBUM_COUNT > 1`)
+#   - Smooth Idle Auto-Fade into Zen Cover Art Showcase (wakes on any stick/button)
 #
-# CONTROLS:
-#   Cross       - Play / Pause (preserves playback position)
-#   Circle      - Stop (resets playback position to 0:00)
-#   Square      - Toggle Loop mode (ON/OFF)
-#   Triangle    - Toggle High-Res Album Art Showcase View
-#   Select      - Toggle Tracklist Queue Drawer
-#   R2 (held)   - Fast Forward (4x scrub)
-#   L2 (held)   - Rewind (4x scrub)
-#   R1          - Jump forward 10 seconds (+10s)
-#   L1          - Jump back 10 seconds (-10s)
-#   DPAD Right  - Next Track
-#   DPAD Left   - Previous Track
-#   DPAD Up     - Volume +
-#   DPAD Down   - Volume -
+# DualShock 2 Controls:
+#   Cross             - Play focused track / Pause & Resume active track
+#   DPAD Up / Down    - Browse tracklist (or navigate Library Grid)
+#   DPAD Left / Right - Previous / Next track (or navigate Library Grid)
+#   L1 / R1           - Skip -10s / +10s (-5m / +5m with Select; Page -/+ in Library)
+#   L2 / R2 (Hold)    - Smooth accelerated Rewind / Fast-Forward scrub
+#   Square            - Cycle Repeat (Off -> Repeat Album -> Repeat Track)
+#   Circle            - Toggle Shuffle (or close Library Grid)
+#   Triangle          - Open/Close Album Library (when >1 album) or Zen Art Showcase
+#   Right Stick Y     - Master Volume +/- (or hold Select + DPAD Up/Down)
+# ==============================================================================
 
-# Code-first Disc Asset Baking DSL
-Citrine.bake_stream_album "album/", bitrate: 96.kbps
-Citrine.bake_texture "album/cover.jpg", "cover.cbt", 512, 512, 8
+add_album "album"
+build_music_disc!
 
-# Compile-time loaded Album and Track domain model
-album = Citrine.album
-total_tracks = album.size
-total_tracks = 1 if total_tracks <= 0
-album_header = album.header
-album_title_up = album.title.upcase
+library = MusicLibrary.load(LIBRARY_BIN_PATH)
+albums = library.albums
 
-# Pre-cache static per-track UI strings once at startup to eliminate redundant per-frame heap churn
-track_titles = album.track_titles
-track_opt_strs = album.optical_tracks
-track_dur_strs = album.track_dur_strings
-track_dur_secs = [] of Int32
-album.each do |tr|
-  d_s = tr.duration.to_i
-  d_s = 1 if d_s <= 0
-  track_dur_secs << d_s
-end
-
-Citrine.init_window(640, 448, "#{album.artist} - #{album.title} (Citrine PS2 Stream Player)")
+Citrine.init_window(640, 448, "Citrine Music Player")
 Citrine.set_target_fps(60)
 
-# Load album cover texture (512x512 High-Res GS CLUT8) and query actual dimensions
-cover_tex = Citrine.load_texture("cover.cbt")
-cover_w = Citrine.texture_query(cover_tex, 1)
-cover_h = Citrine.texture_query(cover_tex, 2)
-cover_w = 512 if cover_w <= 0
-cover_h = 512 if cover_h <= 0
+ui_font = Font.load(UI_FONT_PATH, true)
+thumb_cache = ThumbSheetCache.new
 
-# Pre-allocated color palette
-BG_DARK        = Color.new(12_u8, 14_u8, 22_u8, 255_u8)
-CARD_FILL      = Color.new(20_u8, 24_u8, 36_u8, 255_u8)
-FOOTER_FILL    = Color.new(16_u8, 20_u8, 30_u8, 255_u8)
-DISC_RING_DARK = Color.new(24_u8, 28_u8, 48_u8, 255_u8)
-VINYL_OUTER    = Color.new(20_u8, 20_u8, 26_u8, 255_u8)
-VINYL_GROOVE   = Color.new(35_u8, 35_u8, 45_u8, 255_u8)
-QUEUE_ROW_HI   = Color.new(32_u8, 46_u8, 76_u8, 255_u8)
+# Active playback & UI navigation state
+playing_album_idx = 0
+playing_track_idx = 0
+focus_track_idx = 0
+track_scroll_top = 0
 
-track_idx = 0
-transport_state = 0 # 0=PLAYING, 1=PAUSED, 2=STOPPED
-scrub_mode = 0      # 0=NONE, 1=FAST FORWARD, 2=REWIND
-is_looping = false
-art_showcase = false
-show_tracklist = false
-elapsed_frames = 0
-elapsed_sec = 0
-master_vol = 240
-frame_pulse = 0
+grid_open = false
+grid_cursor_idx = 0
+grid_scroll_row = 0
 
-# Start playing Track 0 (Stream Track 0) and set initial volume
+# Transport: 0 = PLAYING, 1 = PAUSED, 2 = STOPPED
+transport_state = 0
+repeat_mode = 1 # 0 = OFF, 1 = REPEAT ALBUM, 2 = REPEAT ONE
+shuffle_on = false
+zen_manual = false
+
+elapsed_sec_f = 0.0_f32
+scrub_dir = 0
+scrub_hold_frames = 0
+master_vol = 232
+
+# Smooth Idle Auto-Fade (fades controls out after 4.5s = 270 idle frames)
+IDLE_FADE_THRESHOLD = 270
+idle_frames = 0
+ui_alpha_f = 1.0_f32
+anim_time_f = 0.0_f32
+stick_nav_cd = 0
+shuffle_rng = 0x517CC1B7
+
+# Load initial album's 1.00 MB (512x512 PSMCT32) hero cover art & seed theme palette
+# Keep raw GS integer texture handle in SPRAM so Tier-1 per-frame Scratch resets never clobber it!
+cur_album = albums[0]
+hero_tex = Citrine.load_texture(cur_album.cover_path)
+hero_w = hero_tex > 0 ? Citrine.texture_query(hero_tex, 1) : 512
+hero_h = hero_tex > 0 ? Citrine.texture_query(hero_tex, 2) : 512
+
+bg_top_r = cur_album.top_r.to_f32
+bg_top_g = cur_album.top_g.to_f32
+bg_top_b = cur_album.top_b.to_f32
+bg_bot_r = cur_album.bot_r.to_f32
+bg_bot_g = cur_album.bot_g.to_f32
+bg_bot_b = cur_album.bot_b.to_f32
+acc_r_f = cur_album.acc_r.to_f32
+acc_g_f = cur_album.acc_g.to_f32
+acc_b_f = cur_album.acc_b.to_f32
+
+# Helper lambdas / methods
+def scale_alpha(base_a : Int32, mult : Float32) : UInt8
+  v = (base_a.to_f32 * mult + 0.5_f32).to_i32
+  v = 0 if v < 0
+  v = 255 if v > 255
+  v.to_u8
+end
+
+def rgba(r : Int32, g : Int32, b : Int32, a : Int32, mult : Float32) : Color
+  Color.new(
+    r.clamp(0, 255).to_u8,
+    g.clamp(0, 255).to_u8,
+    b.clamp(0, 255).to_u8,
+    scale_alpha(a, mult)
+  )
+end
+
+# Start streaming Track 0 immediately on boot
 Citrine::Audio.set_volume(master_vol)
-album.play(track_idx)
+Citrine::Audio.play_music(cur_album.tracks[0].cas_path)
 
 Citrine.main_loop do
   pad = Citrine.player(0)
-  frame_pulse = (frame_pulse + 1) % 60
-  dur = track_dur_secs[track_idx]
+  anim_time_f += 0.0166667_f32
+  stick_nav_cd -= 1 if stick_nav_cd > 0
 
-  # 1. Transport: Play / Pause (Cross)
-  if pad.button_pressed?(Button::Cross)
-    if transport_state == 0
-      transport_state = 1 # PAUSED
-      Citrine::Audio.pause_stream
-    elsif transport_state == 1
-      transport_state = 0 # PLAYING
-      Citrine::Audio.resume_stream
-    else
-      transport_state = 0 # PLAYING from STOPPED
-      elapsed_frames = 0
-      elapsed_sec = 0
-      album.play(track_idx)
+  lx = Citrine.get_analog(0, 0)
+  ly = Citrine.get_analog(0, 1)
+  rx = Citrine.get_analog(0, 2)
+  ry = Citrine.get_analog(0, 3)
+
+  p_cross = pad.button_pressed?(Button::Cross)
+  p_circle = pad.button_pressed?(Button::Circle)
+  p_square = pad.button_pressed?(Button::Square)
+  p_triangle = pad.button_pressed?(Button::Triangle)
+  p_up = pad.button_pressed?(Button::Up)
+  p_down = pad.button_pressed?(Button::Down)
+  p_left = pad.button_pressed?(Button::Left)
+  p_right = pad.button_pressed?(Button::Right)
+  p_l1 = pad.button_pressed?(Button::L1)
+  p_r1 = pad.button_pressed?(Button::R1)
+  p_start = pad.button_pressed?(Button::Start)
+  p_select = pad.button_pressed?(Button::Select)
+
+  d_l2 = pad.button_down?(Button::L2)
+  d_r2 = pad.button_down?(Button::R2)
+  d_select = pad.button_down?(Button::Select)
+  d_up = pad.button_down?(Button::Up)
+  d_down = pad.button_down?(Button::Down)
+
+  any_stick = lx.abs > 0.18_f32 || ly.abs > 0.18_f32 || rx.abs > 0.18_f32 || ry.abs > 0.18_f32
+  any_btn = p_cross || p_circle || p_square || p_triangle || p_up || p_down || p_left || p_right ||
+            p_l1 || p_r1 || p_start || p_select || d_l2 || d_r2
+
+  # Left Stick discrete menu navigation with auto-repeat cooldown
+  nav_up = p_up
+  nav_down = p_down
+  nav_left = p_left
+  nav_right = p_right
+  if stick_nav_cd <= 0
+    if ly < -0.52_f32
+      nav_up = true
+      stick_nav_cd = 11
+    elsif ly > 0.52_f32
+      nav_down = true
+      stick_nav_cd = 11
+    elsif lx < -0.52_f32
+      nav_left = true
+      stick_nav_cd = 11
+    elsif lx > 0.52_f32
+      nav_right = true
+      stick_nav_cd = 11
     end
   end
 
-  # 2. Transport: Stop (Circle)
-  if pad.button_pressed?(Button::Circle)
-    transport_state = 2 # STOPPED
-    scrub_mode = 0
-    elapsed_frames = 0
-    elapsed_sec = 0
-    Citrine::Audio.stop_stream
-  end
-
-  # 3. Transport: Toggle Loop (Square)
-  if pad.button_pressed?(Button::Square)
-    is_looping = !is_looping
-  end
-
-  # 4. Views: High-Res Album Art Showcase (Triangle) / Tracklist Drawer (Select)
-  if pad.button_pressed?(Button::Triangle)
-    art_showcase = !art_showcase
-  end
-  if pad.button_pressed?(Button::Select)
-    show_tracklist = !show_tracklist
-  end
-
-  # 5. Track Selection: Next (DPAD Right) / Previous (DPAD Left)
-  if pad.button_pressed?(Button::Right)
-    track_idx = (track_idx + 1) % total_tracks
-    dur = track_dur_secs[track_idx]
-    elapsed_frames = 0
-    elapsed_sec = 0
-    scrub_mode = 0
-    if transport_state == 0
-      album.play(track_idx)
-    else
-      transport_state = 2
-      Citrine::Audio.stop_stream
+  # Idle Auto-Fade & Wake Logic
+  if any_btn || any_stick
+    idle_frames = 0
+    if zen_manual && !p_triangle
+      zen_manual = false
     end
-  elsif pad.button_pressed?(Button::Left)
-    track_idx = (track_idx + total_tracks - 1) % total_tracks
-    dur = track_dur_secs[track_idx]
-    elapsed_frames = 0
-    elapsed_sec = 0
-    scrub_mode = 0
-    if transport_state == 0
-      album.play(track_idx)
-    else
-      transport_state = 2
-      Citrine::Audio.stop_stream
-    end
-  end
-
-  # 6. Seeking: Fast Forward (R2 held) / Rewind (L2 held)
-  was_scrubbing = scrub_mode != 0
-  if pad.button_down?(Button::R2) && transport_state != 2
-    elapsed_frames += 4
-    max_frames = dur * 60
-    if elapsed_frames > max_frames
-      elapsed_frames = max_frames
-    end
-    elapsed_sec = elapsed_frames // 60
-    scrub_mode = 1
-  elsif pad.button_down?(Button::L2) && transport_state != 2
-    elapsed_frames -= 4
-    if elapsed_frames < 0
-      elapsed_frames = 0
-    end
-    elapsed_sec = elapsed_frames // 60
-    scrub_mode = 2
   else
-    scrub_mode = 0
-    if was_scrubbing && transport_state != 2
-      Citrine::Audio.seek_music(elapsed_sec)
-    end
+    idle_frames += 1
   end
 
-  # 7. Jump: +10s (R1) / -10s (L1)
-  if pad.button_pressed?(Button::R1) && transport_state != 2
-    elapsed_frames += 600
-    max_frames = dur * 60
-    if elapsed_frames > max_frames
-      elapsed_frames = max_frames
-    end
-    elapsed_sec = elapsed_frames // 60
-    Citrine::Audio.seek_music(elapsed_sec)
-  elsif pad.button_pressed?(Button::L1) && transport_state != 2
-    elapsed_frames -= 600
-    if elapsed_frames < 0
-      elapsed_frames = 0
-    end
-    elapsed_sec = elapsed_frames // 60
-    Citrine::Audio.seek_music(elapsed_sec)
+  want_zen = !grid_open && (zen_manual || idle_frames >= IDLE_FADE_THRESHOLD)
+  if want_zen
+    ui_alpha_f -= 0.022_f32
+    ui_alpha_f = 0.0_f32 if ui_alpha_f < 0.0_f32
+  else
+    ui_alpha_f += 0.09_f32
+    ui_alpha_f = 1.0_f32 if ui_alpha_f > 1.0_f32
   end
 
-  # 8. Volume: Up (DPAD Up) / Down (DPAD Down)
-  if pad.button_pressed?(Button::Up)
-    master_vol += 16
-    master_vol = 255 if master_vol > 255
+  cur_album = albums[playing_album_idx]
+  cur_tracks = cur_album.tracks
+  cur_track_count = cur_tracks.size
+  cur_track = cur_tracks[playing_track_idx]
+  cur_dur_f = cur_track.duration_sec.to_f32
+  cur_dur_f = 1.0_f32 if cur_dur_f < 1.0_f32
+
+  # Master Volume: Right Stick Y or Select + DPAD Up/Down
+  if ry.abs > 0.22_f32
+    vol_step = (-ry * 3.2_f32).round.to_i
+    if vol_step != 0
+      master_vol = (master_vol + vol_step).clamp(0, 255)
+      Citrine::Audio.set_volume(master_vol)
+    end
+  elsif d_select && (p_up || p_down)
+    master_vol = (master_vol + (p_up ? 16 : -16)).clamp(0, 255)
     Citrine::Audio.set_volume(master_vol)
-  elsif pad.button_pressed?(Button::Down)
-    master_vol -= 16
-    master_vol = 0 if master_vol < 0
-    Citrine::Audio.set_volume(master_vol)
+    nav_up = false
+    nav_down = false
   end
 
-  # 9. Advance playback timer at 60 FPS
-  is_playing = (transport_state == 0)
-  if is_playing && scrub_mode == 0
-    elapsed_frames += 1
-    elapsed_sec = elapsed_frames // 60
-    if elapsed_sec >= dur
-      if is_looping
-        elapsed_frames = 0
-        elapsed_sec = 0
-        album.play(track_idx)
-      elsif track_idx + 1 < total_tracks
-        track_idx += 1
-        dur = track_dur_secs[track_idx]
-        elapsed_frames = 0
-        elapsed_sec = 0
-        album.play(track_idx)
+  # Triangle: Toggle Album Library Grid ONLY when `ALBUM_COUNT > 1`; otherwise toggle Zen Art Showcase
+  if p_triangle
+    if ALBUM_COUNT > 1
+      grid_open = !grid_open
+      if grid_open
+        grid_cursor_idx = playing_album_idx
+        zen_manual = false
+      end
+    else
+      zen_manual = !zen_manual
+    end
+  end
+
+  if ALBUM_COUNT > 1 && grid_open
+    # =========================================================================
+    # Multi-Album Library Grid Navigation (`4` columns x `2` visible rows)
+    # =========================================================================
+    if nav_left && (grid_cursor_idx % 4) > 0
+      grid_cursor_idx -= 1
+    elsif nav_right && (grid_cursor_idx % 4) < 3 && (grid_cursor_idx + 1) < ALBUM_COUNT
+      grid_cursor_idx += 1
+    elsif nav_up && (grid_cursor_idx - 4) >= 0
+      grid_cursor_idx -= 4
+    elsif nav_down && (grid_cursor_idx + 4) < ALBUM_COUNT
+      grid_cursor_idx += 4
+    end
+
+    if p_l1
+      grid_cursor_idx = (grid_cursor_idx - 8).clamp(0, ALBUM_COUNT - 1)
+    elsif p_r1
+      grid_cursor_idx = (grid_cursor_idx + 8).clamp(0, ALBUM_COUNT - 1)
+    end
+
+    cur_row = grid_cursor_idx // 4
+    if cur_row < grid_scroll_row
+      grid_scroll_row = cur_row
+    elsif cur_row > grid_scroll_row + 1
+      grid_scroll_row = cur_row - 1
+    end
+
+    if p_circle || p_select
+      grid_open = false
+    elsif p_cross || p_start
+      if grid_cursor_idx != playing_album_idx
+        playing_album_idx = grid_cursor_idx
+        cur_album = albums[playing_album_idx]
+        cur_tracks = cur_album.tracks
+        cur_track_count = cur_tracks.size
+        playing_track_idx = 0
+        focus_track_idx = 0
+        track_scroll_top = 0
+        elapsed_sec_f = 0.0_f32
+        scrub_dir = 0
+        scrub_hold_frames = 0
+        transport_state = 0
+
+        # Swap 1.00 MB PSMCT32 Hero Cover cleanly (free previous 4,096 GS blocks before loading next!)
+        Citrine.unload_texture(hero_tex) if hero_tex > 0
+        hero_tex = Citrine.load_texture(cur_album.cover_path)
+        hero_w = hero_tex > 0 ? Citrine.texture_query(hero_tex, 1) : 512
+        hero_h = hero_tex > 0 ? Citrine.texture_query(hero_tex, 2) : 512
+        Citrine::Audio.play_music(cur_tracks[0].cas_path)
+      end
+      grid_open = false
+    end
+  else
+    # =========================================================================
+    # Now Playing Transport & Tracklist Navigation
+    # =========================================================================
+    if p_square
+      repeat_mode = (repeat_mode + 1) % 3
+    end
+
+    if p_circle
+      shuffle_on = !shuffle_on
+    end
+
+    if nav_up && !d_select
+      focus_track_idx = (focus_track_idx - 1 + cur_track_count) % cur_track_count
+    elsif nav_down && !d_select
+      focus_track_idx = (focus_track_idx + 1) % cur_track_count
+    end
+
+    # Keep focused track inside 7-row visible scroll window
+    if focus_track_idx < track_scroll_top
+      track_scroll_top = focus_track_idx
+    elsif focus_track_idx >= track_scroll_top + 7
+      track_scroll_top = focus_track_idx - 6
+    end
+
+    if p_cross || p_start
+      if focus_track_idx != playing_track_idx
+        playing_track_idx = focus_track_idx
+        cur_track = cur_tracks[playing_track_idx]
+        cur_dur_f = cur_track.duration_sec.to_f32
+        elapsed_sec_f = 0.0_f32
+        scrub_dir = 0
+        transport_state = 0
+        Citrine::Audio.play_music(cur_track.cas_path)
+      elsif transport_state == 0
+        transport_state = 1
+        Citrine::Audio.pause_stream
+      elsif transport_state == 1
+        transport_state = 0
+        Citrine::Audio.resume_stream
       else
-        transport_state = 2 # STOPPED at end of album
-        is_playing = false
-        elapsed_sec = dur
-        elapsed_frames = dur * 60
+        transport_state = 0
+        elapsed_sec_f = 0.0_f32
+        Citrine::Audio.play_music(cur_track.cas_path)
+      end
+    end
+
+    # Previous / Next Track (`DPAD Left` / `DPAD Right`)
+    if nav_right || nav_left
+      if nav_left && elapsed_sec_f > 4.0_f32
+        # Spotify behavior: Left after >4s rewinds current track to 0:00
+        elapsed_sec_f = 0.0_f32
+        Citrine::Audio.seek_music(0.0_f32) if transport_state != 2
+      else
+        if shuffle_on && cur_track_count > 1
+          shuffle_rng = (shuffle_rng ^ (shuffle_rng << 13)) ^ ((shuffle_rng >> 17) & 0x7FFF)
+          step = 1 + ((shuffle_rng & 0x7FFFFFFF) % (cur_track_count - 1))
+          playing_track_idx = (playing_track_idx + step) % cur_track_count
+        elsif nav_right
+          playing_track_idx = (playing_track_idx + 1) % cur_track_count
+        else
+          playing_track_idx = (playing_track_idx - 1 + cur_track_count) % cur_track_count
+        end
+        focus_track_idx = playing_track_idx
+        if focus_track_idx < track_scroll_top
+          track_scroll_top = focus_track_idx
+        elsif focus_track_idx >= track_scroll_top + 7
+          track_scroll_top = focus_track_idx - 6
+        end
+        cur_track = cur_tracks[playing_track_idx]
+        cur_dur_f = cur_track.duration_sec.to_f32
+        elapsed_sec_f = 0.0_f32
+        scrub_dir = 0
+        transport_state = 0
+        Citrine::Audio.play_music(cur_track.cas_path)
+      end
+    end
+
+    # Quick Jump (`L1` / `R1`: +/-10s, or +/-5 min when holding `Select` on long mixes!)
+    if (p_r1 || p_l1) && transport_state != 2
+      jump_s = d_select ? 300.0_f32 : 10.0_f32
+      elapsed_sec_f += p_r1 ? jump_s : -jump_s
+      elapsed_sec_f = 0.0_f32 if elapsed_sec_f < 0.0_f32
+      elapsed_sec_f = cur_dur_f - 0.5_f32 if elapsed_sec_f >= cur_dur_f
+      elapsed_sec_f = 0.0_f32 if elapsed_sec_f < 0.0_f32
+      Citrine::Audio.seek_music(elapsed_sec_f)
+    end
+
+    # Smooth Accelerated Timeline Scrubbing (`L2` / `R2` held: ramps 8x -> 60x -> 600x for 6-hour epics!)
+    was_scrubbing = scrub_dir != 0
+    if (d_r2 || d_l2) && transport_state != 2
+      scrub_dir = d_r2 ? 1 : -1
+      scrub_hold_frames += 1
+      mult = if scrub_hold_frames < 45
+               8.0_f32
+             elsif scrub_hold_frames < 120
+               32.0_f32
+             elsif cur_dur_f >= 1800.0_f32 && scrub_hold_frames >= 180
+               600.0_f32
+             else
+               90.0_f32
+             end
+      elapsed_sec_f += (scrub_dir.to_f32 * mult) / 60.0_f32
+      elapsed_sec_f = 0.0_f32 if elapsed_sec_f < 0.0_f32
+      elapsed_sec_f = cur_dur_f - 0.5_f32 if elapsed_sec_f >= cur_dur_f
+      elapsed_sec_f = 0.0_f32 if elapsed_sec_f < 0.0_f32
+      # Live preview audio seek every 18 frames while scrubbing
+      if (scrub_hold_frames % 18) == 0
+        Citrine::Audio.seek_music(elapsed_sec_f)
+      end
+    else
+      scrub_dir = 0
+      scrub_hold_frames = 0
+      if was_scrubbing && transport_state != 2
+        Citrine::Audio.seek_music(elapsed_sec_f)
+      end
+    end
+  end
+
+  # Advance playback clock & handle automatic track/album progression
+  if transport_state == 0 && scrub_dir == 0
+    elapsed_sec_f += 0.0166667_f32
+    if elapsed_sec_f >= cur_dur_f
+      if repeat_mode == 2
+        # Repeat One
+        elapsed_sec_f = 0.0_f32
+        Citrine::Audio.play_music(cur_track.cas_path)
+      elsif shuffle_on && cur_track_count > 1
+        shuffle_rng = (shuffle_rng ^ (shuffle_rng << 13)) ^ ((shuffle_rng >> 17) & 0x7FFF)
+        playing_track_idx = (playing_track_idx + 1 + ((shuffle_rng & 0x7FFFFFFF) % (cur_track_count - 1))) % cur_track_count
+        focus_track_idx = playing_track_idx
+        cur_track = cur_tracks[playing_track_idx]
+        elapsed_sec_f = 0.0_f32
+        Citrine::Audio.play_music(cur_track.cas_path)
+      elsif playing_track_idx + 1 < cur_track_count
+        playing_track_idx += 1
+        focus_track_idx = playing_track_idx
+        if focus_track_idx >= track_scroll_top + 7
+          track_scroll_top = focus_track_idx - 6
+        end
+        cur_track = cur_tracks[playing_track_idx]
+        elapsed_sec_f = 0.0_f32
+        Citrine::Audio.play_music(cur_track.cas_path)
+      elsif repeat_mode == 1
+        # Repeat Album (or advance to next album when multi-album collection!)
+        if ALBUM_COUNT > 1
+          playing_album_idx = (playing_album_idx + 1) % ALBUM_COUNT
+          cur_album = albums[playing_album_idx]
+          cur_tracks = cur_album.tracks
+          cur_track_count = cur_tracks.size
+          Citrine.unload_texture(hero_tex) if hero_tex > 0
+          hero_tex = Citrine.load_texture(cur_album.cover_path)
+          hero_w = hero_tex > 0 ? Citrine.texture_query(hero_tex, 1) : 512
+          hero_h = hero_tex > 0 ? Citrine.texture_query(hero_tex, 2) : 512
+        end
+        playing_track_idx = 0
+        focus_track_idx = 0
+        track_scroll_top = 0
+        cur_track = cur_tracks[0]
+        elapsed_sec_f = 0.0_f32
+        Citrine::Audio.play_music(cur_track.cas_path)
+      else
+        transport_state = 2
+        elapsed_sec_f = cur_dur_f
         Citrine::Audio.stop_stream
       end
     end
   end
 
-  # Current Track Metadata Descriptors
-  track_title = track_titles[track_idx]
-  opt_str = track_opt_strs[track_idx]
-  dur_str = track_dur_strs[track_idx]
+  # Smoothly lerp ambient Spotify background & accent colors toward active (or hovered library) album
+  theme_alb = (ALBUM_COUNT > 1 && grid_open) ? albums[grid_cursor_idx] : cur_album
+  bg_top_r += (theme_alb.top_r.to_f32 - bg_top_r) * 0.08_f32
+  bg_top_g += (theme_alb.top_g.to_f32 - bg_top_g) * 0.08_f32
+  bg_top_b += (theme_alb.top_b.to_f32 - bg_top_b) * 0.08_f32
+  bg_bot_r += (theme_alb.bot_r.to_f32 - bg_bot_r) * 0.08_f32
+  bg_bot_g += (theme_alb.bot_g.to_f32 - bg_bot_g) * 0.08_f32
+  bg_bot_b += (theme_alb.bot_b.to_f32 - bg_bot_b) * 0.08_f32
+  acc_r_f += (theme_alb.acc_r.to_f32 - acc_r_f) * 0.10_f32
+  acc_g_f += (theme_alb.acc_g.to_f32 - acc_g_f) * 0.10_f32
+  acc_b_f += (theme_alb.acc_b.to_f32 - acc_b_f) * 0.10_f32
 
-  status_mode = if scrub_mode == 1
-                  3
-                elsif scrub_mode == 2
-                  4
-                else
-                  transport_state
-                end
+  acc_ri = acc_r_f.to_i32.clamp(0, 255)
+  acc_gi = acc_g_f.to_i32.clamp(0, 255)
+  acc_bi = acc_b_f.to_i32.clamp(0, 255)
 
-  status_str = case status_mode
-               when 0 then "PLAYING"
-               when 1 then "PAUSED"
-               when 2 then "STOPPED"
-               when 3 then "FAST FORWARD >>"
-               when 4 then "REWIND <<"
-               else        "STANDBY"
-               end
+  # Smoothstep Zen glide factor (`0.0` = active HUD, `1.0` = controls faded out & cover art center-stage)
+  zen_raw = 1.0_f32 - ui_alpha_f
+  zen_s = zen_raw * zen_raw * (3.0_f32 - 2.0_f32 * zen_raw)
 
-  status_col = case status_mode
-               when 0 then Color::Green
-               when 1 then Color::Yellow
-               when 2 then Color::Red
-               when 3 then Color::Cyan
-               when 4 then Color::Orange
-               else        Color::White
-               end
-
-  el_min = elapsed_sec // 60
-  el_sec = elapsed_sec % 60
-  time_sec_str = el_sec < 10 ? "0#{el_sec}" : "#{el_sec}"
-  time_min_str = el_min < 10 ? "0#{el_min}" : "#{el_min}"
-  time_str = "TIME: #{time_min_str}:#{time_sec_str} / #{dur_str}"
-
-  scrub_w = (dur > 0) ? ((elapsed_sec * 576) // dur) : 0
-  scrub_w = 0 if scrub_w < 0
-  scrub_w = 576 if scrub_w > 576
-
+  # ===========================================================================
+  # RENDERING (`640x448` @ 60 FPS)
+  # ===========================================================================
   Citrine.begin_drawing
-  Citrine.clear_background(BG_DARK)
 
-  if art_showcase
-    # =========================================================================
-    # High-Resolution Album Art Showcase Mode (Draw2D Pipeline)
-    # =========================================================================
-    Citrine.draw_rectangle(0, 0, 640, 36, Color::Blue)
-    Citrine.draw_text("ALBUM ART SHOWCASE: #{album_title_up}", 32, 10, 16, Color::White)
+  # 1. Smooth 14-band vertical Spotify ambient wash gradient
+  band_i = 0
+  while band_i < 14
+    t = band_i.to_f32 / 13.0_f32
+    # Bias wash toward top 45% of screen like Spotify Desktop/TV
+    wash = 1.0_f32 - t
+    wash_sq = wash * wash
+    br = (bg_bot_r + (bg_top_r - bg_bot_r) * wash_sq).to_i32.clamp(0, 255)
+    bg = (bg_bot_g + (bg_top_g - bg_bot_g) * wash_sq).to_i32.clamp(0, 255)
+    bb = (bg_bot_b + (bg_top_b - bg_bot_b) * wash_sq).to_i32.clamp(0, 255)
+    Citrine.draw_rectangle(0, band_i * 32, 640, 32, Color.new(br.to_u8, bg.to_u8, bb.to_u8, 255_u8))
+    band_i += 1
+  end
 
-    # Dynamic Spinning Vinyl Record peeking out from behind album sleeve
-    vinyl_shift = is_playing ? ((frame_pulse < 30) ? 2 : 0) : 0
-    vinyl_x = 240 + vinyl_shift
-    vinyl_y = 174
-    Citrine.draw_circle(vinyl_x, vinyl_y, 95, VINYL_OUTER)
-    Citrine.draw_circle(vinyl_x, vinyl_y, 88, VINYL_GROOVE)
-    Citrine.draw_circle(vinyl_x, vinyl_y, 65, VINYL_OUTER)
-    Citrine.draw_circle(vinyl_x, vinyl_y, 35, Color::Yellow)
-    Citrine.draw_circle(vinyl_x, vinyl_y, 8, BG_DARK)
+  # 2. Hero Cover Art Geometry (smoothly glides `(26, 48) 232x232` -> Center Stage `(152, 56) 336x336` on idle!)
+  cov_x = (26.0_f32 + (152.0_f32 - 26.0_f32) * zen_s + 0.5_f32).to_i32
+  cov_y = (48.0_f32 + (56.0_f32 - 48.0_f32) * zen_s + 0.5_f32).to_i32
+  cov_sz = (232.0_f32 + (336.0_f32 - 232.0_f32) * zen_s + 0.5_f32).to_i32
 
-    # High-Resolution 512x512 Cover Art (232x232 centered inside 240x240 sleeve card)
-    Citrine.draw_rectangle(32, 54, 240, 240, Color::DarkGray)
-    Citrine.draw_rectangle(34, 56, 236, 236, Color::Black)
-    Citrine.draw_texture_pro(cover_tex, 0, 0, cover_w, cover_h, 36, 58, 232, 232, 0.0_f32, 0, 0, Color::White)
+  unless ALBUM_COUNT > 1 && grid_open
+    # Soft layered ambient glow & drop shadow behind Center-Stage 1 MB PSMCT32 Cover Art
+    Citrine.draw_rectangle(cov_x - 14, cov_y - 10, cov_sz + 28, cov_sz + 28, Color.new(acc_ri.to_u8, acc_gi.to_u8, acc_bi.to_u8, 18_u8))
+    Citrine.draw_rectangle(cov_x - 7, cov_y - 4, cov_sz + 14, cov_sz + 16, Color.new(acc_ri.to_u8, acc_gi.to_u8, acc_bi.to_u8, 28_u8))
+    Citrine.draw_rectangle(cov_x + 4, cov_y + 8, cov_sz, cov_sz, Color.new(0_u8, 0_u8, 0_u8, 150_u8))
+    Citrine.draw_rectangle(cov_x - 2, cov_y - 2, cov_sz + 4, cov_sz + 4, Color.new(38_u8, 40_u8, 48_u8, 210_u8))
 
-    # Showcase Metadata Panel
-    Citrine.draw_rectangle(344, 54, 264, 240, Color::DarkGray)
-    Citrine.draw_rectangle(346, 56, 260, 236, CARD_FILL)
-    Citrine.draw_text(album_header, 356, 66, 10, Color::Yellow)
-    Citrine.draw_text(track_title, 356, 86, 10, Color::White)
-    Citrine.draw_text(opt_str, 356, 106, 10, Color::LightGray)
-    Citrine.draw_text("STATUS: #{status_str}  #{is_looping ? "[LOOP: ON]" : "[LOOP: OFF]"}", 356, 126, 10, status_col)
-    Citrine.draw_text(time_str, 356, 146, 12, Color::Cyan)
-    Citrine.draw_text("TEXTURE: 512x512 High-Res PSMT8 CLUT8", 356, 172, 10, Color::Green)
-    Citrine.draw_text("PIPELINE: Draw2D Hardware Accelerated", 356, 192, 10, Color::LightGray)
-    Citrine.draw_text("DISC: Red Book Multi-Track Mixed Mode", 356, 212, 10, Color::LightGray)
-    Citrine.draw_text("PRESS TRIANGLE TO RETURN TO PLAYER", 356, 236, 10, Color::Yellow)
+    if hero_tex > 0
+      cw = hero_w > 0 ? hero_w : 512
+      ch = hero_h > 0 ? hero_h : 512
+      Citrine.draw_texture_pro(hero_tex, 0, 0, cw, ch, cov_x, cov_y, cov_sz, cov_sz, 0.0_f32, 0, 0, Color::White, 0)
+    else
+      Citrine.draw_rectangle(cov_x, cov_y, cov_sz, cov_sz, Color.new(28_u8, 30_u8, 38_u8, 255_u8))
+    end
+  end
 
-    # Scrubber Bar in showcase
-    Citrine.draw_rectangle(32, 308, 576, 8, Color::DarkGray)
-    Citrine.draw_rectangle(32, 308, scrub_w, 8, Color::Cyan)
+  # 3. Foreground HUD Chrome (fades smoothly to alpha 0 in Zen mode!)
+  if ui_alpha_f > 0.01_f32
+    c_white = rgba(255, 255, 255, 255, ui_alpha_f)
+    c_sub = rgba(179, 179, 186, 255, ui_alpha_f)
+    c_dim = rgba(122, 124, 134, 255, ui_alpha_f)
+    c_acc = rgba(acc_ri, acc_gi, acc_bi, 255, ui_alpha_f)
+    c_green = rgba(30, 215, 96, 255, ui_alpha_f)
+    c_panel = rgba(18, 18, 22, 212, ui_alpha_f)
+    c_panel_hi = rgba(42, 44, 54, 225, ui_alpha_f)
+    c_bar_bg = rgba(12, 12, 15, 242, ui_alpha_f)
 
-    # Footer
-    Citrine.draw_rectangle(32, 328, 576, 96, Color::DarkGray)
-    Citrine.draw_rectangle(34, 330, 572, 92, FOOTER_FILL)
-    Citrine.draw_text("TRIANGLE: Return to Player Controls   CROSS: Play/Pause   CIRCLE: Stop", 46, 342, 10, Color::Yellow)
-    Citrine.draw_text("DPAD LEFT/RIGHT: Prev/Next Track   DPAD UP/DOWN: Master Volume +/-", 46, 364, 10, Color::Cyan)
-    Citrine.draw_text("L1/R1: +/- 10s Skip   L2/R2 (Hold): 4x Rewind / Fast Forward", 46, 386, 10, Color::LightGray)
-    Citrine.draw_text("SQUARE: Toggle Loop Mode   (13 High-Fidelity Audio Tracks)", 46, 408, 10, Color::LightGray)
-  else
-    # =========================================================================
-    # Standard Player View (with Crisp High-Res Downsampling via Draw2D)
-    # =========================================================================
-    Citrine.draw_rectangle(0, 0, 640, 36, Color::Blue)
-    Citrine.draw_text("CITRINE PS2: OPTICAL AUDIO STREAM PLAYER", 32, 10, 16, Color::White)
+    # --- Top Navigation Header ---
+    # Spotify-style accent soundwave pill on top-left
+    Citrine.draw_circle(34, 22, 10, c_green)
+    Citrine.draw_rectangle(29, 19, 11, 2, rgba(10, 10, 12, 240, ui_alpha_f))
+    Citrine.draw_rectangle(30, 22, 9, 2, rgba(10, 10, 12, 240, ui_alpha_f))
+    Citrine.draw_rectangle(31, 25, 7, 2, rgba(10, 10, 12, 240, ui_alpha_f))
 
-    # Dynamic CD Optical Indicator
-    Citrine.draw_circle(590, 18, 10, DISC_RING_DARK)
-    Citrine.draw_circle(590, 18, 4, is_playing ? Color::Green : Color::Yellow)
-    Citrine.draw_line(578, 18, 602, 18, Color::Cyan)
-    Citrine.draw_line(590, 6, 590, 30, Color::Cyan)
+    if ALBUM_COUNT > 1
+      # Multi-Album Navigation Pills (shown ONLY when `ALBUM_COUNT > 1`!)
+      np_bg = grid_open ? rgba(28, 28, 34, 190, ui_alpha_f) : rgba(255, 255, 255, 36, ui_alpha_f)
+      lib_bg = grid_open ? c_acc : rgba(28, 28, 34, 210, ui_alpha_f)
+      lib_fg = grid_open ? rgba(10, 10, 14, 255, ui_alpha_f) : c_white
 
-    # Album Cover Card (High-Res 512x512 downsampled to 138x138 inside 146x146 card)
-    Citrine.draw_rectangle(32, 48, 146, 146, Color::DarkGray)
-    Citrine.draw_rectangle(34, 50, 142, 142, Color::Black)
-    Citrine.draw_texture_pro(cover_tex, 0, 0, cover_w, cover_h, 36, 52, 138, 138, 0.0_f32, 0, 0, Color::White)
+      Citrine.draw_rectangle(54, 11, 112, 22, np_bg)
+      ui_font.draw_centered("Now Playing", 110, 14, 14, grid_open ? c_sub : c_white)
 
-    # Track Info Card
-    Citrine.draw_rectangle(188, 48, 420, 146, Color::DarkGray)
-    Citrine.draw_rectangle(190, 50, 416, 142, CARD_FILL)
+      Citrine.draw_rectangle(174, 11, 166, 22, lib_bg)
+      ui_font.draw_centered("Library (#{ALBUM_COUNT}) [▲]", 257, 14, 14, lib_fg)
+    else
+      ui_font.draw("NOW PLAYING", 52, 15, 14, c_sub)
+    end
 
-    Citrine.draw_text(album_header, 204, 58, 10, Color::Yellow)
-    Citrine.draw_text(track_title, 204, 78, 10, Color::White)
-    Citrine.draw_text(opt_str, 204, 98, 10, Color::LightGray)
-    Citrine.draw_text("STATUS: #{status_str}  #{is_looping ? "[LOOP: ON]" : "[LOOP: OFF]"}", 204, 118, 10, status_col)
-    Citrine.draw_text(time_str, 204, 138, 12, Color::Cyan)
-    next_idx = (track_idx + 1) % total_tracks
-    Citrine.draw_text("UP NEXT: #{track_titles[next_idx]}", 204, 166, 10, Color::Green)
+    # Stream quality badge on top-right
+    sr_khz = cur_track.sample_rate // 1000
+    ch_tag = cur_track.channels == 2 ? "STEREO" : "MONO"
+    ui_font.draw_right("#{sr_khz}kHz #{ch_tag} • 32-BIT ART", 614, 15, 12, c_dim)
 
-    # Timeline Scrubber Bar
-    Citrine.draw_rectangle(32, 204, 576, 10, Color::DarkGray)
-    Citrine.draw_rectangle(32, 204, scrub_w, 10, Color::Cyan)
-    Citrine.draw_rectangle(32 + scrub_w - 3, 200, 6, 18, Color::White)
+    if ALBUM_COUNT > 1 && grid_open
+      # =======================================================================
+      # MULTI-ALBUM SPOTIFY LIBRARY SELECTOR GRID (`ALBUM_COUNT > 1` ONLY!)
+      # =======================================================================
+      ui_font.draw("Your Library", 26, 44, 18, c_white)
+      page_cur = (grid_cursor_idx // 8) + 1
+      page_tot = (ALBUM_COUNT + 7) // 8
+      ui_font.draw_right("Album #{grid_cursor_idx + 1} of #{ALBUM_COUNT}  •  Page #{page_cur}/#{page_tot} (L1/R1)", 614, 47, 13, c_sub)
 
-    # Volume Bar Meter
-    Citrine.draw_text("VOL:", 32, 226, 10, Color::LightGray)
-    Citrine.draw_rectangle(68, 227, 130, 8, Color::DarkGray)
-    vol_w = (master_vol * 130) // 255
-    Citrine.draw_rectangle(68, 227, vol_w, 8, Color::Yellow)
-    Citrine.draw_text("#{master_vol * 100 // 255}%", 206, 226, 10, Color::Yellow)
-    Citrine.draw_text("TRACK #{track_idx + 1} OF #{total_tracks}", 490, 226, 10, Color::Green)
+      # Render `4 x 2` visible album cards
+      vis_r = 0
+      while vis_r < 2
+        row_idx = grid_scroll_row + vis_r
+        vis_c = 0
+        while vis_c < 4
+          a_idx = row_idx * 4 + vis_c
+          if a_idx < ALBUM_COUNT
+            galb = albums[a_idx]
+            cx = 26 + vis_c * 150
+            cy = 72 + vis_r * 136
+            is_sel = (a_idx == grid_cursor_idx)
+            is_playing_alb = (a_idx == playing_album_idx)
 
-    if show_tracklist
-      # Interactive 5-Row Rolling Tracklist Queue Drawer
-      Citrine.draw_rectangle(32, 244, 576, 104, Color::DarkGray)
-      Citrine.draw_rectangle(34, 246, 572, 100, FOOTER_FILL)
-      row_i = -2
-      while row_i <= 2
-        q_idx = (track_idx + row_i + total_tracks) % total_tracks
-        ry = 250 + (row_i + 2) * 19
-        if row_i == 0
-          Citrine.draw_rectangle(38, ry - 2, 564, 18, QUEUE_ROW_HI)
-          Citrine.draw_text("> #{track_titles[q_idx]}", 46, ry, 10, Color::Cyan)
-          Citrine.draw_text(track_dur_strs[q_idx], 554, ry, 10, Color::Yellow)
-        else
-          Citrine.draw_text("  #{track_titles[q_idx]}", 46, ry, 10, Color::LightGray)
-          Citrine.draw_text(track_dur_strs[q_idx], 554, ry, 10, Color::Gray)
+            if is_sel
+              Citrine.draw_rectangle(cx - 2, cy - 2, 142, 128, c_acc)
+              Citrine.draw_rectangle(cx, cy, 138, 124, rgba(36, 38, 48, 248, ui_alpha_f))
+            else
+              Citrine.draw_rectangle(cx, cy, 138, 124, rgba(22, 22, 28, 222, ui_alpha_f))
+            end
+
+            # Cover thumbnail (`74x74`) from 2-slot LRU `256x256` PSMT8 sheet cache
+            tx = cx + 32
+            ty = cy + 8
+            Citrine.draw_rectangle(tx - 1, ty - 1, 76, 76, rgba(0, 0, 0, 160, ui_alpha_f))
+            thumb_cache.draw_thumb(galb.thumb_page, galb.thumb_cell, tx, ty, 74, 74, c_white)
+
+            # Spotify floating green play badge on active/selected card
+            if is_playing_alb || is_sel
+              badge_col = is_playing_alb ? c_green : c_acc
+              Citrine.draw_circle(tx + 62, ty + 62, 10, badge_col)
+              Citrine.draw_triangle(tx + 59, ty + 57, tx + 59, ty + 67, tx + 67, ty + 62, rgba(10, 10, 12, 255, ui_alpha_f))
+            end
+
+            # UTF-8 Album Title (marquee when hovered, clipped otherwise) & Artist
+            if is_sel
+              ui_font.draw_marquee(galb.title, cx + 8, cy + 88, 122, anim_time_f, 13, c_white, 34.0_f32)
+            else
+              ui_font.draw_clipped(galb.title, cx + 8, cy + 88, 122, 13, c_white)
+            end
+            ui_font.draw_clipped(galb.artist, cx + 8, cy + 105, 92, 11, c_sub)
+            ui_font.draw_right("#{galb.tracks.size}", cx + 130, cy + 105, 11, is_playing_alb ? c_green : c_dim)
+          end
+          vis_c += 1
         end
-        row_i += 1
+        vis_r += 1
       end
     else
-      # Spectrum Equalizer (Visual profile per track - 16 retro spectrum bars)
-      eq_x = 34
-      eq_active = is_playing || scrub_mode != 0
-      while eq_x < 600
-        bar_idx = (eq_x - 34) // 36
-        eq_h = eq_active ? (10 + ((bar_idx * 13 + track_idx * 17 + frame_pulse) % 65)) : 6
-        eq_col = eq_active ? Color::Green : Color::DarkGray
-        Citrine.draw_rectangle(eq_x, 345 - eq_h, 26, eq_h, eq_col)
-        eq_x += 36
+      # =======================================================================
+      # NOW PLAYING ALBUM HEADER & SCROLLABLE UTF-8 TRACKLIST PANEL
+      # =======================================================================
+      # Subtle album caption beneath 232x232 hero cover art
+      ui_font.draw_marquee(cur_album.title, 26, 290, 232, anim_time_f, 16, c_white, 28.0_f32)
+      ui_font.draw_clipped(cur_album.subtitle_label, 26, 312, 232, 12, c_sub)
+
+      # Right-side Spotify Tracklist Card (`x = 274..614, y = 48..332`)
+      Citrine.draw_rectangle(274, 48, 340, 284, c_panel)
+      Citrine.draw_rectangle(274, 76, 340, 1, rgba(255, 255, 255, 22, ui_alpha_f))
+      ui_font.draw("#", 286, 56, 12, c_dim)
+      ui_font.draw("TITLE", 314, 56, 12, c_dim)
+      ui_font.draw_right("TIME", 600, 56, 12, c_dim)
+
+      row = 0
+      while row < 7
+        t_idx = track_scroll_top + row
+        if t_idx < cur_track_count
+          tr = cur_tracks[t_idx]
+          ry_pos = 82 + row * 34
+          is_act = (t_idx == playing_track_idx)
+          is_foc = (t_idx == focus_track_idx)
+
+          if is_foc
+            Citrine.draw_rectangle(280, ry_pos, 328, 31, c_panel_hi)
+            Citrine.draw_rectangle(280, ry_pos, 3, 31, c_acc)
+          elsif is_act
+            Citrine.draw_rectangle(280, ry_pos, 328, 31, rgba(30, 215, 96, 24, ui_alpha_f))
+          end
+
+          if is_act && transport_state == 0
+            # Animated 3-bar Spotify green equalizer indicator
+            b0 = 5 + (((anim_time_f * 13.0_f32).to_i32) % 12)
+            b1 = 6 + (((anim_time_f * 19.0_f32 + 4.0_f32).to_i32) % 13)
+            b2 = 4 + (((anim_time_f * 15.0_f32 + 8.0_f32).to_i32) % 11)
+            Citrine.draw_rectangle(286, ry_pos + 23 - b0, 3, b0, c_green)
+            Citrine.draw_rectangle(291, ry_pos + 23 - b1, 3, b1, c_green)
+            Citrine.draw_rectangle(296, ry_pos + 23 - b2, 3, b2, c_green)
+          else
+            ui_font.draw(tr.num_label, 286, ry_pos + 8, 13, is_act ? c_green : c_dim)
+          end
+
+          title_col = is_act ? c_green : c_white
+          if is_foc || is_act
+            ui_font.draw_marquee(tr.title, 314, ry_pos + 8, 224, anim_time_f, 14, title_col, 32.0_f32)
+          else
+            ui_font.draw_clipped(tr.title, 314, ry_pos + 8, 224, 14, title_col)
+          end
+          ui_font.draw_right(tr.duration_label, 600, ry_pos + 9, 12, is_foc ? c_white : c_sub)
+        end
+        row += 1
+      end
+
+      # Minimal scrollbar thumb when album has > 7 tracks
+      if cur_track_count > 7
+        sb_h = (7 * 236) // cur_track_count
+        sb_h = 18 if sb_h < 18
+        max_top = cur_track_count - 7
+        sb_y = 84 + ((track_scroll_top * (236 - sb_h)) // max_top)
+        Citrine.draw_rectangle(610, 84, 3, 236, rgba(255, 255, 255, 18, ui_alpha_f))
+        Citrine.draw_rectangle(610, sb_y, 3, sb_h, c_acc)
       end
     end
 
-    # Footer Controls & Status Card
-    Citrine.draw_rectangle(32, 356, 576, 76, Color::DarkGray)
-    Citrine.draw_rectangle(34, 358, 572, 72, FOOTER_FILL)
-    Citrine.draw_text("CROSS: Play/Pause  CIRCLE: Stop  SQUARE: Loop  TRIANGLE: Art  SELECT: Queue", 42, 368, 10, Color::Yellow)
-    Citrine.draw_text("DPAD LEFT/RIGHT: Prev/Next Track   DPAD UP/DOWN: Master Volume +/-", 46, 388, 10, Color::Cyan)
-    Citrine.draw_text("L1/R1: +/- 10s   L2/R2 (Hold): Rewind/Fast Forward   (13 Optical CAS Tracks)", 46, 408, 10, Color::LightGray)
+    # =========================================================================
+    # BOTTOM SPOTIFY NOW-PLAYING TRANSPORT BAR (`y = 346..448`)
+    # =========================================================================
+    Citrine.draw_rectangle(0, 346, 640, 102, c_bar_bg)
+    Citrine.draw_rectangle(0, 346, 640, 1, rgba(255, 255, 255, 24, ui_alpha_f))
+
+    # Left column: Now Playing Track Title & Artist
+    ui_font.draw_marquee(cur_track.title, 20, 358, 170, anim_time_f, 15, c_white, 30.0_f32)
+    ui_font.draw_clipped(cur_track.artist, 20, 378, 170, 12, c_sub)
+
+    # Center column: Transport Icons (Shuffle, Prev, Circular Play/Pause, Next, Repeat)
+    shuf_col = shuffle_on ? c_green : c_dim
+    ui_font.draw("SHF", 226, 360, 12, shuf_col)
+    if shuffle_on
+      Citrine.draw_circle(238, 376, 2, c_green)
+    end
+
+    # Prev icon (`|<`)
+    Citrine.draw_rectangle(274, 359, 2, 12, c_white)
+    Citrine.draw_triangle(286, 359, 276, 365, 286, 371, c_white)
+
+    # Center circular Spotify Play / Pause button (`cx = 320, cy = 365, r = 14`)
+    Citrine.draw_circle(320, 365, 14, c_white)
+    dark_icon = rgba(12, 12, 16, 255, ui_alpha_f)
+    if transport_state == 0
+      Citrine.draw_rectangle(315, 359, 3, 12, dark_icon)
+      Citrine.draw_rectangle(322, 359, 3, 12, dark_icon)
+    else
+      Citrine.draw_triangle(316, 358, 316, 372, 327, 365, dark_icon)
+    end
+
+    # Next icon (`>|`)
+    Citrine.draw_triangle(354, 359, 354, 371, 364, 365, c_white)
+    Citrine.draw_rectangle(365, 359, 2, 12, c_white)
+
+    # Repeat badge (`RPT` / `RPT 1`)
+    rep_lbl = repeat_mode == 2 ? "RPT 1" : "RPT"
+    rep_col = repeat_mode > 0 ? c_green : c_dim
+    ui_font.draw(rep_lbl, 390, 360, 12, rep_col)
+    if repeat_mode > 0
+      Citrine.draw_circle(402, 376, 2, c_green)
+    end
+
+    # Interactive Scrubber Bar + Elapsed / Duration Timestamps (`H:MM:SS` or `M:SS`)
+    el_int = elapsed_sec_f.to_i32
+    el_lbl = TimeFmt.format(el_int)
+    ui_font.draw_right(el_lbl, 198, 397, 12, scrub_dir != 0 ? c_acc : c_sub)
+
+    bar_x = 206
+    bar_y = 401
+    bar_w = 228
+    prog_ratio = (elapsed_sec_f / cur_dur_f).clamp(0.0_f32, 1.0_f32)
+    fill_w = (prog_ratio * bar_w.to_f32 + 0.5_f32).to_i32
+
+    Citrine.draw_rectangle(bar_x, bar_y, bar_w, 5, rgba(72, 74, 84, 220, ui_alpha_f))
+    if fill_w > 0
+      Citrine.draw_rectangle(bar_x, bar_y, fill_w, 5, scrub_dir != 0 ? c_green : c_acc)
+    end
+    Citrine.draw_circle(bar_x + fill_w, bar_y + 2, scrub_dir != 0 ? 6 : 4, c_white)
+    ui_font.draw(cur_track.duration_label, 442, 397, 12, c_sub)
+
+    # Right column: Volume Pill & Bar
+    vol_pct = (master_vol * 100) // 255
+    ui_font.draw("VOL #{vol_pct}%", 510, 360, 12, c_sub)
+    Citrine.draw_rectangle(510, 378, 106, 5, rgba(72, 74, 84, 220, ui_alpha_f))
+    vol_fill = (master_vol * 106) // 255
+    Citrine.draw_rectangle(510, 378, vol_fill, 5, c_green)
+    Citrine.draw_circle(510 + vol_fill, 380, 3, c_white)
+
+    # Concise contextual DualShock 2 button hint strip along bottom edge
+    hint = if ALBUM_COUNT > 1 && grid_open
+             "X: Play Album   O/▲: Back   L1/R1: Page   DPAD/Stick: Navigate"
+           elsif ALBUM_COUNT > 1
+             "X: Play/Pause  ▲: Library (#{ALBUM_COUNT})  ■: Repeat  O: Shuffle  L1/R1: ±10s  L2/R2: Scrub"
+           else
+             "X: Play/Pause  ■: Repeat  O: Shuffle  L1/R1: ±10s  L2/R2: Scrub  ▲: Zen Cover"
+           end
+    ui_font.draw_centered(hint, 320, 423, 12, c_dim)
   end
 
   Citrine.end_drawing
 end
 
+hero_cover.unload
+thumb_cache.unload_all
 Citrine.close_window

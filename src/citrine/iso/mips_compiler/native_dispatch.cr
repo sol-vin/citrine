@@ -66,6 +66,9 @@ module Citrine
         NativeId::AudioSeekStream    => NativeAbiSpec.new("Citrine_AudioSeekStream", 1),
         NativeId::AudioPauseStream   => NativeAbiSpec.new("Citrine_PauseStream", 0),
         NativeId::AudioResumeStream  => NativeAbiSpec.new("Citrine_ResumeStream", 0),
+        NativeId::SpuStereoRing      => NativeAbiSpec.new("Citrine_SpuStereoRing", 6),
+        NativeId::VideoDecodeCvf2    => NativeAbiSpec.new("Citrine_VideoDecodeCvf2", 5),
+        NativeId::ReadFileSectors    => NativeAbiSpec.new("Citrine_ReadFileSectors", 4),
 
         # DualShock 2 Input & Entropy
         NativeId::ButtonDown      => NativeAbiSpec.new("Citrine_ButtonDown", 2),
