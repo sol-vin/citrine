@@ -845,13 +845,40 @@ module Citrine
     true
   end
 
-  # Sets the target frames-per-second limiter (e.g. 60 for NTSC, 50 for PAL).
+  # PlayStation 2 Graphics Synthesizer CRT / EDTV scanout modes (`640 x 448` resolution).
+  {% unless @type.has_constant?("VideoMode") %}
+    enum VideoMode : Int32
+      EDTV_480P = 0 # Non-interlaced 480p Progressive Scan (`GsSetCrt(0, 0x50, 0)`, zero interlace combing)
+      NTSC_480I = 1 # Standard 15 kHz NTSC 480i Interlaced (`GsSetCrt(1, 0x02, 0)`, 59.94 Hz)
+      PAL_576I  = 2 # Standard 15 kHz PAL 576i Interlaced (`GsSetCrt(1, 0x03, 0)`, 50.00 Hz)
+    end
+  {% end %}
+
+  # Switches PlayStation 2 GS output scan mode at V-Blank (`EDTV_480P = 0`, `NTSC_480I = 1`, `PAL_576I = 2`).
+  def self.set_video_mode(mode : VideoMode | Int32) : Int32
+    mode.is_a?(VideoMode) ? mode.value : mode
+  end
+
+  def self.video_mode=(mode : VideoMode | Int32) : Int32
+    set_video_mode(mode)
+  end
+
+  # Returns the currently active GS video scan mode (`0 = EDTV_480P`, `1 = NTSC_480I`, `2 = PAL_576I`).
+  def self.get_video_mode : Int32
+    0
+  end
+
+  def self.video_mode : Int32
+    get_video_mode
+  end
+
+  # Sets the target frames-per-second limiter (e.g. 60 for 1 V-Blank, 30 for 2 V-Blanks, 20 for 3 V-Blanks).
   def self.set_target_fps(fps : Int32)
   end
 
   # Returns current measured frame rate in frames per second.
-  def self.get_fps : Float32
-    60.0_f32
+  def self.get_fps : Int32
+    60
   end
 
   # Returns elapsed time since previous frame step in seconds.

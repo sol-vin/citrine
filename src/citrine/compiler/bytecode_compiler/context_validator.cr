@@ -218,6 +218,10 @@ module Citrine
         compile_error("VU0.flush_particles_3d requires 3 arguments: (desc_ptr, size_scale, palette_mode)", node) if argc != 3
       when NativeId::SetBlendMode
         compile_error("Citrine.set_blend_mode requires 1 argument: (mode)", node) if argc != 1
+      when NativeId::SetVideoMode
+        compile_error("Citrine.set_video_mode requires 1 argument: (mode)", node) if argc != 1
+      when NativeId::GetVideoMode
+        compile_error("Citrine.get_video_mode takes no arguments", node) if argc != 0
       when NativeId::ClearDepthBuffer
         compile_error("Citrine.clear_depth_buffer takes no arguments", node) if argc != 0
       when NativeId::GSDrawBatch3D

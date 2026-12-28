@@ -1725,12 +1725,14 @@ module Citrine
         a.nop
         a.ori(S3, ZERO, 2)
         a.label("cdvd_cnt_ok")
-        # Wait for any in-flight background S.IRX CDVD transfer (`sceCdSync(0)`) and retry up to 64x (with 2 ms IOP yield)
-        # if `rom0:CDVDMAN` is momentarily busy between `S.IRX` bank refills!
-        a.ori(S4, ZERO, 64)
+        # Cooperatively poll non-blocking `sceCdSync(1)` (never blocking on `rom0:CDVDMAN`'s single-waiter
+        # event flag concurrently with `S.IRX`) before and after `sceCdRead`!
+        a.ori(S4, ZERO, 256)
         a.label("cdvd_rd_retry")
-        a.move(A0, ZERO)
+        a.ori(A0, ZERO, 1)
         a.jal("sceCdSync")
+        a.nop
+        a.bne(V0, ZERO, "cdvd_rd_busy_yield")
         a.nop
         a.la(A3, "bss_usb_scratch")
         a.ori(T0, ZERO, 5)
@@ -1742,6 +1744,7 @@ module Citrine
         a.nop
         a.bgtz(V0, "cdvd_rd_sync")
         a.nop
+        a.label("cdvd_rd_busy_yield")
         a.addiu(S4, S4, -1)
         a.blez(S4, "cdvd_rd_fail")
         a.nop
@@ -1751,9 +1754,22 @@ module Citrine
         a.b("cdvd_rd_retry")
         a.nop
         a.label("cdvd_rd_sync")
-        a.move(A0, ZERO)
+        a.ori(S4, ZERO, 4000)
+        a.label("cdvd_rd_post_poll")
+        a.ori(A0, ZERO, 1)
         a.jal("sceCdSync")
         a.nop
+        a.beq(V0, ZERO, "cdvd_rd_post_done")
+        a.nop
+        a.addiu(S4, S4, -1)
+        a.blez(S4, "cdvd_rd_post_done")
+        a.nop
+        a.ori(A0, ZERO, 500) # 500 us cooperative poll
+        a.jal("DelayThread")
+        a.nop
+        a.b("cdvd_rd_post_poll")
+        a.nop
+        a.label("cdvd_rd_post_done")
         a.jal("FlushDcache")
         a.nop
         a.sw(ZERO, 0, S1) # status = 0 (OK)

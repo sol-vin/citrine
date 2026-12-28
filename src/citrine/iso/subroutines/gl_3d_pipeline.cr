@@ -736,12 +736,12 @@ module Citrine
           emitter.sw(T1, 0x90, T0)
           emitter.lw(T4, 0x94, T0); emitter.addiu(T4, T4, 1); emitter.sw(T4, 0x94, T0)
 
-          # Mid-frame GS GIF DMA auto-flush when staging buffer exceeds 1.25 MB (>= 0x30940000)
-          # so dense multi-mesh 3D scenes never saturate the 2 MB staging window!
+          # Mid-frame GS GIF DMA emergency auto-flush only when staging buffer exceeds 1.91 MB (>= 0x309E8000)
+          # so normal & heavy 3D frames (<= 122,000 QWC) defer 100% of GS writes until V-Blank in Citrine_EndDrawing!
           emitter.label("gle_chk_flush")
           emitter.lui(T0, 0x7000)
           emitter.lw(T1, 0x90, T0)
-          emitter.lui(T2, 0x3094)
+          emitter.li(T2, 0x309E8000_u32)
           emitter.sltu(T2, T1, T2)
           emitter.bnez(T2, "gle_ret")
           emitter.nop

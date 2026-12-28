@@ -14,6 +14,8 @@ module Citrine
         "Citrine_VM_Run",
         "Citrine_InitWindow",
         "Citrine_CloseWindow",
+        "Citrine_SetVideoMode",
+        "Citrine_GetVideoMode",
         "Citrine_BeginDrawing",
         "Citrine_EndDrawing",
         "Citrine_ClearBackground",
@@ -397,7 +399,8 @@ module Citrine
       def self.resolve_stub_owner(label : String) : String?
         return label if STUB_SET.includes?(label)
         return "Citrine_FrameAdvance" if label == "Citrine_FrameRetreat"
-        return "Citrine_PointerMalloc" if label == "Citrine_HeapAlloc"
+        return "Citrine_PointerMalloc" if label == "Citrine_HeapAlloc" || label == "Citrine_HeapAllocPreWm" || label == "Citrine_HeapAllocCore"
+        return "Citrine_PromoteScratchIfNeeded" if label == "Citrine_PromoteScratchPreWm" || label == "Citrine_PromoteScratchCore"
         return "Citrine_GCCycle" if label == "gc_drain_worklist" || label == "gc_mark_range" || label == "gc_poison_payload"
         return "Citrine_ToString" if label == "ts_format_to_ptr"
         return "Citrine_HashNew" if label == "citrine_hash_compute"

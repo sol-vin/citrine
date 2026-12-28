@@ -134,7 +134,25 @@ module Citrine
           emitter.move(S0, A0)
           emitter.move(S1, A1)
           emitter.move(A0, A2)
+          # If target container S0 lives below the active VM context/overlay watermark W,
+          # promote into pre-watermark free slots (< W) first so host mutations never pin [W..heap_top)!
+          emitter.lui(T0, MM::SPRAM_UPPER16)
+          emitter.lw(T1, MM::SPRAM_CONTEXT_DEPTH, T0)
+          emitter.blez(T1, "obj_set_prom_std")
+          emitter.nop
+          emitter.addiu(T1, T1, -1)
+          emitter.sll(T1, T1, 2)
+          emitter.addu(T1, T0, T1)
+          emitter.lw(T2, MM::SPRAM_CONTEXT_STACK, T1)
+          emitter.sltu(T3, S0, T2)
+          emitter.beqz(T3, "obj_set_prom_std")
+          emitter.nop
+          emitter.call("Citrine_PromoteScratchPreWm")
+          emitter.j("obj_set_prom_done")
+          emitter.nop
+          emitter.label("obj_set_prom_std")
           emitter.call("Citrine_PromoteScratchIfNeeded")
+          emitter.label("obj_set_prom_done")
           emitter.sll(T0, S1, 2)
           emitter.addu(T0, S0, T0)
           emitter.sw(V0, 0, T0)

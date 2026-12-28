@@ -125,6 +125,9 @@ module Citrine
       SPRAM_LAST_WORK_US      = 0x0144 # Active EE CPU + 3D + GIF DMA + GC frame work time in microseconds
       SPRAM_LAST_FRAME_US     = 0x0148 # Total VSync-to-VSync frame duration in microseconds
       SPRAM_LAST_GIF_QWC      = 0x014C # Total GS GIF quadwords DMA'd during the previous frame
+      SPRAM_TARGET_VBLANKS    = 0x0150 # V-Blank cadence divider (1 = 60 FPS, 2 = 30 FPS, 3 = 20 FPS)
+      SPRAM_VIDEO_MODE        = 0x0154 # Active GS CRT mode (0 = EDTV 480p, 1 = NTSC 480i, 2 = PAL 576i)
+      SPRAM_WORK_PRE_CYCLES   = 0x0158 # Pre-VSync EE COP0 cycle snapshot for work_us accumulation
       SPRAM_MAIN_SAVED_CTX    = 0x03C0 # Saved main scheduler context (RA, SP, S0..S7, FP: 0x03C0..0x03FF)
 
       SPRAM_REG_WINDOW_BASE  = 0x0400

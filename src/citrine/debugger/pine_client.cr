@@ -280,6 +280,26 @@ module Citrine
         spram = read_region_fast(MM::SPRAM_BASE, MM::SPRAM_SIZE.to_i32, chunk_bytes: 16_384, use_read64: false)
         return nil unless spram && spram.size == MM::SPRAM_SIZE.to_i32
 
+        # Re-synchronize the active mapped Managed GC Heap slice [HEAP_BASE .. heap_top) and SPRAM
+        # back-to-back (< 1 ms) so live unpaused dumps never tear free-list pointers across the ~0.8s 32 MB read.
+        4.times do
+          ht_before = IO::ByteFormat::LittleEndian.decode(UInt32, spram[MM::SPRAM_HEAP_TOP, 4])
+          fl_before = IO::ByteFormat::LittleEndian.decode(UInt32, spram[MM::SPRAM_FREE_LIST_HEAD, 4])
+          fb_before = IO::ByteFormat::LittleEndian.decode(UInt32, spram[MM::SPRAM_FREE_BYTES, 4])
+          break if ht_before <= MM::HEAP_BASE || ht_before > MM::HEAP_LIMIT
+          mapped_len = ((ht_before - MM::HEAP_BASE).to_i32 + 65_536).clamp(0, (MM::HEAP_LIMIT - MM::HEAP_BASE).to_i32)
+          mapped_len = (mapped_len + 7) & ~7
+          heap_sub = read_region_fast(MM::HEAP_BASE, mapped_len, chunk_bytes: 65_536, use_read64: true)
+          spram_after = read_region_fast(MM::SPRAM_BASE, MM::SPRAM_SIZE.to_i32, chunk_bytes: 16_384, use_read64: false)
+          break unless heap_sub && heap_sub.size == mapped_len && spram_after && spram_after.size == MM::SPRAM_SIZE.to_i32
+          rdram[MM::HEAP_BASE.to_i32, mapped_len].copy_from(heap_sub)
+          spram = spram_after
+          ht_after = IO::ByteFormat::LittleEndian.decode(UInt32, spram[MM::SPRAM_HEAP_TOP, 4])
+          fl_after = IO::ByteFormat::LittleEndian.decode(UInt32, spram[MM::SPRAM_FREE_LIST_HEAD, 4])
+          fb_after = IO::ByteFormat::LittleEndian.decode(UInt32, spram[MM::SPRAM_FREE_BYTES, 4])
+          break if ht_after == ht_before && fl_after == fl_before && fb_after == fb_before
+        end
+
         snap_after = read_telemetry || snap_before
         elapsed = (Time.instant - t0).total_seconds
 

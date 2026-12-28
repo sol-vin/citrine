@@ -16,15 +16,21 @@ module Citrine
     # - Configurable `Interact` 3D sphere-cast / raycast focus tracking (`on_focus` / `on_unfocus` / primary & secondary click)
     # - Rigid-body pickup & throw integration + movement stillness timer + footstep cadence counter
     class FPSController3D
-      property position : Vector3
-      property velocity : Vector3
+      @px : Float32
+      @py : Float32
+      @pz : Float32
+      @vx : Float32
+      @vy : Float32
+      @vz : Float32
+      @hx : Float32
+      @hy : Float32
+      @hz : Float32
       property yaw : Float32      # Horizontal heading in radians (0 = -Z forward)
       property pitch : Float32    # Vertical look angle in radians (-1.48 .. +1.48)
       property roll_deg : Float32 # Optional camera tilt / death roll
       property fov : Float32      # Vertical/horizontal perspective FOV (default 90.0)
 
       # Movement & Hull Tuning (GoldSrc defaults)
-      property hull_half : Vector3
       property eye_offset : Float32
       property forward_speed : Float32
       property side_speed : Float32
@@ -48,7 +54,6 @@ module Citrine
       property locked : Bool
 
       # Live Readout State
-      getter camera : Camera3D
       getter on_floor : Bool
       getter still_time : Float32
       getter focused_user_id : Int32
@@ -70,12 +75,18 @@ module Citrine
         @yaw : Float32 = 0.0_f32,
         @pitch : Float32 = 0.0_f32,
       )
-        @position = spawn_pos
-        @velocity = Vector3.zero
+        @px = spawn_pos.x
+        @py = spawn_pos.y
+        @pz = spawn_pos.z
+        @vx = 0.0_f32
+        @vy = 0.0_f32
+        @vz = 0.0_f32
         @roll_deg = 0.0_f32
         @fov = 90.0_f32
 
-        @hull_half = Vector3.new(0.4065_f32, 0.9145_f32, 0.4065_f32)
+        @hx = 0.4065_f32
+        @hy = 0.9145_f32
+        @hz = 0.4065_f32
         @eye_offset = 0.711_f32
         @forward_speed = 10.16_f32
         @side_speed = 10.16_f32
@@ -111,11 +122,57 @@ module Citrine
         @prev_mouse_rmb = false
         @mouse_lmb_just_pressed = false
         @mouse_rmb_just_pressed = false
+      end
 
-        @camera = Camera3D.new(
-          position: eye_position,
-          target: eye_position + look_direction,
-          up: Vector3.up,
+      def position : Vector3
+        Vector3.new(@px, @py, @pz)
+      end
+
+      def position=(v : Vector3) : Vector3
+        @px = v.x
+        @py = v.y
+        @pz = v.z
+        v
+      end
+
+      def velocity : Vector3
+        Vector3.new(@vx, @vy, @vz)
+      end
+
+      def velocity=(v : Vector3) : Vector3
+        @vx = v.x
+        @vy = v.y
+        @vz = v.z
+        v
+      end
+
+      def hull_half : Vector3
+        Vector3.new(@hx, @hy, @hz)
+      end
+
+      def hull_half=(v : Vector3) : Vector3
+        @hx = v.x
+        @hy = v.y
+        @hz = v.z
+        v
+      end
+
+      def camera : Camera3D
+        ep = eye_position
+        ld = look_direction
+        up_vec = if @roll_deg.abs > 0.1_f32
+                   rad = @roll_deg * 0.017453292_f32
+                   rgt = flat_right
+                   cr = Math.cos(rad).to_f32
+                   sr = Math.sin(rad).to_f32
+                   Vector3.new(rgt.x * sr, cr, rgt.z * sr)
+                 else
+                   Vector3.up
+                 end
+        Camera3D.new(
+          position: ep,
+          target: Vector3.new(ep.x + ld.x, ep.y + ld.y, ep.z + ld.z),
+          up: up_vec,
           fovy: @fov
         )
       end
@@ -136,23 +193,28 @@ module Citrine
         @still_time = 0.0_f32
         @footstep_accum = 0.0_f32
         @footstep_triggered = false
-        @velocity = Vector3.zero
+        @vx = 0.0_f32
+        @vy = 0.0_f32
+        @vz = 0.0_f32
         nil
       end
 
       def spawn_at(pos : Vector3, yaw_rad : Float32 = 0.0_f32, pitch_rad : Float32 = 0.0_f32) : Nil
-        @position = pos
-        @velocity = Vector3.zero
+        @px = pos.x
+        @py = pos.y
+        @pz = pos.z
+        @vx = 0.0_f32
+        @vy = 0.0_f32
+        @vz = 0.0_f32
         @yaw = yaw_rad
         @pitch = pitch_rad.clamp(-1.48_f32, 1.48_f32)
         @on_floor = false
         @still_time = 0.0_f32
-        sync_camera!
         nil
       end
 
       def eye_position : Vector3
-        Vector3.new(@position.x, @position.y + @eye_offset, @position.z)
+        Vector3.new(@px, @py + @eye_offset, @pz)
       end
 
       def look_direction : Vector3
@@ -179,12 +241,14 @@ module Citrine
       end
 
       def apply_knockback(from_point : Vector3, power_hori : Float32, power_vert : Float32) : Nil
-        dx = @position.x - from_point.x
-        dz = @position.z - from_point.z
+        dx = @px - from_point.x
+        dz = @pz - from_point.z
         dlen = Math.sqrt(dx * dx + dz * dz).to_f32
         nx = dlen > 0.001_f32 ? (dx / dlen) : -Math.sin(@yaw).to_f32
         nz = dlen > 0.001_f32 ? (dz / dlen) : Math.cos(@yaw).to_f32
-        @velocity = Vector3.new(nx * power_hori, power_vert, nz * power_hori)
+        @vx = nx * power_hori
+        @vy = power_vert
+        @vz = nz * power_hori
         @on_floor = false
         nil
       end
@@ -312,9 +376,9 @@ module Citrine
         end
 
         # 3. GoldSrc Friction & Wish-Acceleration
-        vx = @velocity.x
-        vy = @velocity.y
-        vz = @velocity.z
+        vx = @vx
+        vy = @vy
+        vz = @vz
 
         if @on_floor
           hspeed = Math.sqrt(vx * vx + vz * vz).to_f32
@@ -394,18 +458,26 @@ module Citrine
         end
 
         # 4. Collide & Slide + Trigger Evaluation
-        res = world.move_and_slide_box(@position, Vector3.new(vx, vy, vz), @hull_half, eff_dt, @step_height, Collision3D::LAYER_WORLD)
-        @position = res.position
-        @velocity = res.velocity
+        cur_pos = Vector3.new(@px, @py, @pz)
+        cur_hull = Vector3.new(@hx, @hy, @hz)
+        res = world.move_and_slide_box(cur_pos, Vector3.new(vx, vy, vz), cur_hull, eff_dt, @step_height, Collision3D::LAYER_WORLD)
+        rp = res.position
+        rv = res.velocity
+        @px = rp.x
+        @py = rp.y
+        @pz = rp.z
+        @vx = rv.x
+        @vy = rv.y
+        @vz = rv.z
         @on_floor = res.on_floor
-        if @on_floor && @velocity.y < 0.0_f32
-          @velocity = Vector3.new(@velocity.x, 0.0_f32, @velocity.z)
+        if @on_floor && @vy < 0.0_f32
+          @vy = 0.0_f32
         end
 
-        world.step_triggers(@position, @hull_half, Collision3D::LAYER_EXIT | Collision3D::LAYER_INTERACT | Collision3D::LAYER_WORLD)
+        world.step_triggers(Vector3.new(@px, @py, @pz), cur_hull, Collision3D::LAYER_EXIT | Collision3D::LAYER_INTERACT | Collision3D::LAYER_WORLD)
 
         # 5. Stillness Timer & Footstep Cadence
-        horiz_sq = @velocity.x * @velocity.x + @velocity.z * @velocity.z
+        horiz_sq = @vx * @vx + @vz * @vz
         if horiz_sq < 0.06_f32 && move_x.abs < 0.05_f32 && move_fwd.abs < 0.05_f32
           @still_time += eff_dt
           @footstep_accum = @footstep_interval * 0.65_f32
@@ -421,7 +493,6 @@ module Citrine
         end
 
         # 6. Camera Sync & 3D Interact SphereCast
-        sync_camera!
         @prev_focused_user_id = @focused_user_id
         if @locked
           @focused_user_id = -1
@@ -443,23 +514,6 @@ module Citrine
       end
 
       def sync_camera! : Nil
-        ep = eye_position
-        ld = look_direction
-        up_vec = if @roll_deg.abs > 0.1_f32
-                   rad = @roll_deg * 0.017453292_f32
-                   rgt = flat_right
-                   cr = Math.cos(rad).to_f32
-                   sr = Math.sin(rad).to_f32
-                   Vector3.new(rgt.x * sr, cr, rgt.z * sr)
-                 else
-                   Vector3.up
-                 end
-        @camera = Camera3D.new(
-          position: ep,
-          target: Vector3.new(ep.x + ld.x, ep.y + ld.y, ep.z + ld.z),
-          up: up_vec,
-          fovy: @fov
-        )
         nil
       end
 

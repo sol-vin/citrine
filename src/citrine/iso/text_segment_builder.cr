@@ -161,8 +161,9 @@ module Citrine
         emitter.syscall_inst
         emitter.nop
 
-        emitter.ori(A0, ZERO, 1)
-        emitter.ori(A1, ZERO, 2)
+        # GsSetCrt(interlace = 0 [NONINTERLACED], mode = 0x50 [EDTV 480p Progressive], ffmd = 0 [FRAME])
+        emitter.move(A0, ZERO)
+        emitter.ori(A1, ZERO, 0x0050)
         emitter.move(A2, ZERO)
         emitter.ori(V1, ZERO, 2)
         emitter.syscall_inst
@@ -174,15 +175,22 @@ module Citrine
         emitter.ori(T1, ZERO, 0x1400)
         emitter.sd(T1, 0x70, T0)
         emitter.sd(T1, 0x90, T0)
+        # DISPLAY1/2 = 0x001bf4ff_008230e8 (640x448 EDTV 480p Progressive: MAGH=1, DW=1279, DH=447, DX=232, DY=35)
         emitter.lui(T1, 0x001b)
-        emitter.ori(T1, T1, 0xf9ff)
+        emitter.ori(T1, T1, 0xf4ff)
         emitter.dsll32(T1, T1, 0)
-        emitter.lui(T2, 0x0183)
-        emitter.ori(T2, T2, 0x2290)
+        emitter.lui(T2, 0x0082)
+        emitter.ori(T2, T2, 0x30e8)
         emitter.or_(T1, T1, T2)
         emitter.sd(T1, 0x80, T0)
         emitter.sd(T1, 0xa0, T0)
         emitter.sd(ZERO, 0xe0, T0)
+        emitter.emit(0x0000000F_u32) # sync.l
+
+        emitter.lui(T0, MemoryMap::SPRAM_UPPER16)
+        emitter.ori(T1, ZERO, 1)
+        emitter.sw(T1, MemoryMap::SPRAM_TARGET_VBLANKS, T0)
+        emitter.sw(ZERO, MemoryMap::SPRAM_VIDEO_MODE, T0)
 
         emitter.dma02_kick(@rodata.env_packet_addr, @rodata.env_packet_qwc)
 

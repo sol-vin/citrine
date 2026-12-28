@@ -11,6 +11,8 @@ module Citrine
         # Graphics & 2D/3D/GL
         NativeId::InitWindow       => NativeAbiSpec.new("Citrine_InitWindow", 3),
         NativeId::CloseWindow      => NativeAbiSpec.new("Citrine_CloseWindow", 0),
+        NativeId::SetVideoMode     => NativeAbiSpec.new("Citrine_SetVideoMode", 1),
+        NativeId::GetVideoMode     => NativeAbiSpec.new("Citrine_GetVideoMode", 0),
         NativeId::BeginDrawing     => NativeAbiSpec.new("Citrine_BeginDrawing", 0),
         NativeId::EndDrawing       => NativeAbiSpec.new("Citrine_EndDrawing", 0),
         NativeId::ClearBackground  => NativeAbiSpec.new("Citrine_ClearBackground", 1),
@@ -412,8 +414,57 @@ module Citrine
         when NativeId::WindowOpen, NativeId::LoadModel
           emitter.ori(V0, ZERO, 1)
           store_vreg(dst.to_u8, V0, emitter)
-        when NativeId::SetTargetFPS, NativeId::GetFPS
+        when NativeId::SetTargetFPS
+          load_vreg(base.to_u8, T1, emitter)
+          emitter.lui(T0, MemoryMap::SPRAM_UPPER16)
+          emitter.ori(T5, ZERO, 1)
+          emitter.blez(T1, "stf_store_#{fn_idx}_#{pc}")
+          emitter.nop
+          emitter.ori(T2, ZERO, 60)
+          emitter.lw(T3, MemoryMap::SPRAM_VIDEO_MODE, T0)
+          emitter.ori(T4, ZERO, 2)
+          emitter.bne(T3, T4, "stf_hz_ok_#{fn_idx}_#{pc}")
+          emitter.nop
+          emitter.ori(T2, ZERO, 50)
+          emitter.label("stf_hz_ok_#{fn_idx}_#{pc}")
+          emitter.srl(T3, T1, 1)
+          emitter.addu(T2, T2, T3)
+          emitter.divu(T2, T1)
+          emitter.mflo(T5)
+          emitter.bgtz(T5, "stf_min_ok_#{fn_idx}_#{pc}")
+          emitter.nop
+          emitter.ori(T5, ZERO, 1)
+          emitter.label("stf_min_ok_#{fn_idx}_#{pc}")
+          emitter.sltiu(T4, T5, 11)
+          emitter.bnez(T4, "stf_store_#{fn_idx}_#{pc}")
+          emitter.nop
+          emitter.ori(T5, ZERO, 10)
+          emitter.label("stf_store_#{fn_idx}_#{pc}")
+          emitter.sw(T5, MemoryMap::SPRAM_TARGET_VBLANKS, T0)
+          store_vreg(dst.to_u8, T1, emitter)
+        when NativeId::GetFPS
+          emitter.lui(T0, MemoryMap::SPRAM_UPPER16)
+          emitter.lw(T1, MemoryMap::SPRAM_LAST_FRAME_US, T0)
+          emitter.blez(T1, "gfps_def_#{fn_idx}_#{pc}")
+          emitter.nop
+          emitter.li(T2, 1_000_000)
+          emitter.sltu(T3, T1, T2)
+          emitter.beqz(T3, "gfps_def_#{fn_idx}_#{pc}")
+          emitter.nop
+          emitter.srl(T3, T1, 1)
+          emitter.addu(T2, T2, T3)
+          emitter.divu(T2, T1)
+          emitter.mflo(V0)
+          emitter.jump("gfps_done_#{fn_idx}_#{pc}")
+          emitter.nop
+          emitter.label("gfps_def_#{fn_idx}_#{pc}")
           emitter.ori(V0, ZERO, 60)
+          emitter.lw(T3, MemoryMap::SPRAM_VIDEO_MODE, T0)
+          emitter.ori(T4, ZERO, 2)
+          emitter.bne(T3, T4, "gfps_done_#{fn_idx}_#{pc}")
+          emitter.nop
+          emitter.ori(V0, ZERO, 50)
+          emitter.label("gfps_done_#{fn_idx}_#{pc}")
           store_vreg(dst.to_u8, V0, emitter)
         when NativeId::GetDeltaTime
           emitter.lui(T0, MemoryMap::SPRAM_UPPER16)

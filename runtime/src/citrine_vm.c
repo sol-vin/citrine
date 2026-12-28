@@ -1891,12 +1891,20 @@ static void native_dispatch(CitrineVM* vm, uint16_t native_id, Value* args, uint
             Citrine_SetTargetFPS(args[0].as.i);
             break;
         case 5: // GetFPS()
-            out_ret->type = VAL_FLOAT32;
-            out_ret->as.f = Citrine_GetFPS();
+            out_ret->type = VAL_INT32;
+            out_ret->as.i = (int32_t)(Citrine_GetFPS() + 0.5f);
             break;
         case 6: // GetDeltaTime()
             out_ret->type = VAL_FLOAT32;
             out_ret->as.f = Citrine_GetDeltaTime();
+            break;
+        case 8: // SetVideoMode(mode)
+            out_ret->type = VAL_INT32;
+            out_ret->as.i = args[0].as.i;
+            break;
+        case 9: // GetVideoMode()
+            out_ret->type = VAL_INT32;
+            out_ret->as.i = 0;
             break;
         case 10: // BeginDrawing()
             Citrine_BeginDrawing();

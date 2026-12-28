@@ -252,6 +252,8 @@ module Citrine
       when "set_target_fps"                                                                                               then NativeId::SetTargetFPS
       when "get_fps"                                                                                                      then NativeId::GetFPS
       when "get_delta_time"                                                                                               then NativeId::GetDeltaTime
+      when "set_video_mode", "video_mode="                                                                                then NativeId::SetVideoMode
+      when "get_video_mode", "video_mode"                                                                                 then NativeId::GetVideoMode
       when "begin_drawing"                                                                                                then NativeId::BeginDrawing
       when "end_drawing"                                                                                                  then NativeId::EndDrawing
       when "clear_background"                                                                                             then NativeId::ClearBackground
@@ -678,6 +680,9 @@ module Citrine
       when "TextAlign::Left", "Citrine::TextAlign::Left"                                                                   then ConstValue.new(ConstType::Int32, int_val: 0)
       when "TextAlign::Center", "Citrine::TextAlign::Center"                                                               then ConstValue.new(ConstType::Int32, int_val: 1)
       when "TextAlign::Right", "Citrine::TextAlign::Right"                                                                 then ConstValue.new(ConstType::Int32, int_val: 2)
+      when "VideoMode::EDTV_480P", "Citrine::VideoMode::EDTV_480P"                                                         then ConstValue.new(ConstType::Int32, int_val: 0)
+      when "VideoMode::NTSC_480I", "Citrine::VideoMode::NTSC_480I"                                                         then ConstValue.new(ConstType::Int32, int_val: 1)
+      when "VideoMode::PAL_576I", "Citrine::VideoMode::PAL_576I"                                                           then ConstValue.new(ConstType::Int32, int_val: 2)
       else
         if t_id = resolve_type_id(str)
           return ConstValue.new(ConstType::Int32, int_val: t_id.to_i32)

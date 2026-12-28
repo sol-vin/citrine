@@ -284,7 +284,7 @@ crystal build src/citrine.cr -o bin/citrine --release
 
 | Require Path | Key Types & APIs | Description |
 | :--- | :--- | :--- |
-| `require "citrine"` | `Citrine`, `Texture`, `SpriteSheet`, `Font`, `TextAlign`, `Model`, `Sound`, `Color`, `Vector2`, `Vector3`, `Matrix4`, `Random`, `Button` | Core PS2 kernel, 2D/3D drawing, DualShock 2 pad, `Texture#sheet`, `Font#draw_centered` / `#draw_right`, `Random`, `Array#sample`, fibers & channels |
+| `require "citrine"` | `Citrine`, `VideoMode`, `Texture`, `SpriteSheet`, `Font`, `TextAlign`, `Model`, `Sound`, `Color`, `Vector2`, `Vector3`, `Matrix4`, `Random`, `Button` | Core PS2 kernel, `EDTV_480P` / `NTSC_480I` / `PAL_576I` V-Blank `GS_CSR.FINISH`-synced 2D/3D display, DualShock 2 pad, `Texture#sheet`, `Font#draw_centered` / `#draw_right`, `Random`, `Array#sample`, fibers & channels |
 | `require "citrine/overlay"` | `Citrine::Overlay`, `Citrine::OverlayScene(T)`, `Citrine.export_overlay` | Typed GC-safe `COV1` native MIPS code overlays with automatic `:room` VRAM, SPU2 `.vag` SFX, fiber, and heap reclamation |
 | `require "citrine/fs"` | `Citrine::FS`, `Citrine::BinaryReader` | Zero-pointer VFS readers (`read_bytes`, `read_text`, `exists?`, `size`, `open_reader`) over `.PAK` archives and `cdrom0:` |
 | `require "citrine/system"` | `Citrine::System`, `Citrine::Input` | Real-time EE CPU/frame µs, GIF QWC, GC/VRAM/SPU2 memory telemetry, and port-agnostic DualShock 2 input helpers |

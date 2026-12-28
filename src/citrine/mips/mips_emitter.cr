@@ -887,13 +887,16 @@ module Citrine
         call("dma02_wait")
       end
 
-      # Standard VSync spin-wait on GS_CSR (0x12001000) bit 3
+      # Hardware-synchronized VSync spin-wait on GS_CSR (0x12001000) VSINT (bit 3).
+      # Emits R5900 `sync.l` after clearing sticky VSINT so the uncached BIU write buffer
+      # drains to GS I/O before polling `GS_CSR`.
       def vsync_wait(label_prefix : String = "vsync")
         lui(V1, 0x1200)
         ori(V1, V1, 0x1000)
         ori(V0, ZERO, 8)
         sd(V0, 0, V1)
-        lui(T1, 0x0020)
+        emit(0x0000000F_u32) # sync.l
+        lui(T1, 0x0100)      # 16,777,216 iterations (> 250 ms safety bound)
         lbl_spin = "#{label_prefix}_spin"
         lbl_done = "#{label_prefix}_done"
         label(lbl_spin)

@@ -470,10 +470,100 @@ module Citrine
           emitter.sw(S1, 36, SP)
           emitter.sw(S2, 32, SP)
 
+          # 1. Record user frame GIF QWC (0x7000014C) while staging stays in 2 MB RDRAM backbuffer
           emitter.lui(T0, 0x7000)
-          emitter.lw(S0, 0x94, T0)  # S0 = remaining QWC
-          emitter.sw(S0, 0x14C, T0) # SPRAM_LAST_GIF_QWC
-          emitter.blez(S0, "end_draw_vsync")
+          emitter.lw(T2, 0x94, T0)  # user QWC
+          emitter.sw(T2, 0x14C, T0) # SPRAM_LAST_GIF_QWC
+
+          # 2. Pre-VSync EE Cleanup (while GS PCRTC peacefully finishes scanning out Frame N-1):
+          #    Rewind Tier-1 Per-Frame Scratch Pool (0x700000A0 -> 0x700000F4) in O(1)!
+          emitter.label("end_draw_pre_cleanup")
+          emitter.lui(T0, 0x7000)
+          emitter.lw(T1, 0xF4, T0)
+          emitter.bnez(T1, "ed_scr_wm_ok")
+          emitter.nop
+          emitter.lui(T1, 0x0040)
+          emitter.label("ed_scr_wm_ok")
+          emitter.sw(T1, 0xA0, T0)
+
+          # Tier 4 Opportunistic Pre-VSync Idle GC: run mark-coalesce-sweep BEFORE V-Blank
+          # when >= 64 KB (0x00010000) has been allocated since the last GC cycle, OR every 128 frames
+          # when gc_alloc_since_cycle > 0, and GC is enabled!
+          emitter.lw(T1, 0x58, T0) # gc_disabled
+          emitter.bnez(T1, "ed_skip_vblank_gc")
+          emitter.nop
+          emitter.lw(T2, 0x60, T0) # gc_alloc_since_cycle
+          emitter.blez(T2, "ed_skip_vblank_gc")
+          emitter.nop
+          emitter.lui(T3, (Citrine::Runtime::MemoryMap::GC_VBLANK_THRESHOLD >> 16).to_i32)
+          emitter.sltu(T4, T2, T3)
+          emitter.beqz(T4, "ed_do_vblank_gc")
+          emitter.nop
+          emitter.lw(T3, 4, T0) # frame_counter
+          emitter.addiu(T3, T3, 1)
+          emitter.andi(T3, T3, 127)
+          emitter.bnez(T3, "ed_skip_vblank_gc")
+          emitter.nop
+          emitter.label("ed_do_vblank_gc")
+          emitter.call("Citrine_GCCycle")
+          emitter.label("ed_skip_vblank_gc")
+
+          # Hardware SPRAM & Stack Canary Check before V-Blank!
+          emitter.call("Citrine_CheckCanary")
+
+          # Snapshot pre-VSync EE CPU work cycles (mfc0 T2, $9 - work_start_cycles) into 24(SP)
+          emitter.emit((0x10_u32 << 26) | (10_u32 << 16) | (9_u32 << 11)) # mfc0 T2, $9
+          emitter.lui(T0, 0x7000)
+          emitter.lw(T1, MM::SPRAM_WORK_PRE_CYCLES, T0)
+          emitter.bnez(T1, "ed_has_work_base")
+          emitter.nop
+          emitter.lw(T1, MM::SPRAM_PREV_VSYNC_CYCLES, T0)
+          emitter.label("ed_has_work_base")
+          emitter.move(T3, ZERO)
+          emitter.beqz(T1, "ed_save_cpu_cyc")
+          emitter.nop
+          emitter.subu(T3, T2, T1)
+          emitter.label("ed_save_cpu_cyc")
+          emitter.sw(T3, 24, SP) # pre-VSync EE CPU + GC cycles
+
+          # 3. Wait for target V-Blank rising edge(s) (SPRAM_TARGET_VBLANKS: 1 = 60 FPS, 2 = 30 FPS, ...)
+          emitter.lw(S2, MM::SPRAM_TARGET_VBLANKS, T0)
+          emitter.bgtz(S2, "ed_vb_min_ok")
+          emitter.nop
+          emitter.ori(S2, ZERO, 1)
+          emitter.label("ed_vb_min_ok")
+          emitter.sltiu(T4, S2, 11)
+          emitter.bnez(T4, "ed_vb_loop")
+          emitter.nop
+          emitter.ori(S2, ZERO, 10)
+          emitter.label("ed_vb_loop")
+          emitter.vsync_wait("ed")
+          emitter.addiu(S2, S2, -1)
+          emitter.bgtz(S2, "ed_vb_loop")
+          emitter.nop
+
+          # Sample exact V-Blank rising-edge EE COP0 Count ($9, 295 ticks/us) -> SPRAM_LAST_FRAME_US & SPRAM_PREV_VSYNC_CYCLES
+          emitter.emit((0x10_u32 << 26) | (10_u32 << 16) | (9_u32 << 11)) # mfc0 T2, $9
+          emitter.lui(T0, 0x7000)
+          emitter.lw(T1, MM::SPRAM_PREV_VSYNC_CYCLES, T0)
+          emitter.bnez(T2, "ed_cnt_nz")
+          emitter.nop
+          emitter.ori(T2, ZERO, 1)
+          emitter.label("ed_cnt_nz")
+          emitter.sw(T2, MM::SPRAM_PREV_VSYNC_CYCLES, T0)
+          emitter.sw(T2, 28, SP) # V-Blank start cycles
+          emitter.beqz(T1, "ed_skip_frame_us")
+          emitter.nop
+          emitter.subu(T3, T2, T1)
+          emitter.ori(T4, ZERO, 295)
+          emitter.divu(T3, T4)
+          emitter.mflo(T3)
+          emitter.sw(T3, MM::SPRAM_LAST_FRAME_US, T0)
+          emitter.label("ed_skip_frame_us")
+
+          # 4. Immediate V-Blank (t = 0.000 ms) 1.2 GB/s RDRAM -> GS GIF DMA Blitz + GIF_STAT FIFO Drain!
+          emitter.lw(S0, 0x94, T0) # total QWC
+          emitter.blez(S0, "end_draw_post_dma")
           emitter.nop
 
           emitter.lui(S1, 0x3080) # S1 = current tag uncached-accelerated addr (starts at 0x30800000)
@@ -545,78 +635,46 @@ module Citrine
           emitter.nop
 
           emitter.label("end_draw_chunks_done")
+          # Drain EE GIF_STAT (0x10003020: FQC bits 28:24 & OPH/APATH bits 11:10 == 0) so all 16-QW GIF FIFO
+          # primitives reach the GS drawing pipe inside V-Blank with zero GS_IMR IRQ conflicts!
+          emitter.lui(T3, 0x1000)
+          emitter.ori(T3, T3, 0x3020) # GIF_STAT
+          emitter.lui(T2, 0x1F00)
+          emitter.ori(T2, T2, 0x0C00)
+          emitter.ori(T5, ZERO, 4096)
+          emitter.label("end_draw_gif_fifo_wait")
+          emitter.lw(T4, 0, T3)
+          emitter.and_(T4, T4, T2)
+          emitter.beqz(T4, "end_draw_gif_fifo_done")
+          emitter.addiu(T5, T5, -1)
+          emitter.bnez(T5, "end_draw_gif_fifo_wait")
+          emitter.nop
+          emitter.label("end_draw_gif_fifo_done")
+
           emitter.lui(T0, 0x7000)
           emitter.sw(ZERO, 0x90, T0)
           emitter.sw(ZERO, 0x94, T0)
 
-          emitter.label("end_draw_vsync")
-          # Rewind Tier 1 Per-Frame Scratch Pool (0x700000A0) to post-init watermark (0x700000F4) in O(1)!
-          emitter.lui(T0, 0x7000)
-          emitter.lw(T1, 0xF4, T0)
-          emitter.bnez(T1, "ed_scr_wm_ok")
-          emitter.nop
-          emitter.lui(T1, 0x0040)
-          emitter.label("ed_scr_wm_ok")
-          emitter.sw(T1, 0xA0, T0)
-
-          # Tier 4 Opportunistic V-Blank Idle GC: run mark-coalesce-sweep during pre-VSync window
-          # when >= 64 KB (0x00010000) has been allocated since the last GC cycle, OR every 128 frames
-          # when gc_alloc_since_cycle > 0, and GC is enabled!
-          emitter.lw(T1, 0x58, T0) # gc_disabled
-          emitter.bnez(T1, "ed_skip_vblank_gc")
-          emitter.nop
-          emitter.lw(T2, 0x60, T0) # gc_alloc_since_cycle
-          emitter.blez(T2, "ed_skip_vblank_gc")
-          emitter.nop
-          emitter.lui(T3, (Citrine::Runtime::MemoryMap::GC_VBLANK_THRESHOLD >> 16).to_i32)
-          emitter.sltu(T4, T2, T3)
-          emitter.beqz(T4, "ed_do_vblank_gc")
-          emitter.nop
-          emitter.lw(T3, 4, T0) # frame_counter
-          emitter.addiu(T3, T3, 1)
-          emitter.andi(T3, T3, 127)
-          emitter.bnez(T3, "ed_skip_vblank_gc")
-          emitter.nop
-          emitter.label("ed_do_vblank_gc")
-          emitter.call("Citrine_GCCycle")
-          emitter.label("ed_skip_vblank_gc")
-
-          # Hardware SPRAM Canary Check every V-Blank!
-          emitter.call("Citrine_CheckCanary")
-
-          # Sample pre-VSync EE COP0 Count ($9, 294.912 MHz = 295 ticks/us) -> SPRAM_LAST_WORK_US (0x70000144)
+          # 5. Record combined active work microseconds (EE CPU + GC + V-Blank GIF DMA/GS FINISH) -> SPRAM_LAST_WORK_US
+          emitter.label("end_draw_post_dma")
           emitter.emit((0x10_u32 << 26) | (10_u32 << 16) | (9_u32 << 11)) # mfc0 T2, $9
           emitter.lui(T0, 0x7000)
-          emitter.lw(T1, 0x140, T0)
-          emitter.beqz(T1, "ed_skip_work_us")
-          emitter.nop
-          emitter.subu(T3, T2, T1)
-          emitter.ori(T4, ZERO, 295)
-          emitter.divu(T3, T4)
-          emitter.mflo(T3)
-          emitter.sw(T3, 0x144, T0)
-          emitter.label("ed_skip_work_us")
-
-          # Wait for GS VSync
-          emitter.vsync_wait("ed")
-
-          # Sample post-VSync EE COP0 Count ($9, 295 ticks/us) -> SPRAM_LAST_FRAME_US (0x70000148) & SPRAM_PREV_VSYNC_CYCLES (0x70000140)
-          emitter.emit((0x10_u32 << 26) | (10_u32 << 16) | (9_u32 << 11)) # mfc0 T2, $9
-          emitter.lui(T0, 0x7000)
-          emitter.lw(T1, 0x140, T0)
-          emitter.bnez(T2, "ed_cnt_nz")
+          emitter.bnez(T2, "ed_post_nz")
           emitter.nop
           emitter.ori(T2, ZERO, 1)
-          emitter.label("ed_cnt_nz")
-          emitter.sw(T2, 0x140, T0)
-          emitter.beqz(T1, "ed_skip_frame_us")
+          emitter.label("ed_post_nz")
+          emitter.sw(T2, MM::SPRAM_WORK_PRE_CYCLES, T0) # baseline for next frame's EE CPU work
+          emitter.lw(T3, 24, SP)                        # pre-VSync EE CPU cycles
+          emitter.beqz(T3, "ed_skip_work_us")
           emitter.nop
-          emitter.subu(T3, T2, T1)
+          emitter.lw(T1, 28, SP) # V-Blank start cycles
+          emitter.subu(T4, T2, T1)
+          emitter.addu(T3, T3, T4)
           emitter.ori(T4, ZERO, 295)
           emitter.divu(T3, T4)
           emitter.mflo(T3)
-          emitter.sw(T3, 0x148, T0)
-          emitter.label("ed_skip_frame_us")
+          emitter.sw(T3, MM::SPRAM_LAST_WORK_US, T0)
+          emitter.label("ed_skip_work_us")
 
           # Increment hardware frame counter at 0x70000004
           emitter.lui(T0, 0x7000)
@@ -793,6 +851,102 @@ module Citrine
           emitter.nop
         when "Citrine_CloseWindow"
           emitter.ori(V0, ZERO, 0)
+          emitter.jr(RA)
+          emitter.nop
+        when "Citrine_SetVideoMode" # A0 = mode (0 = EDTV_480P progressive, 1 = NTSC_480I, 2 = PAL_576I)
+          emitter.addiu(SP, SP, -32)
+          emitter.sw(RA, 28, SP)
+          emitter.sw(S0, 24, SP)
+
+          emitter.move(S0, ZERO)
+          emitter.ori(T0, ZERO, 1)
+          emitter.beq(A0, T0, "svm_keep_arg")
+          emitter.nop
+          emitter.ori(T0, ZERO, 2)
+          emitter.bne(A0, T0, "svm_mode_ready")
+          emitter.nop
+          emitter.label("svm_keep_arg")
+          emitter.move(S0, A0)
+
+          emitter.label("svm_mode_ready")
+          emitter.vsync_wait("svm")
+
+          emitter.beqz(S0, "svm_do_480p")
+          emitter.nop
+          emitter.ori(T0, ZERO, 1)
+          emitter.beq(S0, T0, "svm_do_ntsc")
+          emitter.nop
+
+          # Mode 2: PAL 576i (interlace = 1, mode = 3, ffmd = 0)
+          emitter.ori(A0, ZERO, 1)
+          emitter.ori(A1, ZERO, 3)
+          emitter.move(A2, ZERO)
+          emitter.ori(V1, ZERO, 2)
+          emitter.syscall_inst
+          emitter.nop
+          emitter.lui(T1, 0x001b)
+          emitter.ori(T1, T1, 0xf9ff)
+          emitter.dsll32(T1, T1, 0)
+          emitter.lui(T2, 0x0184)
+          emitter.ori(T2, T2, 0x8290)
+          emitter.or_(T3, T1, T2)
+          emitter.j("svm_apply_regs")
+          emitter.nop
+
+          # Mode 1: NTSC 480i (interlace = 1, mode = 2, ffmd = 0)
+          emitter.label("svm_do_ntsc")
+          emitter.ori(A0, ZERO, 1)
+          emitter.ori(A1, ZERO, 2)
+          emitter.move(A2, ZERO)
+          emitter.ori(V1, ZERO, 2)
+          emitter.syscall_inst
+          emitter.nop
+          emitter.lui(T1, 0x001b)
+          emitter.ori(T1, T1, 0xf9ff)
+          emitter.dsll32(T1, T1, 0)
+          emitter.lui(T2, 0x0183)
+          emitter.ori(T2, T2, 0x2290)
+          emitter.or_(T3, T1, T2)
+          emitter.j("svm_apply_regs")
+          emitter.nop
+
+          # Mode 0: EDTV 480p Progressive (interlace = 0, mode = 0x50, ffmd = 0)
+          emitter.label("svm_do_480p")
+          emitter.move(A0, ZERO)
+          emitter.ori(A1, ZERO, 0x0050)
+          emitter.move(A2, ZERO)
+          emitter.ori(V1, ZERO, 2)
+          emitter.syscall_inst
+          emitter.nop
+          emitter.lui(T1, 0x001b)
+          emitter.ori(T1, T1, 0xf4ff)
+          emitter.dsll32(T1, T1, 0)
+          emitter.lui(T2, 0x0082)
+          emitter.ori(T2, T2, 0x30e8)
+          emitter.or_(T3, T1, T2)
+
+          emitter.label("svm_apply_regs")
+          emitter.lui(T0, 0x1200)
+          emitter.ori(T1, ZERO, 0xFF65)
+          emitter.sd(T1, 0, T0)
+          emitter.ori(T1, ZERO, 0x1400)
+          emitter.sd(T1, 0x70, T0)
+          emitter.sd(T1, 0x90, T0)
+          emitter.sd(T3, 0x80, T0)
+          emitter.sd(T3, 0xa0, T0)
+          emitter.sd(ZERO, 0xe0, T0)
+          emitter.emit(0x0000000F_u32) # sync.l
+
+          emitter.lui(T0, 0x7000)
+          emitter.sw(S0, MM::SPRAM_VIDEO_MODE, T0)
+          emitter.move(V0, S0)
+          emitter.lw(S0, 24, SP)
+          emitter.lw(RA, 28, SP)
+          emitter.jr(RA)
+          emitter.addiu(SP, SP, 32)
+        when "Citrine_GetVideoMode"
+          emitter.lui(T0, 0x7000)
+          emitter.lw(V0, MM::SPRAM_VIDEO_MODE, T0)
           emitter.jr(RA)
           emitter.nop
         when "Citrine_LoadTexture", "Citrine_DrawTexture", "Citrine_UnloadTexture",

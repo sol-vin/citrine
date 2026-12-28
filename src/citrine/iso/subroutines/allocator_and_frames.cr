@@ -295,11 +295,9 @@ module Citrine
           emitter.nop
           emitter.move(S0, ZERO)
           emitter.label("upma_sz_ok")
-          emitter.call("Citrine_PointerMallocAtomic")
-          emitter.lw(T1, -8, V0)
-          emitter.lui(T2, (FLAG_EXPLICIT_MALLOC >> 16).to_i32)
-          emitter.or_(T1, T1, T2)
-          emitter.sw(T1, -8, V0)
+          emitter.move(A0, S0)
+          emitter.li(A1, (FLAG_NO_SCAN | FLAG_EXPLICIT_MALLOC | 0xF008_u32))
+          emitter.call("Citrine_HeapAlloc")
           emitter.sw(S0, -4, V0)
           emitter.lui(T0, MM::SPRAM_UPPER16)
           emitter.lw(T1, MM::SPRAM_EXPLICIT_ALLOCS, T0)
@@ -318,11 +316,9 @@ module Citrine
           emitter.nop
           emitter.move(S0, ZERO)
           emitter.label("upm_sz_ok")
-          emitter.call("Citrine_PointerMalloc")
-          emitter.lw(T1, -8, V0)
-          emitter.lui(T2, (FLAG_EXPLICIT_MALLOC >> 16).to_i32)
-          emitter.or_(T1, T1, T2)
-          emitter.sw(T1, -8, V0)
+          emitter.move(A0, S0)
+          emitter.li(A1, (FLAG_EXPLICIT_MALLOC | 0xF008_u32))
+          emitter.call("Citrine_HeapAlloc")
           emitter.sw(S0, -4, V0)
           emitter.lui(T0, MM::SPRAM_UPPER16)
           emitter.lw(T1, MM::SPRAM_EXPLICIT_ALLOCS, T0)
@@ -334,19 +330,28 @@ module Citrine
           emitter.addiu(SP, SP, 32)
         when "Citrine_PointerMallocAtomic" # A0 = byte_size -> V0 = 16B-aligned atomic leaf payload ptr
           emitter.li(A1, (FLAG_NO_SCAN | 0xF008_u32))
-          emitter.jump("Citrine_HeapAlloc")
+          emitter.move(A2, ZERO)
+          emitter.jump("Citrine_HeapAllocCore")
           emitter.nop
         when "Citrine_PointerMalloc" # A0 = byte_size -> V0 = 16B-aligned scannable payload ptr
           emitter.ori(A1, ZERO, 0xF008)
           emitter.label("Citrine_HeapAlloc")
-          emitter.addiu(SP, SP, -32)
-          emitter.sw(RA, 28, SP)
-          emitter.sw(S0, 24, SP)
-          emitter.sw(S1, 20, SP)
-          emitter.sw(S2, 16, SP)
+          emitter.move(A2, ZERO)
+          emitter.jump("Citrine_HeapAllocCore")
+          emitter.nop
+          emitter.label("Citrine_HeapAllocPreWm")
+          emitter.ori(A2, ZERO, 1)
+          emitter.label("Citrine_HeapAllocCore")
+          emitter.addiu(SP, SP, -48)
+          emitter.sw(RA, 44, SP)
+          emitter.sw(S0, 40, SP)
+          emitter.sw(S1, 36, SP)
+          emitter.sw(S2, 32, SP)
+          emitter.sw(S3, 28, SP)
 
           emitter.move(S1, A1)   # initial_tag_and_flags
           emitter.move(S2, ZERO) # did_gc_retry = 0
+          emitter.move(S3, A2)   # prefer_pre_wm (1 when promoting into a pre-watermark target object < W)
 
           emitter.blez(A0, "pm_min_size")
           emitter.nop
@@ -387,7 +392,6 @@ module Citrine
 
           emitter.label("pm_search_free")
           emitter.lui(T0, MM::SPRAM_UPPER16)
-          # If inside a VM context arena (context_depth > 0), only reuse free blocks >= active watermark!
           emitter.move(T9, ZERO)
           emitter.lw(T1, MM::SPRAM_CONTEXT_DEPTH, T0)
           emitter.blez(T1, "pm_wm_ready")
@@ -397,15 +401,46 @@ module Citrine
           emitter.addu(T1, T0, T1)
           emitter.lw(T9, MM::SPRAM_CONTEXT_STACK, T1)
           emitter.label("pm_wm_ready")
+
+          # Optional Pre-Watermark Pass (when promoting a Scratch struct into a pre-W container < W):
+          # Recycle pre-W free holes (< T9) FIRST so host state mutations never pin the top of [W..heap_top)!
+          emitter.beqz(S3, "pm_pass1_init")
+          emitter.nop
+          emitter.beqz(T9, "pm_pass1_init")
+          emitter.nop
+          emitter.addiu(T4, T0, MM::SPRAM_FREE_LIST_HEAD)
+          emitter.lw(V0, 0, T4)
+          emitter.label("pm_prewm_loop")
+          emitter.beqz(V0, "pm_pass1_init")
+          emitter.nop
+          emitter.lw(T2, -16, V0)
+          emitter.li(T3, MAGIC_FREED)
+          emitter.bne(T2, T3, "pm_pass1_init")
+          emitter.nop
+          emitter.sltu(T3, V0, T9) # curr < W?
+          emitter.beqz(T3, "pm_prewm_next")
+          emitter.nop
+          emitter.lw(T2, -12, V0)
+          emitter.sltu(T3, T2, S0)
+          emitter.beqz(T3, "pm_reuse_block")
+          emitter.nop
+          emitter.label("pm_prewm_next")
+          emitter.addiu(T4, V0, -8)
+          emitter.lw(V0, -8, V0)
+          emitter.jump("pm_prewm_loop")
+          emitter.nop
+
+          # Pass 1: Prefer free blocks >= active watermark W (preserves contiguous post-W arena trimming)
+          emitter.label("pm_pass1_init")
           emitter.addiu(T4, T0, MM::SPRAM_FREE_LIST_HEAD) # T4 = &prev_next
           emitter.lw(V0, 0, T4)                           # V0 = curr payload ptr
 
           emitter.label("pm_free_loop")
-          emitter.beqz(V0, "pm_bump_heap")
+          emitter.beqz(V0, "pm_pass2_chk")
           emitter.nop
           emitter.lw(T2, -16, V0) # magic
           emitter.li(T3, MAGIC_FREED)
-          emitter.bne(T2, T3, "pm_bump_heap")
+          emitter.bne(T2, T3, "pm_pass2_chk")
           emitter.nop
           emitter.sltu(T3, V0, T9) # curr < active_context_watermark?
           emitter.bnez(T3, "pm_skip_pre_wm")
@@ -418,6 +453,41 @@ module Citrine
           emitter.addiu(T4, V0, -8) # prev_next = &curr->next_free
           emitter.lw(V0, -8, V0)
           emitter.jump("pm_free_loop")
+          emitter.nop
+
+          # Pass 2: For GC-managed allocations (or emergency OOM retry), reuse free holes < W before bumping
+          # SPRAM_HEAP_TOP so escaped survivors can never ratchet heap_top across overlay room transitions!
+          emitter.label("pm_pass2_chk")
+          emitter.beqz(T9, "pm_bump_heap") # T9 == 0 already scanned entire free list in Pass 1
+          emitter.nop
+          emitter.lw(T2, MM::SPRAM_FREE_BYTES, T0)
+          emitter.sltu(T3, T2, S0)
+          emitter.bnez(T3, "pm_bump_heap") # total free bytes < req_bytes
+          emitter.nop
+          emitter.lui(T2, (FLAG_EXPLICIT_MALLOC >> 16).to_i32)
+          emitter.and_(T2, S1, T2)
+          emitter.beqz(T2, "pm_pass2_scan") # GC-managed allocation -> reuse < W holes freely!
+          emitter.nop
+          emitter.beqz(S2, "pm_bump_heap") # Explicit Pointer.malloc keeps >= W unless OOM retry (S2 == 1)
+          emitter.nop
+
+          emitter.label("pm_pass2_scan")
+          emitter.addiu(T4, T0, MM::SPRAM_FREE_LIST_HEAD)
+          emitter.lw(V0, 0, T4)
+          emitter.label("pm_pass2_loop")
+          emitter.beqz(V0, "pm_bump_heap")
+          emitter.nop
+          emitter.lw(T2, -16, V0)
+          emitter.li(T3, MAGIC_FREED)
+          emitter.bne(T2, T3, "pm_bump_heap")
+          emitter.nop
+          emitter.lw(T2, -12, V0)
+          emitter.sltu(T3, T2, S0)
+          emitter.beqz(T3, "pm_reuse_block")
+          emitter.nop
+          emitter.addiu(T4, V0, -8)
+          emitter.lw(V0, -8, V0)
+          emitter.jump("pm_pass2_loop")
           emitter.nop
 
           emitter.label("pm_reuse_block")
@@ -539,12 +609,13 @@ module Citrine
           emitter.nop
 
           emitter.label("pm_done")
-          emitter.lw(S2, 16, SP)
-          emitter.lw(S1, 20, SP)
-          emitter.lw(S0, 24, SP)
-          emitter.lw(RA, 28, SP)
+          emitter.lw(S3, 28, SP)
+          emitter.lw(S2, 32, SP)
+          emitter.lw(S1, 36, SP)
+          emitter.lw(S0, 40, SP)
+          emitter.lw(RA, 44, SP)
           emitter.jr(RA)
-          emitter.addiu(SP, SP, 32)
+          emitter.addiu(SP, SP, 48)
         when "Citrine_PointerFree" # A0 = payload ptr
           emitter.addiu(SP, SP, -32)
           emitter.sw(RA, 28, SP)
@@ -631,6 +702,12 @@ module Citrine
           emitter.jr(RA)
           emitter.addiu(SP, SP, 32)
         when "Citrine_PromoteScratchIfNeeded" # A0 = val -> V0 = heap-promoted copy if A0 is dynamic Tier-1 Scratch, else A0
+          emitter.move(A1, ZERO)
+          emitter.jump("Citrine_PromoteScratchCore")
+          emitter.nop
+          emitter.label("Citrine_PromoteScratchPreWm")
+          emitter.ori(A1, ZERO, 1)
+          emitter.label("Citrine_PromoteScratchCore")
           # Fast path: only dynamic Tier-1 Scratch ([0x700000F4] <= A0 < 0x00480000) needs promotion
           emitter.lui(T0, 0x0048)
           emitter.sltu(T1, A0, T0)
@@ -654,19 +731,23 @@ module Citrine
           emitter.nop
 
           # Slow path: clone scratch struct onto Managed GC Heap (and recursively promote nested scratch fields!)
-          emitter.addiu(SP, SP, -32)
-          emitter.sw(RA, 28, SP)
-          emitter.sw(S0, 24, SP) # src_ptr
-          emitter.sw(S1, 20, SP) # dst_ptr
-          emitter.sw(S2, 16, SP) # field_idx_bytes
+          emitter.addiu(SP, SP, -48)
+          emitter.sw(RA, 44, SP)
+          emitter.sw(S0, 40, SP) # src_ptr
+          emitter.sw(S1, 36, SP) # dst_ptr
+          emitter.sw(S2, 32, SP) # field_idx_bytes
+          emitter.sw(S3, 28, SP) # prefer_pre_wm (0 or 1)
 
           emitter.move(S0, A0)
+          emitter.move(S3, A1)
           emitter.lw(A0, -12, S0) # payload_bytes
           emitter.lw(T0, -8, S0)
           emitter.bgez(T0, "pscr_scannable")
           emitter.nop
           # Atomic leaf in Scratch (e.g. Scratch String 0x8000F005): raw word copy without pointer recursion
-          emitter.call("Citrine_PointerMallocAtomic")
+          emitter.li(A1, (FLAG_NO_SCAN | 0xF008_u32))
+          emitter.move(A2, S3)
+          emitter.call("Citrine_HeapAllocCore")
           emitter.move(S1, V0)
           emitter.lw(T0, -8, S0)
           emitter.lw(T1, -4, S0)
@@ -687,7 +768,9 @@ module Citrine
           emitter.nop
 
           emitter.label("pscr_scannable")
-          emitter.call("Citrine_PointerMalloc")
+          emitter.ori(A1, ZERO, 0xF008)
+          emitter.move(A2, S3)
+          emitter.call("Citrine_HeapAllocCore")
           emitter.move(S1, V0)
 
           emitter.lw(T0, -8, S0) # class_id
@@ -703,7 +786,8 @@ module Citrine
           emitter.nop
           emitter.addu(T4, S0, S2)
           emitter.lw(A0, 0, T4)
-          emitter.call("Citrine_PromoteScratchIfNeeded")
+          emitter.move(A1, S3)
+          emitter.call("Citrine_PromoteScratchCore")
           emitter.addu(T5, S1, S2)
           emitter.sw(V0, 0, T5)
           emitter.addiu(S2, S2, 4)
@@ -712,12 +796,13 @@ module Citrine
 
           emitter.label("pscr_done")
           emitter.move(V0, S1)
-          emitter.lw(S2, 16, SP)
-          emitter.lw(S1, 20, SP)
-          emitter.lw(S0, 24, SP)
-          emitter.lw(RA, 28, SP)
+          emitter.lw(S3, 28, SP)
+          emitter.lw(S2, 32, SP)
+          emitter.lw(S1, 36, SP)
+          emitter.lw(S0, 40, SP)
+          emitter.lw(RA, 44, SP)
           emitter.jr(RA)
-          emitter.addiu(SP, SP, 32)
+          emitter.addiu(SP, SP, 48)
 
           emitter.label("pscr_ret_same")
           emitter.move(V0, A0)

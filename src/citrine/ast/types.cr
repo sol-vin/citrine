@@ -63,6 +63,8 @@ module Citrine
     GetFPS                   =   5
     GetDeltaTime             =   6
     GLStateControl           =   7
+    SetVideoMode             =   8
+    GetVideoMode             =   9
     BeginDrawing             =  10
     EndDrawing               =  11
     ClearBackground          =  12

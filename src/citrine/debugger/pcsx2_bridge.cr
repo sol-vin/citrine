@@ -199,6 +199,11 @@ module Citrine
           modified = true
         end
 
+        unless content.includes?("VsyncEnable =")
+          content = set_ini_key(content, "EmuCore/GS", "VsyncEnable", "true")
+          modified = true
+        end
+
         # Ensure a persistent default 8 MB Memory Card (Mcd001.ps2) is configured in Slot 1
         # so `citrine run` apps using `mc0:` detect a card out of the box.
         if (bin = @pcsx2_path) && !content.includes?("Slot1_Filename =")
@@ -327,7 +332,8 @@ module Citrine
         restorable_ini_path : String? = nil
         original_ini_content : String? = nil
         has_periph = (pcfg = peripheral_config) && pcfg.any?
-        needs_ini_override = has_periph || !gdb_port.nil?
+        headless_batch = batch && nogui
+        needs_ini_override = has_periph || !gdb_port.nil? || headless_batch
         if needs_ini_override
           base_ini = File.join(File.dirname(bin), "inis", "PCSX2.ini")
           base_ini = @inis_path.not_nil! if !File.exists?(base_ini) && @inis_path && File.exists?(@inis_path.not_nil!)
@@ -339,6 +345,9 @@ module Citrine
             gamecfg_content = set_ini_key(gamecfg_content, "EmuCore", "EnablePINE", "true")
             gamecfg_content = set_ini_key(gamecfg_content, "EmuCore", "PINESlot", p_slot.to_s)
           end
+          if headless_batch
+            gamecfg_content = set_ini_key(gamecfg_content, "EmuCore/GS", "VsyncEnable", "false")
+          end
           if File.exists?(base_ini)
             original_ini_content = File.read(base_ini)
             restorable_ini_path = base_ini
@@ -349,6 +358,9 @@ module Citrine
             if p_slot = gdb_port
               updated_base = set_ini_key(updated_base, "EmuCore", "EnablePINE", "true")
               updated_base = set_ini_key(updated_base, "EmuCore", "PINESlot", p_slot.to_s)
+            end
+            if headless_batch
+              updated_base = set_ini_key(updated_base, "EmuCore/GS", "VsyncEnable", "false")
             end
             File.write(base_ini, updated_base)
           end

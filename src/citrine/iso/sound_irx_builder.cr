@@ -1098,33 +1098,33 @@ module Citrine
         mips.ori(S6, ZERO, 32)  # load-delay slot + retry counter = 32
         mips.sltu(T5, T4, S5)
         mips.bnez(T5, "bank_in_range")
-        mips.nop
-        mips.move(T4, ZERO) # wrap to bank 0
+        mips.addiu(T9, S0, 0x0bec) # delay slot: preload sceCdSync stub
+        mips.move(T4, ZERO)        # wrap to bank 0
         mips.label("bank_in_range")
 
         mips.sll(T5, T4, 3)   # cur_bank_idx * 8 sectors
         mips.addu(S4, S4, T5) # S4 = target LBA to read from disc!
 
-        # Sync any prior CIO.IRX / S.IRX CDVD transfer and retry up to 32x with 2 ms IOP yield if CDVDMAN is busy!
+        # Poll non-blocking `sceCdSync(1)` before `sceCdRead` so S.IRX yields if CIO.IRX has an active read!
         mips.label("sirx_cd_retry")
-        mips.addiu(T9, S0, 0x0bec) # sceCdSync(0)
-        mips.jalr(T9); mips.move(A0, ZERO)
-
-        mips.move(A0, S4)          # target LBA
+        mips.jalr(T9); mips.ori(A0, ZERO, 1)
+        mips.bnez(V0, "sirx_cd_busy")
+        mips.move(A0, S4)          # target LBA (delay slot; harmless if branching to sirx_cd_busy)
         mips.ori(A1, ZERO, 8)      # 8 sectors (16 KB)
         mips.addiu(A2, S0, 0x1A00) # staging_buf (16 KB at S0 + 0x1A00)
         mips.addiu(T9, S0, 0x0be4) # sceCdRead
         mips.jalr(T9); mips.addiu(A3, S0, 0x0c04)
         mips.bnez(V0, "sirx_cd_ok")
+        mips.label("sirx_cd_busy")
         mips.addiu(S6, S6, -1)
         mips.blez(S6, "sirx_cd_ok")
         mips.nop
         mips.jalr(FP); mips.ori(A0, ZERO, 2000) # DelayThread(2000 us)
         mips.beq(ZERO, ZERO, "sirx_cd_retry")
-        mips.nop
+        mips.addiu(T9, S0, 0x0bec) # delay slot reloads sceCdSync stub for next iteration!
 
         mips.label("sirx_cd_ok")
-        mips.addiu(T9, S0, 0x0bec) # sceCdSync(0)
+        mips.addiu(T9, S0, 0x0bec) # sceCdSync(0) (CIO.IRX uses only sceCdSync(1), so S.IRX is sole waiter!)
         mips.jalr(T9); mips.move(A0, ZERO)
 
         # Scrub all 1,024 ADPCM block flag bytes in staging_buf to 0x02 (Loop Repeat, clearing any mid-bank End bit!)
@@ -1138,19 +1138,16 @@ module Citrine
         mips.bgtz(T5, "scrub_adpcm_flags")
         mips.addiu(T4, T4, 16)
 
-        # Patch bank boundary ADPCM loop flags:
+        # Patch bank boundary ADPCM loop flags (all 1,024 blocks already scrubbed to 0x02; T4 == T6 + 16384):
         mips.beqz(S2, "no_flag_start")
-        mips.ori(T7, ZERO, 0x02) # default: Repeat
         mips.ori(T7, ZERO, 0x06) # Loop Start + Repeat
-        mips.label("no_flag_start")
         mips.sb(T7, 1, T6)
+        mips.label("no_flag_start")
 
-        mips.addiu(T8, T6, 16368) # last block in 16KB bank
         mips.beqz(S3, "no_flag_end")
-        mips.ori(T7, ZERO, 0x02) # default: Repeat
         mips.ori(T7, ZERO, 0x03) # Loop End + Repeat
+        mips.sb(T7, -15, T4)     # last block flag byte: (T6 + 16368) + 1 == T4 - 15
         mips.label("no_flag_end")
-        mips.sb(T7, 1, T8)
 
         mips.label("do_voice_trans")
         mips.addiu(T9, S0, 0x0fc0) # FlushDcache

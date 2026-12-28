@@ -17,15 +17,21 @@ module Citrine
     D2_MADR = 0x1000A010_u32
     D2_QWC  = 0x1000A020_u32
 
-    # Default NTSC 640x448 Field Mode Display Configuration
+    # Default Display Configuration (640x448 Non-Interlaced EDTV 480p Progressive + NTSC/PAL 15 kHz presets)
     # Circuit 1 enable, CRTMD=1, MMOD=1, AMOD=1, ALP=0xFF -> 0xFF65
     PMODE_NTSC_DEFAULT = 0x000000000000FF65_u64
 
     # DISPFB: FBP=0, FBW=10 (640px), PSM=0 (PSMCT32), DBX=0, DBY=0 -> 0x1400
     DISPFB_NTSC_DEFAULT = 0x0000000000001400_u64
 
-    # DISPLAY: MAGH=3, MAGV=0, DW=2559, DH=447, DX=658, DY=50 -> 0x001bf9ff01832290
+    # EDTV 480p (mode 0x50, non-interlaced): MAGH=1 (2x VCK), MAGV=0, DW=1279, DH=447, DX=232, DY=35
+    DISPLAY_480P_DEFAULT = 0x001bf4ff008230e8_u64
+
+    # NTSC 480i (mode 0x02, interlaced): MAGH=3 (4x VCK), MAGV=0, DW=2559, DH=447, DX=656, DY=50
     DISPLAY_NTSC_DEFAULT = 0x001bf9ff01832290_u64
+
+    # PAL 576i (mode 0x03, interlaced): MAGH=3 (4x VCK), MAGV=0, DW=2559, DH=447, DX=656, DY=72
+    DISPLAY_PAL_DEFAULT = 0x001bf9ff01848290_u64
 
     # Serial I/O (UART) Registers
     SIO_BASE   = 0x1000F100_u32
