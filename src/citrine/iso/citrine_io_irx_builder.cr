@@ -13,19 +13,19 @@ module Citrine
       RPC_SERVER_ID = 0x8000C170_u32
 
       # RPC Function Numbers
-      CMD_PROBE         =  1
-      CMD_ATA_READ      =  2
-      CMD_ATA_WRITE     =  3
-      CMD_USB_POLL_HID  =  4
-      CMD_USB_MSC_READ  =  5
-      CMD_USB_MSC_WRITE =  6
-      CMD_NET_TX_RAW    =  7
-      CMD_NET_RX_RAW    =  8
-      CMD_CDVD_READ       =  9
-      CMD_SPU2_UPLOAD     = 10
-      CMD_SPU2_VOICE      = 11
-      CMD_READ_RTC        = 12
-      CMD_CDVD_READ_BULK  = 13
+      CMD_PROBE            =  1
+      CMD_ATA_READ         =  2
+      CMD_ATA_WRITE        =  3
+      CMD_USB_POLL_HID     =  4
+      CMD_USB_MSC_READ     =  5
+      CMD_USB_MSC_WRITE    =  6
+      CMD_NET_TX_RAW       =  7
+      CMD_NET_RX_RAW       =  8
+      CMD_CDVD_READ        =  9
+      CMD_SPU2_UPLOAD      = 10
+      CMD_SPU2_VOICE       = 11
+      CMD_READ_RTC         = 12
+      CMD_CDVD_READ_BULK   = 13
       CMD_SPU2_STEREO_RING = 14
 
       SRING_LEFT_BASE  = 0x0000C000
@@ -2423,8 +2423,8 @@ module Citrine
         a.ori(T0, ZERO, 0x0800) # 24 kHz fallback
         a.label("sring_p_ok")
         a.srl(T1, S3, 16)
-        a.andi(T1, T1, 1)      # is_stereo
-        a.lw(T2, 12, S1)       # vol_reg (0..0x3FFF)
+        a.andi(T1, T1, 1) # is_stereo
+        a.lw(T2, 12, S1)  # vol_reg (0..0x3FFF)
         a.nop
         a.bgtz(T2, "sring_v_ok")
         a.nop

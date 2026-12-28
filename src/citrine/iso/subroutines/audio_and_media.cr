@@ -1217,25 +1217,25 @@ module Citrine
           emitter.bnez(T2, "cvf2d_fail")
           emitter.nop
 
-          emitter.move(S0, A0)    # row_base_ptr = canvas_ptr
-          emitter.srl(S1, A1, 2)  # bw = width >> 2
-          emitter.srl(S2, A2, 2)  # bh = height >> 2
-          emitter.sll(S5, A1, 1)  # stride_bytes = width * 2
+          emitter.move(S0, A0)   # row_base_ptr = canvas_ptr
+          emitter.srl(S1, A1, 2) # bw = width >> 2
+          emitter.srl(S2, A2, 2) # bh = height >> 2
+          emitter.sll(S5, A1, 1) # stride_bytes = width * 2
           emitter.multu(S1, S2)
-          emitter.mflo(T3)        # total_blocks = bw * bh
+          emitter.mflo(T3) # total_blocks = bw * bh
           # tag_bytes = ((total_blocks + 15) >> 4) << 2
           emitter.addiu(T4, T3, 15)
           emitter.srl(T4, T4, 4)
           emitter.sll(T4, T4, 2)
-          emitter.move(S3, A3)        # tag_ptr = payload_ptr
-          emitter.addu(S4, A3, T4)    # data_ptr = payload_ptr + tag_bytes
-          emitter.move(S6, ZERO)      # b_idx = 0
+          emitter.move(S3, A3)     # tag_ptr = payload_ptr
+          emitter.addu(S4, A3, T4) # data_ptr = payload_ptr + tag_bytes
+          emitter.move(S6, ZERO)   # b_idx = 0
 
           emitter.label("cvf2d_by_loop")
           emitter.blez(S2, "cvf2d_ok")
           emitter.nop
-          emitter.move(T9, S0)        # cur_blk_ptr = row_base_ptr
-          emitter.move(S7, S1)        # bx_rem = bw
+          emitter.move(T9, S0) # cur_blk_ptr = row_base_ptr
+          emitter.move(S7, S1) # bx_rem = bw
 
           emitter.label("cvf2d_bx_loop")
           emitter.blez(S7, "cvf2d_next_by")
@@ -1376,8 +1376,8 @@ module Citrine
           emitter.nop
 
           emitter.label("cvf2d_next_by")
-          emitter.sll(T0, S5, 2)    # 4 * stride_bytes
-          emitter.addu(S0, S0, T0)  # row_base_ptr += 4 rows
+          emitter.sll(T0, S5, 2)   # 4 * stride_bytes
+          emitter.addu(S0, S0, T0) # row_base_ptr += 4 rows
           emitter.addiu(S2, S2, -1)
           emitter.j("cvf2d_by_loop")
           emitter.nop

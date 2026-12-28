@@ -330,7 +330,7 @@ module Citrine
           if dur >= 600.0
             # Feature-length / long video: 10-minute chapters (or ~12-20 chapters across a movie)
             step_sec = dur >= 3600.0 ? 600.0 : 180.0
-            num_c = Math.max(2, (dur / step_sec).ceil.to_i)
+            num_c = ::Math.max(2, (dur / step_sec).ceil.to_i)
             num_c.times do |ci|
               s_ms = ((ci.to_f64 * step_sec) * 1000.0).round.clamp(0.0, total_ms.to_f64).to_u32
               e_ms = (((ci + 1).to_f64 * step_sec) * 1000.0).round.clamp(s_ms.to_f64, total_ms.to_f64).to_u32
@@ -406,17 +406,17 @@ module Citrine
           end
         end
 
-        eff_fps = fnum.to_f64 / Math.max(1, fden).to_f64
-        est_frames = Math.max(1.0, pr.duration_seconds * eff_fps)
-        bytes_per_sec = target_max_bytes.to_f64 / Math.max(1.0, pr.duration_seconds)
+        eff_fps = fnum.to_f64 / ::Math.max(1, fden).to_f64
+        est_frames = ::Math.max(1.0, pr.duration_seconds * eff_fps)
+        bytes_per_sec = target_max_bytes.to_f64 / ::Math.max(1.0, pr.duration_seconds)
 
         # Adapt max canvas dimension to disc bitrate density so 3-hour films stay sharp without blockiness
         cap_w, cap_h = if bytes_per_sec >= 800_000.0
-                         {Math.min(512, max_width), Math.min(352, max_height)}
+                         {::Math.min(512, max_width), ::Math.min(352, max_height)}
                        elsif bytes_per_sec >= 340_000.0
-                         {Math.min(384, max_width), Math.min(288, max_height)}
+                         {::Math.min(384, max_width), ::Math.min(288, max_height)}
                        else
-                         {Math.min(320, max_width), Math.min(240, max_height)}
+                         {::Math.min(320, max_width), ::Math.min(240, max_height)}
                        end
 
         dar = pr.display_aspect.clamp(0.5, 3.0)
@@ -508,14 +508,14 @@ module Citrine
       def self.encode_csub(cues : Array(SubtitleCue), language : String = "eng", title : String = "") : Bytes
         pool = IO::Memory.new
         title_sl = title.strip.to_slice
-        title_take = Math.min(title_sl.size, 1024)
+        title_take = ::Math.min(title_sl.size, 1024)
         pool.write(title_sl[0, title_take]) if title_take > 0
 
         entries = Array(Tuple(UInt32, UInt32, UInt32, UInt16)).new(cues.size)
 
         cues.each do |c|
           sl = c.text.to_slice
-          take = Math.min(sl.size, 65_535)
+          take = ::Math.min(sl.size, 65_535)
           off = pool.pos.to_u32
           pool.write(sl[0, take]) if take > 0
           entries << {c.start_ms, c.end_ms, off, take.to_u16}
@@ -530,7 +530,7 @@ module Citrine
 
         lang_b = Bytes.new(4, 0_u8)
         lraw = language.downcase.to_slice
-        lang_b[0, Math.min(4, lraw.size)].copy_from(lraw[0, Math.min(4, lraw.size)])
+        lang_b[0, ::Math.min(4, lraw.size)].copy_from(lraw[0, ::Math.min(4, lraw.size)])
         io.write(lang_b)
 
         entries.each do |(s_ms, e_ms, toff, tlen)|
@@ -610,9 +610,9 @@ module Citrine
         format : Importers::GSColorFormat = Importers::GSColorFormat::PSMCT16,
       ) : Tuple(Int32, TextureImporter::ThemePalette)
         sample_t = if duration_seconds > 30.0
-                     Math.min(duration_seconds * 0.15, 90.0)
+                     ::Math.min(duration_seconds * 0.15, 90.0)
                    else
-                     Math.min(duration_seconds * 0.35, Math.max(0.0, duration_seconds - 0.2))
+                     ::Math.min(duration_seconds * 0.35, ::Math.max(0.0, duration_seconds - 0.2))
                    end
 
         tmp_png = "#{output_cbt_path}.poster_#{Process.pid}_#{Random::Secure.hex(3)}.png"
@@ -665,7 +665,7 @@ module Citrine
         eff_h = height ? Importers::CvfEncoder.align16_dim(height) : rec_h
         eff_fnum = fps_num || rec_fnum
         eff_fden = fps_den || rec_fden
-        eff_fps = (eff_fnum.to_f64 / Math.max(1, eff_fden).to_f64).round.to_i.clamp(8, 60)
+        eff_fps = (eff_fnum.to_f64 / ::Math.max(1, eff_fden).to_f64).round.to_i.clamp(8, 60)
 
         aud_ch = if !pr.has_audio
                    0
@@ -735,8 +735,8 @@ module Citrine
           rn = w // g
           rd = h // g
           while rn > 255 || rd > 255
-            rn = Math.max(1, (rn + 1) >> 1)
-            rd = Math.max(1, (rd + 1) >> 1)
+            rn = ::Math.max(1, (rn + 1) >> 1)
+            rd = ::Math.max(1, (rd + 1) >> 1)
           end
           return {rn, rd}
         end

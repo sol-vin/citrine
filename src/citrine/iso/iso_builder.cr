@@ -24,8 +24,8 @@ module Citrine
     alias DiscLayoutPlanner = Citrine::ISO::DiscLayoutPlanner
     alias UdfBridgeBuilder = Citrine::ISO::UdfBridgeBuilder
 
-    SECTOR_SIZE       =      2048
-    DVD_AUTO_SECTORS  = 300_000_u32 # Auto-enable Sony PS2 DVD ISO9660 + UDF 1.02 Bridge above ~614 MB
+    SECTOR_SIZE      =        2048
+    DVD_AUTO_SECTORS = 300_000_u32 # Auto-enable Sony PS2 DVD ISO9660 + UDF 1.02 Bridge above ~614 MB
 
     record IsoFile, name : String, data : Bytes, sector : UInt32, size : UInt32
 

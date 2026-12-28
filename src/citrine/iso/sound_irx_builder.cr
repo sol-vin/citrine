@@ -953,7 +953,7 @@ module Citrine
         sub_mips.lui(S3, 0x0001)
         sub_mips.ori(S4, ZERO, 0x2000) # stereo per-channel DMA size = 8 KB
         sub_mips.label("rad_sz_ok")
-        sub_mips.ori(S3, S3, 0x5000)   # 0x15000
+        sub_mips.ori(S3, S3, 0x5000) # 0x15000
         sub_mips.bnez(S1, "rad_flag_b")
         sub_mips.ori(T7, ZERO, 0x06)
         sub_mips.sb(T7, 1, T6)
@@ -1358,7 +1358,7 @@ module Citrine
         mips.beqz(T2, "stream_timer_fallback")
         mips.lw(T3, 0x1908, S0) # next_refill_bank (0 = Bank A, 1 = Bank B)
 
-        mips.lw(T4, 0x18F4, S0) # cur_flags
+        mips.lw(T4, 0x18F4, S0)    # cur_flags
         mips.ori(T5, ZERO, 0x003E) # default mono safe page span (62 pages)
         mips.andi(T4, T4, 2)       # stereo bit
         mips.beqz(T4, "nax_mono_bounds")
@@ -1480,7 +1480,7 @@ module Citrine
         mips.sll(T2, T0, 4)     # cur_track * 16
         mips.addiu(T3, S0, 0x5B20)
         mips.addu(T3, T3, T2)
-        mips.lw(T4, 4, T3) # 32-bit bank_count!
+        mips.lw(T4, 4, T3)        # 32-bit bank_count!
         mips.sw(ZERO, 0x18F8, S0) # clear eof_drain_banks (fills T4 load-delay slot)
         mips.sltu(T5, S6, T4)
         mips.bnez(T5, "seek_bank_in_bounds")
@@ -1560,7 +1560,7 @@ module Citrine
         mips.andi(T0, T0, 2)
         mips.beqz(T0, "kon_do_fire")
         mips.nop
-        mips.ori(A1, ZERO, 3)   # stereo KON Voices 0 + 1 atomically!
+        mips.ori(A1, ZERO, 3) # stereo KON Voices 0 + 1 atomically!
         mips.label("kon_do_fire")
         mips.jalr(S3); mips.nop
         mips.jalr(FP); mips.ori(A0, ZERO, 100)

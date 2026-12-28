@@ -14,7 +14,7 @@ module Citrine
     #   + temporal P-frame delta codec (`SKIP` / `FLAT` / `CCC4` / `RAW16`), GOP keyframe LBA seek index,
     #   exact rational `fps_num/fps_den`, and continuous 4-block-aligned True Stereo SPU2 ADPCM slices.
     module CvfEncoder
-      SECTOR_SIZE    =   2048
+      SECTOR_SIZE    = 2048
       MAGIC          = "CVF1"
       FRAME_MAGIC    = "FRAM"
       MAGIC_V2       = "CVF2"
@@ -26,27 +26,27 @@ module Citrine
       FLAG_DITHERED  = 0x0008_u16
 
       FRAME_FLAG_KEYFRAME = 0x0001_u16
-      CODEC_CCC16_SWAR    =   0x01_u8
+      CODEC_CCC16_SWAR    =    0x01_u8
 
       # Classic 4x4 Bayer ordered dither thresholds (`B_16 * 16 + 8`, range `8..248`, mean `128`)
       # Exact 1-LSB sub-step dithering in `(c8 * 31 + thresh) // 255`: pure 0 -> 0, pure 255 -> 31 (noiseless black/white!).
       BAYER_4X4_THRESH = StaticArray[
-          8, 136,  40, 168,
-        200,  72, 232, 104,
-         56, 184,  24, 152,
-        248, 120, 216,  88,
+        8, 136, 40, 168,
+        200, 72, 232, 104,
+        56, 184, 24, 152,
+        248, 120, 216, 88,
       ]
 
       # 8-step closed-loop GOP quality ladder: `{skip_sad, skip_max, flat_sad, flat_max, raw_sse}`
       QUALITY_LADDER = StaticArray[
-        {4, 1, 4, 1, 18},          # 0: :ultra (~41+ dB PSNR)
-        {10, 1, 8, 1, 44},         # 1: :high  (~37-39 dB PSNR)
-        {18, 2, 14, 2, 96},        # 2: :balanced_hi
-        {28, 2, 22, 2, 210},       # 3: :balanced
-        {40, 3, 32, 3, 480},       # 4: :dvd_film (fits 3h 24fps film on single DVD-5)
-        {56, 4, 46, 3, 1200},      # 5: :long_play
-        {76, 5, 64, 4, 9_999_999}, # 6: :extended_play (disables 32B RAW16 blocks)
-        {104, 6, 88, 5, 9_999_999},# 7: :max_compress
+        {4, 1, 4, 1, 18},           # 0: :ultra (~41+ dB PSNR)
+        {10, 1, 8, 1, 44},          # 1: :high  (~37-39 dB PSNR)
+        {18, 2, 14, 2, 96},         # 2: :balanced_hi
+        {28, 2, 22, 2, 210},        # 3: :balanced
+        {40, 3, 32, 3, 480},        # 4: :dvd_film (fits 3h 24fps film on single DVD-5)
+        {56, 4, 46, 3, 1200},       # 5: :long_play
+        {76, 5, 64, 4, 9_999_999},  # 6: :extended_play (disables 32B RAW16 blocks)
+        {104, 6, 88, 5, 9_999_999}, # 7: :max_compress
       ]
 
       struct CvfHeader
@@ -693,11 +693,11 @@ module Citrine
         end
         mse = sse / (px_count.to_f64 * 3.0)
         return 99.0 if mse < 1.0e-6
-        10.0 * Math.log10((255.0 * 255.0) / mse)
+        10.0 * ::Math.log10((255.0 * 255.0) / mse)
       end
 
       def self.compute_psnr_psmct16(ref_u16 : Slice(UInt16), dec_u16 : Slice(UInt16)) : Float64
-        n = Math.min(ref_u16.size, dec_u16.size)
+        n = ::Math.min(ref_u16.size, dec_u16.size)
         return 99.0 if n <= 0
         sse = 0.0_f64
         n.times do |i|
@@ -710,7 +710,7 @@ module Citrine
         end
         mse = sse / (n.to_f64 * 3.0)
         return 99.0 if mse < 1.0e-6
-        10.0 * Math.log10((255.0 * 255.0) / mse)
+        10.0 * ::Math.log10((255.0 * 255.0) / mse)
       end
 
       # Encodes an in-memory array of `PSMCT32` / `PSMCT16` `TextureAsset` frames + optional `SoundAsset` into `CVF2` bytes.
@@ -820,7 +820,7 @@ module Citrine
           cur_sector += (pp.size // SECTOR_SIZE).to_u32
         end
 
-        dur_ms = ((num_frames.to_f64 * fps_den.to_f64 * 1000.0) / Math.max(1, fps_num).to_f64).round.to_u32
+        dur_ms = ((num_frames.to_f64 * fps_den.to_f64 * 1000.0) / ::Math.max(1, fps_num).to_f64).round.to_u32
         flags = 0_u16
         flags |= FLAG_HAS_AUDIO if has_audio
         flags |= FLAG_LOOP if loop_video
@@ -833,7 +833,7 @@ module Citrine
           width: w.to_u16,
           height: h.to_u16,
           fps_num: fps_num.to_u32,
-          fps_den: Math.max(1, fps_den).to_u32,
+          fps_den: ::Math.max(1, fps_den).to_u32,
           frame_count: num_frames.to_u32,
           total_sectors: cur_sector,
           index_start_sector: 1_u32,
@@ -868,15 +868,15 @@ module Citrine
         return nil unless Process.find_executable("ffmpeg")
         w = align16_dim(config.width)
         h = align16_dim(config.height)
-        fnum = Math.max(1, config.fps_num)
-        fden = Math.max(1, config.fps_den)
+        fnum = ::Math.max(1, config.fps_num)
+        fden = ::Math.max(1, config.fps_den)
         fps_f = fnum.to_f64 / fden.to_f64
         gop = config.gop_frames.clamp(1, 240)
 
         # Probe source duration if not explicitly bounded
         total_dur_sec = config.duration_sec || probe_duration_seconds(input_path)
         total_dur_sec = 1.0 if total_dur_sec <= 0.05
-        est_total_frames = Math.max(1, (total_dur_sec * fps_f).round.to_i)
+        est_total_frames = ::Math.max(1, (total_dur_sec * fps_f).round.to_i)
 
         Dir.mkdir_p(File.dirname(output_path))
         uid = "#{Process.pid}_#{Random::Secure.hex(4)}"
@@ -929,7 +929,7 @@ module Citrine
           if use_parallel
             # Parallel GOP-aligned segment encoding across multiple `--release` worker processes!
             wexe = config.worker_exe.not_nil!
-            gops_per_seg = Math.max(8, ((est_total_frames // gop) + config.workers * 2 - 1) // (config.workers * 2))
+            gops_per_seg = ::Math.max(8, ((est_total_frames // gop) + config.workers * 2 - 1) // (config.workers * 2))
             frames_per_seg = gops_per_seg * gop
             num_segs = (est_total_frames + frames_per_seg - 1) // frames_per_seg
 
@@ -938,13 +938,13 @@ module Citrine
               sf_start = si * frames_per_seg
               sf_count = (si == num_segs - 1) ? (est_total_frames + 120 - sf_start) : frames_per_seg
               s_time = config.start_sec + (sf_start.to_f64 * fden.to_f64 / fnum.to_f64)
-              seg_budget = ((target_vid_bytes.to_f64 * sf_count.to_f64) / Math.max(1, est_total_frames).to_f64).round.to_u64
+              seg_budget = ((target_vid_bytes.to_f64 * sf_count.to_f64) / ::Math.max(1, est_total_frames).to_f64).round.to_u64
               s_file = "#{output_path}.vseg#{sprintf("%03d", si)}_#{uid}.bin"
               seg_files << s_file
               seg_specs << {si, s_time, sf_count, seg_budget, s_file}
             end
 
-            jobs = Math.min(config.workers, seg_specs.size)
+            jobs = ::Math.min(config.workers, seg_specs.size)
             cursor = 0
             done_segs = 0
             active = [] of Tuple(Int32, Process)
@@ -953,7 +953,7 @@ module Citrine
               while cursor < seg_specs.size && active.size < jobs
                 si, stime, scnt, sbud, sfile = seg_specs[cursor]
                 cursor += 1
-                max_t = config.duration_sec ? Math.max(0.1, (config.start_sec + config.duration_sec.not_nil!) - stime) : 0.0
+                max_t = config.duration_sec ? ::Math.max(0.1, (config.start_sec + config.duration_sec.not_nil!) - stime) : 0.0
                 w_args = [
                   "cvf2_seg_worker",
                   input_path,
@@ -985,14 +985,14 @@ module Citrine
                 st = proc.wait
                 _, stime, scnt, sbud, sfile = seg_specs[si]
                 unless st.success? && File.exists?(sfile) && File.size(sfile) >= 4
-                  max_t = config.duration_sec ? Math.max(0.1, (config.start_sec + config.duration_sec.not_nil!) - stime) : 0.0
+                  max_t = config.duration_sec ? ::Math.max(0.1, (config.start_sec + config.duration_sec.not_nil!) - stime) : 0.0
                   ok_retry = encode_segment_to_vseg(
                     input_path, sfile, w, h, fnum, fden, gop, base_q, config.dither, stime, scnt, sbud, max_t
                   )
                   return nil unless ok_retry
                 end
                 done_segs += 1
-                progress.call(Math.min(est_total_frames, done_segs * frames_per_seg), est_total_frames)
+                progress.call(::Math.min(est_total_frames, done_segs * frames_per_seg), est_total_frames)
               end
             end
 
@@ -1117,10 +1117,10 @@ module Citrine
                      elsif est_frames_hint > 0
                        est_frames_hint
                      else
-                       Math.max(1, ((max_dur_sec > 0.0 ? max_dur_sec : 60.0) * fnum.to_f64 / fden.to_f64).round.to_i)
+                       ::Math.max(1, ((max_dur_sec > 0.0 ? max_dur_sec : 60.0) * fnum.to_f64 / fden.to_f64).round.to_i)
                      end
         cur_q = base_q.clamp(0, 7)
-        min_q = Math.max(0, base_q - 1)
+        min_q = ::Math.max(0, base_q - 1)
         written_vid_bytes = 0_u64
         encoded_frames = 0
 
@@ -1280,7 +1280,7 @@ module Citrine
           prev_fi = ent.frame_index
         end
 
-        vid_dur = (hdr.frame_count.to_f64 * hdr.fps_den.to_f64) / Math.max(1_u32, hdr.fps_num).to_f64
+        vid_dur = (hdr.frame_count.to_f64 * hdr.fps_den.to_f64) / ::Math.max(1_u32, hdr.fps_num).to_f64
         aud_dur = if hdr.has_audio? && hdr.audio_sample_rate > 0_u32
                     (hdr.total_audio_blocks_per_ch.to_f64 * 28.0) / hdr.audio_sample_rate.to_f64
                   else
@@ -1289,7 +1289,7 @@ module Citrine
         av_drift_ms = (vid_dur - aud_dur).abs * 1000.0
 
         # Sample evenly-spaced keyframes across the entire file (including near EOF past 2 GiB on feature films!)
-        step = Math.max(1, index.size // Math.max(1, sample_keyframes))
+        step = ::Math.max(1, index.size // ::Math.max(1, sample_keyframes))
         chosen = [] of Cvf2IndexEntry
         i = 0
         while i < index.size && chosen.size < sample_keyframes
@@ -1303,7 +1303,7 @@ module Citrine
         w = hdr.width.to_i32
         h = hdr.height.to_i32
         canvas = Slice(UInt16).new(w * h, 0x8000_u16)
-        pkt_buf = Bytes.new(Math.max(1, hdr.max_packet_sectors.to_i32) * SECTOR_SIZE)
+        pkt_buf = Bytes.new(::Math.max(1, hdr.max_packet_sectors.to_i32) * SECTOR_SIZE)
         chain_ok = true
         psnrs = [] of Float64
 
@@ -1369,8 +1369,8 @@ module Citrine
             end
 
             if (src_p = source_video_path) && File.exists?(src_p) && Process.find_executable("ffmpeg")
-              t_sec = (kf.frame_index.to_f64 * hdr.fps_den.to_f64) / Math.max(1_u32, hdr.fps_num).to_f64
-              coarse_ss = Math.max(0.0, t_sec - 1.5)
+              t_sec = (kf.frame_index.to_f64 * hdr.fps_den.to_f64) / ::Math.max(1_u32, hdr.fps_num).to_f64
+              coarse_ss = ::Math.max(0.0, t_sec - 1.5)
               fine_ss = t_sec - coarse_ss
               ref_io = IO::Memory.new(w * h * 3)
               ff_args = ["-nostdin", "-v", "error"]
@@ -1418,7 +1418,7 @@ module Citrine
       # in every 32-entry block) and scales alpha `0..255 -> 0..0x80` for GS `TCC=1` modulation.
       def self.swizzle_csm1_rgba(pal : Bytes) : Bytes
         out = Bytes.new(1024, 0_u8)
-        count = Math.min(256, pal.size // 4)
+        count = ::Math.min(256, pal.size // 4)
         count.times do |i|
           dst_idx = (i & ~0x18) | ((i & 0x08) << 1) | ((i & 0x10) >> 1)
           src_off = i * 4
@@ -1510,7 +1510,7 @@ module Citrine
           actual_audio_len = 0_u32
           if has_audio && audio_cursor < audio_blocks.size
             avail = audio_blocks.size - audio_cursor
-            take = Math.min(avail, audio_slot_bytes.to_i)
+            take = ::Math.min(avail, audio_slot_bytes.to_i)
             actual_audio_len = take.to_u32
           end
 
@@ -1600,9 +1600,9 @@ module Citrine
         end
 
         # Auto-select initial quality dial from per-frame byte budget vs raw PSMCT16 frame size
-        bytes_per_frame = target_vid_bytes.to_f64 / Math.max(1, est_frames).to_f64
+        bytes_per_frame = target_vid_bytes.to_f64 / ::Math.max(1, est_frames).to_f64
         raw_16_bytes = (w * h * 2).to_f64
-        ratio = bytes_per_frame / Math.max(1.0, raw_16_bytes)
+        ratio = bytes_per_frame / ::Math.max(1.0, raw_16_bytes)
         if ratio >= 0.45
           0 # :ultra
         elsif ratio >= 0.22
@@ -1668,8 +1668,8 @@ module Citrine
         dither : Bool,
       ) : Nil
         dst.fill(0x8000_u16)
-        copy_w = Math.min(w, tex.width)
-        copy_h = Math.min(h, tex.height)
+        copy_w = ::Math.min(w, tex.width)
+        copy_h = ::Math.min(h, tex.height)
         case tex.format
         when GSColorFormat::PSMCT16
           copy_h.times do |y|
@@ -1716,7 +1716,7 @@ module Citrine
         src_ch = snd.channels.clamp(1, 2)
         frames_cnt = snd.pcm_samples.size // src_ch
         # Pad total blocks to a multiple of 4 blocks (4 * 28 = 112 PCM frames) for 64B SPU2 DMA alignment
-        quads = Math.max(1, (frames_cnt + 111) // 112)
+        quads = ::Math.max(1, (frames_cnt + 111) // 112)
         total_blocks = quads * 4
 
         left_out = Bytes.new(total_blocks * 16, 0_u8)
@@ -2036,7 +2036,7 @@ module Citrine
             cur_sector += (pp.size // SECTOR_SIZE).to_u32
           end
 
-          dur_ms = ((global_fi.to_f64 * fden.to_f64 * 1000.0) / Math.max(1, fnum).to_f64).round.clamp(0.0, UInt32::MAX.to_f64).to_u32
+          dur_ms = ((global_fi.to_f64 * fden.to_f64 * 1000.0) / ::Math.max(1, fnum).to_f64).round.clamp(0.0, UInt32::MAX.to_f64).to_u32
           flags = 0_u16
           flags |= FLAG_HAS_AUDIO if has_audio
           flags |= FLAG_LOOP if config.loop_video

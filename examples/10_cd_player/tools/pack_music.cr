@@ -19,7 +19,7 @@ require "digest/sha1"
 # ==============================================================================
 
 module MusicPackTool
-  COVER_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+  COVER_IMAGE_EXTS      = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
   PREFERRED_COVER_STEMS = ["cover", "folder", "front", "album", "artwork", "art", "jacket"]
 
   struct QueuedEntry

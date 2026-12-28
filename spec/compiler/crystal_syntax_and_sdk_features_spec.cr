@@ -217,9 +217,9 @@ describe "Crystal Syntax Semantics, Macro Expansion, S.IRX Streaming & SDK Suite
     native_ids.should contain(Citrine::NativeId::ChannelTryReceive)
   end
 
-  it "compiles all 21 PS2 SDK examples (01..21) cleanly within SPRAM virtual register budgets" do
+  it "compiles all 22 PS2 SDK examples (01..22) cleanly within SPRAM virtual register budgets" do
     dirs = Dir.children("examples").select { |d| File.exists?(File.join("examples", d, "main.cr")) }.sort
-    dirs.size.should eq(21)
+    dirs.size.should eq(22)
     dirs.each do |d|
       tc = Citrine::Spec::Ps2TestCase.new("compile_audit_#{d}")
       tc.target("examples/#{d}/main.cr")

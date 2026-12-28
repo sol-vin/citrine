@@ -195,7 +195,7 @@ module Citrine
 
           if hdr
             mb = hdr.byte_size.to_f64 / (1024.0 * 1024.0)
-            kbps = (hdr.byte_size.to_f64 * 8.0 / 1000.0) / Math.max(0.1, pr.duration_seconds)
+            kbps = (hdr.byte_size.to_f64 * 8.0 / 1000.0) / ::Math.max(0.1, pr.duration_seconds)
             puts sprintf("[SUCCESS] CVF2 exported: %.2f MB (%d sectors, %d frames, %d keyframes, %.0f kbps)", mb, hdr.total_sectors, hdr.frame_count, hdr.index_entry_count, kbps)
 
             if args.includes?("--subtitles") && !pr.subtitles.empty?

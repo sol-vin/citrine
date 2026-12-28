@@ -42,6 +42,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ffmpeg
 
+      - name: Install System Dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install ffmpeg
+          fi
+          ffmpeg -version | head -n 1
+
       - name: Install System Dependencies (Windows)
         if: runner.os == 'Windows'
         shell: pwsh

@@ -46,8 +46,8 @@ module Citrine
       TAG_IDENT_FE   = 0x0105_u16
       TAG_IDENT_EAHD = 0x0106_u16
 
-      UDF_REV_102        =       0x0102_u16
-      GENERATOR          = "DVD-ROM GENERATOR"
+      UDF_REV_102 = 0x0102_u16
+      GENERATOR   = "DVD-ROM GENERATOR"
       # ECMA-167 §14.14.1.1: bits 30..31 of short_ad.extLength encode ExtentType (00 = recorded & allocated),
       # so each extent must stay < 2^30 bytes and be 2,048B logical-block aligned (524,287 * 2,048 = 1,073,739,776 B).
       MAX_SHORT_AD_BYTES = 0x3FFF_F800_u64
@@ -119,7 +119,7 @@ module Citrine
       def self.put_ascii(buf : Bytes, off : Int32, max_len : Int32, text : String, pad_byte : UInt8 = 0_u8) : Nil
         max_len.times { |i| buf[off + i] = pad_byte }
         src = text.to_slice
-        n = Math.min(src.size, max_len)
+        n = ::Math.min(src.size, max_len)
         buf[off, n].copy_from(src[0, n]) if n > 0
       end
 
@@ -129,7 +129,7 @@ module Citrine
         buf[off] = 0x08_u8
         if text && !text.empty?
           src = text.to_slice
-          n = Math.min(src.size, field_len - 2)
+          n = ::Math.min(src.size, field_len - 2)
           buf[off + 1, n].copy_from(src[0, n]) if n > 0
           buf[off + field_len - 1] = (1 + n).to_u8
         else
@@ -283,7 +283,7 @@ module Citrine
         put_u32_le(lvd, 212, SECTOR_SIZE.to_u32)
         put_ascii(lvd, 216 + 1, 23, "*OSTA UDF Compliant")
         put_u16_le(lvd, 216 + 24, UDF_REV_102)
-        lvd[216 + 26] = 0x03_u8       # HARD_WRITE_PROTECT | SOFT_WRITE_PROTECT
+        lvd[216 + 26] = 0x03_u8        # HARD_WRITE_PROTECT | SOFT_WRITE_PROTECT
         put_u32_le(lvd, 248, 4096_u32) # FSD + TD = 2 sectors (4096 bytes) at logicalBlockNum 0
         put_u32_le(lvd, 252, 0_u32)
         put_u16_le(lvd, 256, 0_u16)
@@ -406,11 +406,11 @@ module Citrine
         # 1. Parent directory FID (`..`)
         parent_len = align4(38)
         rec = Bytes.new(parent_len, 0_u8)
-        put_u16_le(rec, 16, 1_u16)                               # fileVersionNum = 1
-        rec[18] = 0x0A_u8                                        # FID_FILE_CHAR_DIRECTORY | FID_FILE_CHAR_PARENT
-        rec[19] = 0_u8                                           # lengthFileIdent = 0
-        put_u32_le(rec, 20, parent_icb_byte_len)                 # icb.extLength
-        put_u32_le(rec, 24, parent_icb_lba - partition_start_lba)# icb.extLocation.logicalBlockNum
+        put_u16_le(rec, 16, 1_u16)                                # fileVersionNum = 1
+        rec[18] = 0x0A_u8                                         # FID_FILE_CHAR_DIRECTORY | FID_FILE_CHAR_PARENT
+        rec[19] = 0_u8                                            # lengthFileIdent = 0
+        put_u32_le(rec, 20, parent_icb_byte_len)                  # icb.extLength
+        put_u32_le(rec, 24, parent_icb_lba - partition_start_lba) # icb.extLocation.logicalBlockNum
         put_u16_le(rec, 28, 0_u16)
         set_tag(rec, TAG_IDENT_FID, cur_lba - partition_start_lba, parent_len - 16)
         space = SECTOR_SIZE - (pos % SECTOR_SIZE)
@@ -469,37 +469,37 @@ module Citrine
         sec = Bytes.new(SECTOR_SIZE, 0_u8)
 
         # icbTag at 16..35
-        put_u16_le(sec, 16 + 4, 4_u16)                     # ICBTAG_STRATEGY_TYPE_4
-        put_u16_le(sec, 16 + 8, 1_u16)                     # numEntries = 1
-        sec[16 + 11] = is_dir ? 4_u8 : 5_u8                # DIRECTORY (4) or REGULAR (5)
-        put_u16_le(sec, 16 + 18, 0x0630_u16)               # NONRELOCATABLE | ARCHIVE | CONTIGUOUS | SYSTEM
+        put_u16_le(sec, 16 + 4, 4_u16)       # ICBTAG_STRATEGY_TYPE_4
+        put_u16_le(sec, 16 + 8, 1_u16)       # numEntries = 1
+        sec[16 + 11] = is_dir ? 4_u8 : 5_u8  # DIRECTORY (4) or REGULAR (5)
+        put_u16_le(sec, 16 + 18, 0x0630_u16) # NONRELOCATABLE | ARCHIVE | CONTIGUOUS | SYSTEM
 
-        put_u32_le(sec, 36, 0xFFFF_FFFF_u32)               # uid
-        put_u32_le(sec, 40, 0xFFFF_FFFF_u32)               # gid
-        put_u32_le(sec, 44, 0x0000_14A5_u32)               # r-xr-xr-x permissions
+        put_u32_le(sec, 36, 0xFFFF_FFFF_u32) # uid
+        put_u32_le(sec, 40, 0xFFFF_FFFF_u32) # gid
+        put_u32_le(sec, 44, 0x0000_14A5_u32) # r-xr-xr-x permissions
         put_u16_le(sec, 48, file_link_count)
-        put_u64_le(sec, 56, data_byte_size)                # informationLength
+        put_u64_le(sec, 56, data_byte_size) # informationLength
         blocks_rec = data_byte_size > 0_u64 ? PakBuilder.sectors_for_bytes(data_byte_size).to_u64 : 0_u64
-        put_u64_le(sec, 64, blocks_rec)                    # logicalBlocksRecorded
-        put_timestamp(sec, 72)                             # accessTime
-        put_timestamp(sec, 84)                             # modificationTime
-        put_timestamp(sec, 96)                             # attrTime
-        put_u32_le(sec, 108, 1_u32)                        # checkpoint = 1
-        put_ascii(sec, 128 + 1, 23, GENERATOR)             # impIdent
-        put_u64_le(sec, 160, unique_id)                    # uniqueID
-        put_u32_le(sec, 168, 132_u32)                      # lengthExtendedAttr = 132
+        put_u64_le(sec, 64, blocks_rec)        # logicalBlocksRecorded
+        put_timestamp(sec, 72)                 # accessTime
+        put_timestamp(sec, 84)                 # modificationTime
+        put_timestamp(sec, 96)                 # attrTime
+        put_u32_le(sec, 108, 1_u32)            # checkpoint = 1
+        put_ascii(sec, 128 + 1, 23, GENERATOR) # impIdent
+        put_u64_le(sec, 160, unique_id)        # uniqueID
+        put_u32_le(sec, 168, 132_u32)          # lengthExtendedAttr = 132
 
         # Extended Attribute Header Descriptor at 176..199 (24 bytes)
         eahd = sec[176, 24]
-        put_u32_le(eahd, 16, 24_u32)                       # impAttrLocation
-        put_u32_le(eahd, 20, 132_u32)                      # appAttrLocation
+        put_u32_le(eahd, 16, 24_u32)  # impAttrLocation
+        put_u32_le(eahd, 20, 132_u32) # appAttrLocation
         set_tag(eahd, TAG_IDENT_EAHD, icb_lba - partition_start_lba, 24 - 16)
 
         # ImpUseExtAttr #1 (*UDF FreeEASpace) at 200..251 (48 + 4 = 52 bytes)
-        put_u32_le(sec, 200, 2048_u32)                     # EXTATTR_IMP_USE
-        sec[204] = 1_u8                                    # EXTATTR_SUBTYPE
-        put_u32_le(sec, 208, 52_u32)                       # attrLength
-        put_u32_le(sec, 212, 4_u32)                        # impUseLength
+        put_u32_le(sec, 200, 2048_u32) # EXTATTR_IMP_USE
+        sec[204] = 1_u8                # EXTATTR_SUBTYPE
+        put_u32_le(sec, 208, 52_u32)   # attrLength
+        put_u32_le(sec, 212, 4_u32)    # impUseLength
         put_ascii(sec, 216 + 1, 23, "*UDF FreeEASpace")
         put_u16_le(sec, 216 + 24, UDF_REV_102)
         csum1 = 0_u16

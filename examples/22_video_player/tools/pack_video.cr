@@ -266,7 +266,7 @@ module VideoPackTool
     raise "pack_video: No playable video files discovered!" if videos.empty?
 
     ctx.set_media(:dvd)
-    total_dur = videos.sum(0.0_f64) { |v| Math.max(1.0, v.probe.duration_seconds) }
+    total_dur = videos.sum(0.0_f64) { |v| ::Math.max(1.0, v.probe.duration_seconds) }
     ctx.log("[pack_video] Preparing DVD Video Disc: #{videos.size} title(s), total runtime #{sprintf("%.1f", total_dur / 60.0)} min (budget #{max_mb} MiB)...")
 
     subtitle_corpus = IO::Memory.new
@@ -277,7 +277,7 @@ module VideoPackTool
       vid.poster_vfs_path = "videos/#{vid_tag}/poster.cbt"
 
       pr = vid.probe
-      share = Math.max(1.0, pr.duration_seconds) / Math.max(1.0, total_dur)
+      share = ::Math.max(1.0, pr.duration_seconds) / ::Math.max(1.0, total_dur)
       vid_budget = ((total_budget_bytes.to_f64 * share).round.to_u64).clamp(16_777_216_u64, total_budget_bytes)
 
       # 1. Poster thumbnail (`256x144` PSMCT32 = 144 KB) + ambient ThemePalette
@@ -468,7 +468,7 @@ module VideoPackTool
 
   private def self.write_lp_string(io : IO, s : String) : Nil
     sl = s.to_slice
-    take = Math.min(sl.size, 65_535)
+    take = ::Math.min(sl.size, 65_535)
     io.write_bytes(take.to_u16, IO::ByteFormat::LittleEndian)
     io.write(sl[0, take]) if take > 0
   end

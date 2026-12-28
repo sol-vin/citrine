@@ -42,11 +42,11 @@ module Citrine
         # Reads at most `max_bytes` from the start of the payload without loading large disk files into RAM.
         def read_header(max_bytes : Int32 = 64) : Bytes
           if mem = @memory_bytes
-            n = Math.min(mem.size, max_bytes)
+            n = ::Math.min(mem.size, max_bytes)
             return mem[0, n]
           elsif path = @file_path
             return Bytes.empty unless File.exists?(path) && @byte_size > 0_u64
-            n = Math.min(@byte_size, max_bytes.to_u64).to_i
+            n = ::Math.min(@byte_size, max_bytes.to_u64).to_i
             buf = Bytes.new(n)
             File.open(path, "rb") do |f|
               total = 0
@@ -242,7 +242,7 @@ module Citrine
               kb = (item.byte_size + 1023_u64) // 1024_u64
               lba_range = sprintf("%07d..%07d", item.start_lba, item.end_lba)
               io.puts sprintf("  %-18s %-12d %-10d %-10s %-12s %s",
-                lba_range, item.sector_count, kb, item.zone_name[0, Math.min(10, item.zone_name.size)], kind_str, item.iso_path)
+                lba_range, item.sector_count, kb, item.zone_name[0, ::Math.min(10, item.zone_name.size)], kind_str, item.iso_path)
             end
             io.puts "------------------------------------------------------------------------------"
             mb = total_bytes.to_f64 / (1024.0 * 1024.0)
@@ -485,7 +485,7 @@ module Citrine
           next if matched_group_keys.size < 2
           anchor_idx = ordered_keys.index(matched_group_keys.first) || 0
           ordered_keys.reject! { |k| matched_group_keys.includes?(k) }
-          insert_pos = Math.min(anchor_idx, ordered_keys.size)
+          insert_pos = ::Math.min(anchor_idx, ordered_keys.size)
           matched_group_keys.each_with_index do |mk, offset|
             ordered_keys.insert(insert_pos + offset, mk)
           end
@@ -509,9 +509,9 @@ module Citrine
         parts.map_with_index do |seg, idx|
           up = seg.upcase.gsub(/[^A-Z0-9_\.]/, "_")
           if idx < parts.size - 1
-            up.gsub('.', '_')[0, Math.min(31, up.size)]
+            up.gsub('.', '_')[0, ::Math.min(31, up.size)]
           else
-            up[0, Math.min(30, up.size)]
+            up[0, ::Math.min(30, up.size)]
           end
         end.join('/')
       end

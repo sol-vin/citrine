@@ -259,13 +259,13 @@ module Citrine
           cfg = CvfEncoder::Cvf2EncodeConfig.new(
             width: CvfEncoder.align16_dim(width),
             height: CvfEncoder.align16_dim(height),
-            fps_num: Math.max(1, fps),
+            fps_num: ::Math.max(1, fps),
             fps_den: 1,
             audio_rate: audio_rate,
             audio_channels: audio_channels.clamp(0, 2),
             loop_video: loop_video,
             dither: true,
-            gop_frames: Math.max(8, fps),
+            gop_frames: ::Math.max(8, fps),
             quality: quality,
             target_max_bytes: target_max_bytes
           )

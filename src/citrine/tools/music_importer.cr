@@ -199,13 +199,13 @@ module Citrine
       ) : Importers::CasHeader?
         channels = stereo ? 2 : 1
         return nil unless Importers::CasEncoder.encode_from_ffmpeg(
-          input_path,
-          output_path,
-          sample_rate: sample_rate,
-          channels: channels,
-          loop_audio: loop_audio,
-          gain: gain
-        )
+                            input_path,
+                            output_path,
+                            sample_rate: sample_rate,
+                            channels: channels,
+                            loop_audio: loop_audio,
+                            gain: gain
+                          )
         File.open(output_path, "rb") { |f| Importers::CasHeader.read(f) }
       end
 

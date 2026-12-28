@@ -7,8 +7,8 @@ require "../tools/context"
 module Citrine
   # Compiles, caches, and executes user-written compile-time Citrine tools (`{{ run(...) }}` / `Citrine.run_tool`).
   module ToolRunner
-    SDK_SRC_DIR  = File.expand_path("../..", __DIR__)
-    SDK_LIB_DIR  = File.expand_path("../lib", SDK_SRC_DIR)
+    SDK_SRC_DIR = File.expand_path("../..", __DIR__)
+    SDK_LIB_DIR = File.expand_path("../lib", SDK_SRC_DIR)
 
     @@session_counter : UInt64 = 0_u64
     @@active_session_id : String = ""

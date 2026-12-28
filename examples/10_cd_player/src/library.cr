@@ -22,7 +22,7 @@ class MusicTrack
     @num_label : String,
     @title : String,
     @artist : String,
-    @cas_path : String
+    @cas_path : String,
   )
   end
 end
@@ -65,7 +65,7 @@ class MusicAlbum
     @total_duration_sec : Int32,
     @total_duration_label : String,
     @subtitle_label : String,
-    @tracks : Array(MusicTrack)
+    @tracks : Array(MusicTrack),
   )
   end
 end
