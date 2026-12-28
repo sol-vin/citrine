@@ -99,6 +99,10 @@ module Citrine
           return env_log
         end
 
+        if (bin = @pcsx2_path) && (File.exists?(File.join(File.dirname(bin), "portable.txt")) || File.exists?(File.join(File.dirname(bin), "portable.ini")))
+          return File.join(File.dirname(bin), "logs", "emulog.txt")
+        end
+
         home = Path.home
         candidates = [
           "C:\\SolVinCache\\tools\\pcsx2\\logs\\emulog.txt",
@@ -120,6 +124,11 @@ module Citrine
       def find_inis_path : String?
         if env_inis = ENV["PCSX2_INIS"]?
           return env_inis
+        end
+
+        if (bin = @pcsx2_path) && (File.exists?(File.join(File.dirname(bin), "portable.txt")) || File.exists?(File.join(File.dirname(bin), "portable.ini")))
+          portable_ini = File.join(File.dirname(bin), "inis", "PCSX2.ini")
+          return portable_ini if File.exists?(portable_ini)
         end
 
         home = Path.home
@@ -332,8 +341,8 @@ module Citrine
         restorable_ini_path : String? = nil
         original_ini_content : String? = nil
         has_periph = (pcfg = peripheral_config) && pcfg.any?
-        headless_batch = batch && nogui
-        needs_ini_override = has_periph || !gdb_port.nil? || headless_batch
+        headless_mode = nogui
+        needs_ini_override = has_periph || !gdb_port.nil? || headless_mode
         if needs_ini_override
           base_ini = File.join(File.dirname(bin), "inis", "PCSX2.ini")
           base_ini = @inis_path.not_nil! if !File.exists?(base_ini) && @inis_path && File.exists?(@inis_path.not_nil!)
@@ -344,8 +353,10 @@ module Citrine
           if p_slot = gdb_port
             gamecfg_content = set_ini_key(gamecfg_content, "EmuCore", "EnablePINE", "true")
             gamecfg_content = set_ini_key(gamecfg_content, "EmuCore", "PINESlot", p_slot.to_s)
+          elsif headless_mode
+            gamecfg_content = set_ini_key(gamecfg_content, "EmuCore", "EnablePINE", "true")
           end
-          if headless_batch
+          if headless_mode
             gamecfg_content = set_ini_key(gamecfg_content, "EmuCore/GS", "VsyncEnable", "false")
           end
           if File.exists?(base_ini)
@@ -358,8 +369,11 @@ module Citrine
             if p_slot = gdb_port
               updated_base = set_ini_key(updated_base, "EmuCore", "EnablePINE", "true")
               updated_base = set_ini_key(updated_base, "EmuCore", "PINESlot", p_slot.to_s)
+            elsif headless_mode
+              updated_base = set_ini_key(updated_base, "EmuCore", "EnablePINE", "true")
+              updated_base = set_ini_key(updated_base, "EmuCore", "PINESlot", "28011") unless updated_base.includes?("PINESlot =")
             end
-            if headless_batch
+            if headless_mode
               updated_base = set_ini_key(updated_base, "EmuCore/GS", "VsyncEnable", "false")
             end
             File.write(base_ini, updated_base)
