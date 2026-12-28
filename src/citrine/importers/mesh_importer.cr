@@ -423,7 +423,15 @@ module Citrine
                   end
                 end
 
-                model.meshes << sub_mesh
+                # Skip exact duplicate coplanar primitives (e.g. multi-node `obj2gltf` exports) to prevent GS Z-fighting
+                is_dup = model.meshes.any? do |em|
+                  em.material_index == sub_mesh.material_index &&
+                    em.vertices.size == sub_mesh.vertices.size &&
+                    em.indices.size == sub_mesh.indices.size &&
+                    em.vertices == sub_mesh.vertices &&
+                    em.indices == sub_mesh.indices
+                end
+                model.meshes << sub_mesh unless is_dup
               end
             end
           end

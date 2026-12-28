@@ -143,10 +143,7 @@ jobs:
             "[EmuCore]",
             "EnableFastBoot = true",
             "EnablePINE = true",
-            "PINESlot = 28011",
-            "",
-            "[EmuCore/GS]",
-            "Renderer = 14"
+            "PINESlot = 28011"
           )
           $iniLines | Set-Content -Path "$inisDir\PCSX2.ini" -Force
           New-Item -ItemType Directory -Force -Path "C:\Program Files\PCSX2\inis"

@@ -95,6 +95,8 @@ module Citrine
         point_size : Int32 = 16,
         name : String = "font",
         pixel_snap : Bool = false,
+        bold : Bool = false,
+        contrast_gamma : Float64 = 0.72,
       ) : BitmapFont
         pt = point_size.clamp(6, 72)
         return bake_builtin_5x7(name, pt) if bytes.size < 12
@@ -153,7 +155,7 @@ module Citrine
         line_height_px = ::Math.max(pt, raw_line_h)
 
         raster_glyphs = Array(RasterizedGlyph).new(95)
-        sub_rows = pixel_snap ? 1 : 8
+        sub_rows = pixel_snap ? 1 : 16
 
         (32..126).each do |char_code|
           gid = lookup_cmap_glyph(bytes, cmap_off, cmap_len, char_code)
@@ -199,13 +201,14 @@ module Citrine
 
           ix0 = min_x.floor.to_i
           iy0 = min_y.floor.to_i
-          ix1 = max_x.ceil.to_i
+          ix1 = max_x.ceil.to_i + (bold ? 1 : 0)
           iy1 = max_y.ceil.to_i
           gw = (ix1 - ix0).clamp(1, 128)
           gh = (iy1 - iy0).clamp(1, 128)
 
-          bmp = rasterize_contours(px_contours, ix0, iy0, gw, gh, sub_rows, pixel_snap)
-          raster_glyphs << RasterizedGlyph.new(char_code, gw, gh, ix0, iy0, x_adv, bmp)
+          bmp = rasterize_contours(px_contours, ix0, iy0, gw, gh, sub_rows, pixel_snap, bold, contrast_gamma)
+          eff_adv = bold ? (x_adv + 1) : x_adv
+          raster_glyphs << RasterizedGlyph.new(char_code, gw, gh, ix0, iy0, eff_adv, bmp)
         end
 
         pack_rasterized_glyphs(name, pt, baseline_px, line_height_px, raster_glyphs)
@@ -753,11 +756,14 @@ module Citrine
         gh : Int32,
         sub_rows : Int32,
         pixel_snap : Bool,
+        bold : Bool = false,
+        contrast_gamma : Float64 = 0.72,
       ) : Bytes
         bmp = Bytes.new(gw * gh, 0_u8)
         accum = Array(Float64).new(gw, 0.0)
         hits = Array(Tuple(Float64, Int32)).new(32)
         inv_rows = 1.0 / sub_rows.to_f64
+        eff_gamma = contrast_gamma.clamp(0.35, 1.5)
 
         gh.times do |row|
           accum.fill(0.0)
@@ -814,11 +820,29 @@ module Citrine
           gw.times do |col|
             cov = (accum[col] * inv_rows).clamp(0.0, 1.0)
             alpha = if pixel_snap
-                      cov >= 0.45 ? 255_u8 : 0_u8
+                      cov >= 0.42 ? 255_u8 : 0_u8
+                    elsif cov > 0.0
+                      ((cov ** eff_gamma) * 255.0 + 0.5).to_i.clamp(0, 255).to_u8
                     else
-                      (cov * 255.0 + 0.5).to_i.clamp(0, 255).to_u8
+                      0_u8
                     end
             bmp[row * gw + col] = alpha
+          end
+        end
+
+        if bold && !pixel_snap
+          src = bmp.dup
+          gh.times do |row|
+            r_off = row * gw
+            gw.times do |col|
+              c0 = src[r_off + col].to_i
+              cl = col > 0 ? ((src[r_off + col - 1].to_i * 224) // 255) : 0
+              cu = row > 0 ? ((src[(row - 1) * gw + col].to_i * 148) // 255) : 0
+              m = c0 > cl ? c0 : cl
+              m = cu if cu > m
+              norm = m.to_f64 / 255.0
+              bmp[r_off + col] = norm > 0.0 ? ((norm ** 0.80) * 255.0 + 0.5).to_i.clamp(0, 255).to_u8 : 0_u8
+            end
           end
         end
 
