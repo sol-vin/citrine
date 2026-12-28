@@ -976,15 +976,16 @@ module Citrine
 
         sd = ::Math.max(1, subdiv)
         cols = sd + 1
+        in_pop = inward ? ::Math.min(0.005_f32, ::Math.min(sx, ::Math.min(sy, sz)) * 0.0015_f32) : 0.0_f32
         faces.each do |(org, rvec, dvec, nrm)|
           base_v = mesh.vertex_count.to_u16
           (0..sd).each do |iy|
             fy = iy.to_f32 / sd.to_f32
             (0..sd).each do |ix|
               fx = ix.to_f32 / sd.to_f32
-              px = org[0] + rvec[0] * fx + dvec[0] * fy
-              py = org[1] + rvec[1] * fx + dvec[1] * fy
-              pz = org[2] + rvec[2] * fx + dvec[2] * fy
+              px = org[0] + rvec[0] * fx + dvec[0] * fy - nrm[0] * in_pop
+              py = org[1] + rvec[1] * fx + dvec[1] * fy - nrm[1] * in_pop
+              pz = org[2] + rvec[2] * fx + dvec[2] * fy - nrm[2] * in_pop
               mesh.vertices << px << py << pz
               ns = inward ? -1.0_f32 : 1.0_f32
               mesh.normals << (nrm[0] * ns) << (nrm[1] * ns) << (nrm[2] * ns)
@@ -1239,11 +1240,11 @@ module Citrine
               u = eps + fx * uv_span
 
               dx, dy, dz, nx, ny, nz = case face
-                                       when 0 then {-1.0_f32, t, -s * 1.005_f32, 1.0_f32, 0.0_f32, 0.0_f32}                # Front (-X)
-                                       when 1 then {1.0_f32, t, s * 1.005_f32, -1.0_f32, 0.0_f32, 0.0_f32}                 # Back  (+X)
-                                       when 2 then {-s * 1.005_f32, t, 1.0_f32, 0.0_f32, 0.0_f32, -1.0_f32}                # Left  (+Z)
-                                       when 3 then {s * 1.005_f32, t, -1.0_f32, 0.0_f32, 0.0_f32, 1.0_f32}                 # Right (-Z)
-                                       when 4 then {t * 1.012_f32, 0.990_f32, -s * 1.012_f32, 0.0_f32, -1.0_f32, 0.0_f32}  # Top (+Y, tucked slightly lower with XZ overlap so roof seams never show)
+                                       when 0 then {-0.995_f32, t * 1.005_f32, -s * 1.005_f32, 1.0_f32, 0.0_f32, 0.0_f32}  # Front (-X, popped slightly inward with YZ overlap)
+                                       when 1 then {0.995_f32, t * 1.005_f32, s * 1.005_f32, -1.0_f32, 0.0_f32, 0.0_f32}   # Back  (+X)
+                                       when 2 then {-s * 1.005_f32, t * 1.005_f32, 0.995_f32, 0.0_f32, 0.0_f32, -1.0_f32}  # Left  (+Z)
+                                       when 3 then {s * 1.005_f32, t * 1.005_f32, -0.995_f32, 0.0_f32, 0.0_f32, 1.0_f32}   # Right (-Z)
+                                       when 4 then {t * 1.012_f32, 0.990_f32, -s * 1.012_f32, 0.0_f32, -1.0_f32, 0.0_f32}  # Top   (+Y, tucked slightly lower with XZ overlap so roof seams never show)
                                        else        {-t * 1.012_f32, -0.990_f32, -s * 1.012_f32, 0.0_f32, 1.0_f32, 0.0_f32} # Bottom(-Y)
                                        end
 

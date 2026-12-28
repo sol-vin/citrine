@@ -171,4 +171,28 @@ describe Citrine::Importers::MeshImporter do
     mesh_count = IO::ByteFormat::LittleEndian.decode(UInt16, cbm2[8..9])
     mesh_count.should eq(1_u16)
   end
+
+  it "pops skybox cubemap and inward box vertices slightly inward to seal edge seams" do
+    mats = StaticArray[0, 1, 2, 3, 4, 5]
+    faces = Citrine::Importers::MeshImporter.create_skybox_cubemap_meshes(100.0_f32, mats, subdiv: 4, face_tex_dim: 256)
+    faces.size.should eq(6)
+
+    # Side faces 0..3 sit popped inward at ±99.5 while extending tangentially to ±100.5
+    faces[0].bounds.min_x.should be_close(-99.5_f32, 0.01_f32)
+    faces[0].bounds.max_z.should be_close(100.5_f32, 0.01_f32)
+    faces[0].bounds.max_y.should be_close(100.5_f32, 0.01_f32)
+    faces[2].bounds.max_z.should be_close(99.5_f32, 0.01_f32)
+    faces[2].bounds.min_x.should be_close(-100.5_f32, 0.01_f32)
+
+    # Top/Bottom faces 4..5 sit popped inward at ±99.0 while extending tangentially to ±101.2
+    faces[4].bounds.max_y.should be_close(99.0_f32, 0.01_f32)
+    faces[4].bounds.max_x.should be_close(101.2_f32, 0.01_f32)
+    faces[5].bounds.min_y.should be_close(-99.0_f32, 0.01_f32)
+
+    inward_box = Citrine::Importers::MeshImporter.create_box(10.0_f32, 10.0_f32, 10.0_f32, 0, inward: true)
+    inward_box.vertex_count.should eq(24)
+    # First face (+Z) is popped slightly inward (< 5.0) while spanning full [-5.0, +5.0] tangentially
+    inward_box.vertices[2].should be < 5.0_f32
+    inward_box.vertices[2].should be > 4.99_f32
+  end
 end

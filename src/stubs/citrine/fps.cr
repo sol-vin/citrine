@@ -52,6 +52,7 @@ module Citrine
       property interact_range : Float32
       property interact_mask : UInt16
       property locked : Bool
+      property dpad_turn : Bool
 
       # Live Readout State
       getter on_floor : Bool
@@ -63,12 +64,12 @@ module Citrine
       property held_rigid_slot : Int32
       property footstep_interval : Float32
       getter footstep_triggered : Bool
+      getter mouse_lmb_just_pressed : Bool
+      getter mouse_rmb_just_pressed : Bool
 
       @footstep_accum : Float32
       @prev_mouse_lmb : Bool
       @prev_mouse_rmb : Bool
-      @mouse_lmb_just_pressed : Bool
-      @mouse_rmb_just_pressed : Bool
 
       def initialize(
         spawn_pos : Vector3 = Vector3.new(0.0_f32, 0.0_f32, 0.0_f32),
@@ -107,6 +108,7 @@ module Citrine
         @interact_range = 2.10_f32
         @interact_mask = Collision3D::LAYER_INTERACT
         @locked = false
+        @dpad_turn = false
 
         @on_floor = false
         @still_time = 0.0_f32
@@ -362,13 +364,34 @@ module Citrine
              (has_kb && (Citrine::Input::Keyboard.key_down?(Citrine::Input::Keyboard::KEY_S) || Citrine::Input::Keyboard.key_down?(Citrine::Input::Keyboard::KEY_DOWN)))
             move_fwd -= 1.0_f32
           end
-          if Citrine.button_down?(0, Button::Right) || Citrine.button_down?(1, Button::Right) ||
-             (has_kb && (Citrine::Input::Keyboard.key_down?(Citrine::Input::Keyboard::KEY_D) || Citrine::Input::Keyboard.key_down?(Citrine::Input::Keyboard::KEY_RIGHT)))
-            move_x += 1.0_f32
-          end
-          if Citrine.button_down?(0, Button::Left) || Citrine.button_down?(1, Button::Left) ||
-             (has_kb && (Citrine::Input::Keyboard.key_down?(Citrine::Input::Keyboard::KEY_A) || Citrine::Input::Keyboard.key_down?(Citrine::Input::Keyboard::KEY_LEFT)))
-            move_x -= 1.0_f32
+          if @dpad_turn
+            if Citrine.button_down?(0, Button::Right) || Citrine.button_down?(1, Button::Right)
+              @yaw += @look_sensitivity * 0.85_f32 * eff_dt
+            end
+            if Citrine.button_down?(0, Button::Left) || Citrine.button_down?(1, Button::Left)
+              @yaw -= @look_sensitivity * 0.85_f32 * eff_dt
+            end
+            while @yaw > 3.1415927_f32
+              @yaw -= 6.2831853_f32
+            end
+            while @yaw < -3.1415927_f32
+              @yaw += 6.2831853_f32
+            end
+            if has_kb && (Citrine::Input::Keyboard.key_down?(Citrine::Input::Keyboard::KEY_D) || Citrine::Input::Keyboard.key_down?(Citrine::Input::Keyboard::KEY_RIGHT))
+              move_x += 1.0_f32
+            end
+            if has_kb && (Citrine::Input::Keyboard.key_down?(Citrine::Input::Keyboard::KEY_A) || Citrine::Input::Keyboard.key_down?(Citrine::Input::Keyboard::KEY_LEFT))
+              move_x -= 1.0_f32
+            end
+          else
+            if Citrine.button_down?(0, Button::Right) || Citrine.button_down?(1, Button::Right) ||
+               (has_kb && (Citrine::Input::Keyboard.key_down?(Citrine::Input::Keyboard::KEY_D) || Citrine::Input::Keyboard.key_down?(Citrine::Input::Keyboard::KEY_RIGHT)))
+              move_x += 1.0_f32
+            end
+            if Citrine.button_down?(0, Button::Left) || Citrine.button_down?(1, Button::Left) ||
+               (has_kb && (Citrine::Input::Keyboard.key_down?(Citrine::Input::Keyboard::KEY_A) || Citrine::Input::Keyboard.key_down?(Citrine::Input::Keyboard::KEY_LEFT)))
+              move_x -= 1.0_f32
+            end
           end
 
           move_x = move_x.clamp(-1.0_f32, 1.0_f32)
