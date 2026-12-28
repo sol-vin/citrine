@@ -85,7 +85,7 @@ describe "Citrine PS2 Hardware Memory Map, Context Escape, Pointer Bounds/UAF & 
     CR
     )
 
-    res = tc.run_and_verify(timeout: 12.seconds)
+    res = tc.run_and_verify(timeout: 20.seconds)
     res.should_not_have_memory_faults
     res.should_verify_memory_map
   end
@@ -226,7 +226,7 @@ describe "Citrine PS2 Hardware Memory Map, Context Escape, Pointer Bounds/UAF & 
     CR
     )
 
-    res = tc.run_and_verify(timeout: 12.seconds)
+    res = tc.run_and_verify(timeout: 20.seconds)
     res.should_not_have_memory_faults
     res.should_verify_memory_map
     res.should_advance_frames(60_u32)

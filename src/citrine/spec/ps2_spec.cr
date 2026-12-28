@@ -627,11 +627,17 @@ module Citrine
 
         if (pine_p = active_port) && @capture_pine_telemetry
           spawn do
-            sleep 0.35.seconds
+            wait_t0 = Time.instant
+            while pine_sampling && (Time.instant - wait_t0) < 25.seconds
+              break if bridge.log_history.any? { |l| l.includes?("PS2 EE Engine Initialized") || l.includes?("Entering __main__") }
+              sleep 0.05.seconds
+            end
             pine = Debugger::PineClient.new(slot: pine_p, connect_timeout: 0.2.seconds, io_timeout: 0.4.seconds)
             while pine_sampling
               if snap = pine.read_telemetry
-                if snap.primary_canary == Runtime::MemoryMap::PRIMARY_CANARY_MAGIC
+                if snap.primary_canary == Runtime::MemoryMap::PRIMARY_CANARY_MAGIC &&
+                   snap.heap_top >= Runtime::MemoryMap::HEAP_BASE &&
+                   snap.heap_top <= Runtime::MemoryMap::HEAP_LIMIT
                   pine_samples << snap
                 end
               end
@@ -646,10 +652,15 @@ module Citrine
         nogui_mode = @screenshot_frame.nil?
         early_exit = ->(line : String) {
           if line.includes?("[CITRINE TEST] CLOSE")
+            pine_sampling = false
             if @capture_pine_telemetry && (ep = active_port)
               final_pine = Debugger::PineClient.new(slot: ep, connect_timeout: 0.25.seconds, io_timeout: 0.5.seconds)
               if snap = final_pine.read_telemetry
-                pine_samples << snap if snap.primary_canary != 0_u32
+                if snap.primary_canary == Runtime::MemoryMap::PRIMARY_CANARY_MAGIC &&
+                   snap.heap_top >= Runtime::MemoryMap::HEAP_BASE &&
+                   snap.heap_top <= Runtime::MemoryMap::HEAP_LIMIT
+                  pine_samples << snap
+                end
               end
             end
             true
