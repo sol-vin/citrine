@@ -838,11 +838,10 @@ module Citrine
         mips.addiu(S2, S0, 0x0f0c) # sceSdSetParam
         mips.addiu(S3, S0, 0x0f14) # sceSdSetSwitch
         mips.addiu(S4, S0, 0x0f1c) # sceSdSetAddr
-        mips.addiu(FP, S0, 0x10b4) # DelayThread
 
         # Open Core 0/1 Master Volume, Core 1 Broadcast, and initial Voice 0 stereo volume:
         mips.bal("set_all_volumes")
-        mips.nop
+        mips.addiu(FP, S0, 0x10b4) # DelayThread
 
         # ================= MAIN STREAMING LOOP =================
         mips.label("stream_loop")
@@ -854,6 +853,7 @@ module Citrine
         mips.label("process_cmd_loop")
         # Check FIFO: head at 0x5a00, tail at 0x5a04
         mips.lw(T2, 0x5a00, S0)
+        mips.label("process_cmd_loop_next")
         mips.lw(T3, 0x5a04, S0)
         mips.beq(T2, T3, "chk_streaming")
         mips.sll(T4, T3, 2)
@@ -873,31 +873,31 @@ module Citrine
         # in the FIFO; if any newer Play Track, Stop (0), or (for Seek) newer Seek is queued ahead,
         # skip this superseded optical read immediately!
         mips.srl(T5, T0, 8)
-        mips.ori(T6, ZERO, 1)
-        mips.beq(T5, T6, "coal_scan_init")
+        mips.ori(T4, ZERO, 1)
+        mips.beq(T5, T4, "coal_scan_init")
         mips.srl(T5, T0, 16)
-        mips.ori(T6, ZERO, 2)
-        mips.bne(T5, T6, "dispatch_cmd")
-        mips.move(T6, T3) # scan_idx = new_tail
+        mips.ori(T4, ZERO, 2)
+        mips.bne(T5, T4, "dispatch_cmd")
+        mips.nop
 
         mips.label("coal_scan_init")
+        mips.move(T6, T3) # scan_idx = new_tail
         mips.label("coal_scan_loop")
         mips.beq(T6, T2, "dispatch_cmd")
         mips.sll(T7, T6, 2)
         mips.addiu(T7, T7, 0x5a10)
         mips.addu(T7, S0, T7)
         mips.lw(T7, 0, T7)
-        mips.nop
+        mips.ori(T4, ZERO, 1)
         mips.beqz(T7, "process_cmd_loop") # Stop queued ahead -> skip!
         mips.srl(T8, T7, 8)
-        mips.ori(T4, ZERO, 1)
         mips.beq(T8, T4, "process_cmd_loop") # Newer Play Track queued ahead -> skip!
         mips.srl(T8, T7, 16)
         mips.ori(T4, ZERO, 2)
         mips.bne(T5, T4, "coal_scan_next")
         mips.addiu(T6, T6, 1)
-        mips.beq(T8, T4, "process_cmd_loop")
-        mips.nop
+        mips.beq(T8, T4, "process_cmd_loop_next")
+        mips.lw(T2, 0x5a00, S0)
         mips.label("coal_scan_next")
         mips.beq(ZERO, ZERO, "coal_scan_loop")
         mips.andi(T6, T6, 63)
@@ -920,7 +920,7 @@ module Citrine
         mips.ori(T3, ZERO, 3)
         mips.bal("mute_voice0_sub")
         mips.sw(T2, 0x190c, S0) # play_state = 2 (paused)
-        mips.beq(ZERO, ZERO, "process_cmd_loop"); mips.nop
+        mips.beq(ZERO, ZERO, "process_cmd_loop_next"); mips.lw(T2, 0x5a00, S0)
 
         mips.label("chk_cmd_resume")
         mips.bne(T0, T3, "chk_cmd_play")
@@ -943,7 +943,7 @@ module Citrine
         mips.move(A0, ZERO)
         mips.bal("start_track")
         mips.nop
-        mips.beq(ZERO, ZERO, "process_cmd_loop"); mips.nop
+        mips.beq(ZERO, ZERO, "process_cmd_loop_next"); mips.lw(T2, 0x5a00, S0)
 
         mips.label("chk_cmd_seek")
         # Check if (cmd >> 16) == 2 (Seek to Bank N)
@@ -952,7 +952,7 @@ module Citrine
         mips.srl(T2, T0, 24)
         mips.bal("seek_stream_bank")
         mips.andi(A1, T0, 0xFFFF) # A1 = target_bank
-        mips.beq(ZERO, ZERO, "process_cmd_loop"); mips.nop
+        mips.beq(ZERO, ZERO, "process_cmd_loop_next"); mips.lw(T2, 0x5a00, S0)
 
         mips.label("chk_cmd_cdvd_seek")
         # Check if (cmd >> 24) == 0x53 ('S' = CDVD seek probe for hardware entropy)
@@ -964,7 +964,7 @@ module Citrine
         mips.jalr(T9); mips.srl(A0, A0, 8)
         mips.addiu(T9, S0, 0x0bec) # sceCdSync(0)
         mips.jalr(T9); mips.move(A0, ZERO)
-        mips.beq(ZERO, ZERO, "process_cmd_loop"); mips.nop
+        mips.beq(ZERO, ZERO, "process_cmd_loop_next"); mips.lw(T2, 0x5a00, S0)
 
         mips.label("chk_cmd_track")
         # Check if (cmd >> 8) == 1 (Play Track N)
@@ -973,7 +973,7 @@ module Citrine
         mips.ori(T3, ZERO, 0x10)
         mips.bal("start_track")
         mips.andi(A0, T0, 0xFF) # track index (delay slot)
-        mips.beq(ZERO, ZERO, "process_cmd_loop"); mips.nop
+        mips.beq(ZERO, ZERO, "process_cmd_loop_next"); mips.lw(T2, 0x5a00, S0)
 
         mips.label("chk_cmd_vol")
         # Check if (cmd >> 8) == 0x10 (Volume)
@@ -982,7 +982,7 @@ module Citrine
         mips.sll(T4, T4, 6) # vol << 6
         mips.bal("set_all_volumes")
         mips.sw(T4, 0x1910, S0)
-        mips.beq(ZERO, ZERO, "process_cmd_loop"); mips.nop
+        mips.beq(ZERO, ZERO, "process_cmd_loop_next"); mips.lw(T2, 0x5a00, S0)
 
         # Dynamic Path/PAK Stream Slot 13 (0x1988..0x198F):
         mips.label("chk_cmd_dyn_lba")
@@ -1006,7 +1006,7 @@ module Citrine
         mips.sw(T6, 0x1914, S0) # ensure total_tracks >= 14
         mips.bal("start_track")
         mips.ori(A0, ZERO, 13) # slot 13 (delay slot)
-        mips.beq(ZERO, ZERO, "process_cmd_loop"); mips.nop
+        mips.beq(ZERO, ZERO, "process_cmd_loop_next"); mips.lw(T2, 0x5a00, S0)
 
         # Check streaming condition
         mips.label("chk_streaming")
@@ -1076,11 +1076,6 @@ module Citrine
         mips.label("read_and_dma_bank")
         mips.addiu(SP, SP, -64)
         mips.sw(RA, 60, SP)
-        mips.sw(S1, 24, SP)
-        mips.sw(S2, 28, SP)
-        mips.sw(S3, 32, SP)
-        mips.sw(S4, 36, SP)
-        mips.sw(S5, 40, SP)
         mips.sw(S6, 44, SP)
         mips.move(S1, A0) # spu_dest
         mips.move(S2, A1) # loop_start
@@ -1118,8 +1113,8 @@ module Citrine
         mips.label("sirx_cd_busy")
         mips.addiu(S6, S6, -1)
         mips.blez(S6, "sirx_cd_ok")
-        mips.nop
-        mips.jalr(FP); mips.ori(A0, ZERO, 2000) # DelayThread(2000 us)
+        mips.ori(A0, ZERO, 2000) # DelayThread(2000 us)
+        mips.jalr(FP); mips.nop
         mips.beq(ZERO, ZERO, "sirx_cd_retry")
         mips.addiu(T9, S0, 0x0bec) # delay slot reloads sceCdSync stub for next iteration!
 
@@ -1166,8 +1161,8 @@ module Citrine
         mips.bgez(V0, "sirx_vt_ok")
         mips.addiu(S6, S6, -1)
         mips.blez(S6, "sirx_vt_ok")
-        mips.nop
-        mips.jalr(FP); mips.ori(A0, ZERO, 500) # DelayThread(500 us)
+        mips.ori(A0, ZERO, 500) # DelayThread(500 us)
+        mips.jalr(FP); mips.nop
         mips.beq(ZERO, ZERO, "sirx_vt_retry")
         mips.nop
 
@@ -1187,22 +1182,20 @@ module Citrine
         mips.jalr(T9); mips.move(A2, S1)
         mips.label("skip_refill_print")
 
-        # Advance cur_bank_idx:
+        # Advance cur_bank_idx and restore S2/S3/S4 function pointers:
         mips.lw(T4, 0x1904, S0)
-        mips.lw(S1, 24, SP)
+        mips.addiu(S3, S0, 0x0f14) # sceSdSetSwitch (fills T4 load-delay slot)
         mips.addiu(T4, T4, 1)
         mips.sltu(T5, T4, S5)
         mips.bnez(T5, "store_bank_advance")
-        mips.lw(S2, 28, SP)
-        mips.move(T4, ZERO) # wrap to bank 0
+        mips.addiu(S2, S0, 0x0f0c) # sceSdSetParam
+        mips.move(T4, ZERO)        # wrap to bank 0
         mips.label("store_bank_advance")
         mips.sw(T4, 0x1904, S0)
 
-        mips.lw(S3, 32, SP)
-        mips.lw(S4, 36, SP)
-        mips.lw(S5, 40, SP)
         mips.lw(S6, 44, SP)
         mips.lw(RA, 60, SP)
+        mips.addiu(S4, S0, 0x0f1c) # sceSdSetAddr (fills RA load-delay slot)
         mips.jr(RA); mips.addiu(SP, SP, 64)
 
         # ================= HELPER: mute_voice0_sub & koff_voice0_sub =================
@@ -1233,6 +1226,11 @@ module Citrine
         mips.lw(RA, 12, SP)
         mips.jr(RA); mips.addiu(SP, SP, 16)
 
+        mips.label("print_s6_msg")
+        mips.addiu(T9, S0, 0x1030) # printf
+        mips.jr(T9)
+        mips.move(A1, S6)
+
         # ================= HELPER: start_track =================
         mips.label("start_track")
         mips.addiu(SP, SP, -64)
@@ -1245,6 +1243,10 @@ module Citrine
         mips.nop
         mips.move(S6, ZERO)
         mips.label("track_idx_in_bounds")
+
+        # Print ">>> Play track %d\n" (S6 is callee-saved across printf)
+        mips.bal("print_s6_msg")
+        mips.addiu(A0, S0, 0x19B0)
 
         # Set cur_track = S6 & Voice 0 Pitch / dynamic frame timing:
         mips.sw(S6, 0x1900, S0)
@@ -1283,13 +1285,17 @@ module Citrine
         mips.nop
         mips.sltu(T5, S6, T4)
         mips.bnez(T5, "seek_bank_in_bounds")
-        mips.lw(T0, 0x190C, S0)
+        mips.nop
         mips.move(S6, ZERO)
         mips.label("seek_bank_in_bounds")
 
-        # Set cur_bank_idx = target_bank; if play_state == 0 (STOPPED), do not start SPU2 Voice 0!
+        # Set cur_bank_idx = target_bank & print ">>> Seek bank %d\n"
+        mips.bal("print_s6_msg")
+        mips.addiu(A0, S0, 0x19C8)
+        mips.lw(T0, 0x190C, S0)
+        mips.sw(S6, 0x1904, S0) # cur_bank_idx = S6 (also fills load-delay slot!)
         mips.beqz(T0, "prime_spu_epilogue")
-        mips.sw(S6, 0x1904, S0)
+        mips.nop
 
         # ================= HELPER: prime_and_play_spu2_banks =================
         mips.label("prime_and_play_spu2_banks")

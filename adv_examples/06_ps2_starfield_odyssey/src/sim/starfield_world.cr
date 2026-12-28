@@ -782,19 +782,7 @@ module StarfieldSim
       target_roll = -vel_x * 2.4_f32 + Math.sin(t * 0.42_f32) * 0.24_f32 - @steer_x * 0.42_f32
       @cam_roll += (target_roll - @cam_roll) * 0.08_f32
 
-      # Advance stars
-      i = 0
-      while i < Config::NUM_STARS
-        nz = @st_z[i] - @warp_speed
-        if nz <= Config::STAR_Z_MIN
-          respawn_star(i, false)
-        else
-          @st_z[i] = nz
-        end
-        i += 1
-      end
-
-      # Advance planets
+      # Advance planets (star Z advance is fused into update_all_meshes to avoid a second 640-star VM pass)
       pl_dz = @warp_speed * 0.62_f32
       s = 0
       while s < Config::MAX_PLANETS
@@ -899,11 +887,19 @@ module StarfieldSim
       ly = 0.58_f32
       lz = -0.52_f32
 
+      pl_vx = @pl_vx
+      pl_vy = @pl_vy
+      pl_vz = @pl_vz
+      pl_col = @pl_col
+      unit_x = @unit_sph_x
+      unit_y = @unit_sph_y
+      unit_z = @unit_sph_z
+
       i = 0
       while i < Config::PLANET_VERTS
-        ux = @unit_sph_x[i]
-        uy = @unit_sph_y[i]
-        uz = @unit_sph_z[i]
+        ux = unit_x[i]
+        uy = unit_y[i]
+        uz = unit_z[i]
 
         # Spin around Y, then axial tilt around X
         rx = ux * cs - uz * sn
@@ -911,17 +907,17 @@ module StarfieldSim
         ry = uy * ctx - rz0 * stx
         rz = uy * stx + rz0 * ctx
 
-        @pl_vx[i] = px + rx * rad
-        @pl_vy[i] = py + ry * rad
-        @pl_vz[i] = pz + rz * rad
+        pl_vx[i] = px + rx * rad
+        pl_vy[i] = py + ry * rad
+        pl_vz[i] = pz + rz * rad
 
         ndotl = rx * lx + ry * ly + rz * lz
         lit = ndotl > 0.0_f32 ? ndotl : 0.0_f32
-        # MODULATE vertex color: 0x80 = 1.0x unattenuated, up to 176 sun highlight, 26 night ambient
+        # MODULATE vertex color: cr in 26..174, cg in 26..170, cb in 36..180 (guaranteed 0..255)
         cr = (26.0_f32 + lit * 148.0_f32).to_i32
         cg = (26.0_f32 + lit * 144.0_f32).to_i32
         cb = (36.0_f32 + lit * 144.0_f32).to_i32
-        @pl_col[i] = pack_col(cr, cg, cb, 0x80)
+        pl_col[i] = 0x80000000_u32 | (cb.to_u32 << 16) | (cg.to_u32 << 8) | cr.to_u32
         i += 1
       end
     end
@@ -941,13 +937,22 @@ module StarfieldSim
       rout = rad * 2.38_f32
       ctz = Math.cos(@pl_tilt_z[slot])
       stz = Math.sin(@pl_tilt_z[slot])
-      pi2 = 6.2831853_f32
+      ring_vx = @ring_vx
+      ring_vy = @ring_vy
+      ring_vz = @ring_vz
+      ring_col = @ring_col
+
+      # Incremental 20-segment rotor (18 deg step: cos = 0.9510565, sin = 0.3090170)
+      ang0 = @pl_spin[slot] * 0.35_f32
+      ca = Math.cos(ang0)
+      sa = Math.sin(ang0)
+      dcos = 0.9510565_f32
+      dsin = 0.3090170_f32
+      c_lit = 0x76948A8E_u32
+      c_dark = 0x764A4044_u32
+
       s = 0
       while s < Config::RING_SEGS
-        ang = (s.to_f32 / Config::RING_SEGS.to_f32) * pi2 + @pl_spin[slot] * 0.35_f32
-        ca = Math.cos(ang)
-        sa = Math.sin(ang)
-
         y1 = -sa * stx
         z1 = sa * ctx
         bx = ca * ctz - y1 * stz
@@ -956,17 +961,20 @@ module StarfieldSim
 
         v_in = s * 2
         v_out = v_in + 1
-        @ring_vx[v_in] = px + bx * rin
-        @ring_vy[v_in] = py + by * rin
-        @ring_vz[v_in] = pz + bz * rin
-        @ring_vx[v_out] = px + bx * rout
-        @ring_vy[v_out] = py + by * rout
-        @ring_vz[v_out] = pz + bz * rout
+        ring_vx[v_in] = px + bx * rin
+        ring_vy[v_in] = py + by * rin
+        ring_vz[v_in] = pz + bz * rin
+        ring_vx[v_out] = px + bx * rout
+        ring_vy[v_out] = py + by * rout
+        ring_vz[v_out] = pz + bz * rout
 
-        sh = (ca * lx + bz * lz) > -0.35_f32 ? 142 : 68
-        c_ring = pack_col(sh, sh - 4, sh + 6, 0x76)
-        @ring_col[v_in] = c_ring
-        @ring_col[v_out] = c_ring
+        c_ring = (ca * lx + bz * lz) > -0.35_f32 ? c_lit : c_dark
+        ring_col[v_in] = c_ring
+        ring_col[v_out] = c_ring
+
+        nca = ca * dcos - sa * dsin
+        sa = sa * dcos + ca * dsin
+        ca = nca
         s += 1
       end
     end
@@ -975,53 +983,83 @@ module StarfieldSim
       # Camera-aligned right/up half-width offset for 3D warp-streak star ribbons
       cr = Math.cos(@cam_roll)
       sr = Math.sin(@cam_roll)
-      hyper = @warp_speed > 1.7_f32
-      streak = 0.45_f32 + @warp_speed * (@warp_speed * 2.15_f32)
+      ws = @warp_speed
+      hyper = ws > 1.7_f32
+      streak = 0.45_f32 + ws * (ws * 2.15_f32)
+      inv_z_fade = 0.72_f32 / Config::STAR_Z_MAX
+
+      star_vx = @star_vx
+      star_vy = @star_vy
+      star_vz = @star_vz
+      star_col = @star_col
+      st_x = @st_x
+      st_y = @st_y
+      st_z = @st_z
+      st_r = @st_r
+      st_g = @st_g
+      st_b = @st_b
 
       i = 0
       while i < Config::NUM_STARS
-        sx = @st_x[i]
-        sy = @st_y[i]
-        sz = @st_z[i]
+        sz = st_z[i] - ws
+        if sz <= Config::STAR_Z_MIN
+          respawn_star(i, false)
+          sz = st_z[i]
+        else
+          st_z[i] = sz
+        end
+
+        sx = st_x[i]
+        sy = st_y[i]
         # Scale angular head thickness gently with Z so distant stars still rasterize >= 1.5 px wide!
         hw = 0.032_f32 + sz * 0.0024_f32
         ox = cr * hw
         oy = sr * hw
 
         vb = i * 3
-        @star_vx[vb] = sx - ox
-        @star_vy[vb] = sy - oy
-        @star_vz[vb] = sz
+        star_vx[vb] = sx - ox
+        star_vy[vb] = sy - oy
+        star_vz[vb] = sz
 
-        @star_vx[vb + 1] = sx + ox
-        @star_vy[vb + 1] = sy + oy
-        @star_vz[vb + 1] = sz
+        star_vx[vb + 1] = sx + ox
+        star_vy[vb + 1] = sy + oy
+        star_vz[vb + 1] = sz
 
-        @star_vx[vb + 2] = sx
-        @star_vy[vb + 2] = sy
-        @star_vz[vb + 2] = sz + streak
+        star_vx[vb + 2] = sx
+        star_vy[vb + 2] = sy
+        star_vz[vb + 2] = sz + streak
 
         # Distance brightness & Doppler blue-shift during Hyperwarp
-        fade = 1.15_f32 - (sz / Config::STAR_Z_MAX) * 0.72_f32
+        fade = 1.15_f32 - sz * inv_z_fade
         fade = 0.30_f32 if fade < 0.30_f32
         fade = 1.0_f32 if fade > 1.0_f32
-        sr_c = (@st_r[i].to_f32 * fade).to_i32
-        sg_c = (@st_g[i].to_f32 * fade).to_i32
-        sb_c = (@st_b[i].to_f32 * fade).to_i32
+        sr_c = (st_r[i].to_f32 * fade).to_i32
+        sg_c = (st_g[i].to_f32 * fade).to_i32
+        sb_c = (st_b[i].to_f32 * fade).to_i32
         if hyper
-          sr_c = (sr_c * 3) // 4
+          sr_c = (sr_c * 3) >> 2
           sg_c = sg_c + 24
           sb_c = 255
         end
-        head_col = pack_col(sr_c + 36, sg_c + 36, sb_c + 36, 0x7A)
-        tail_col = pack_col(sr_c // 4, sg_c // 3, sb_c // 2, 0x10)
-        @star_col[vb] = head_col
-        @star_col[vb + 1] = head_col
-        @star_col[vb + 2] = tail_col
+        hr = sr_c + 36; hr = 255 if hr > 255
+        hg = sg_c + 36; hg = 255 if hg > 255
+        hb = sb_c + 36; hb = 255 if hb > 255
+        head_col = 0x7A000000_u32 | (hb.to_u32 << 16) | (hg.to_u32 << 8) | hr.to_u32
+        tail_col = 0x10000000_u32 | ((sb_c >> 1).to_u32 << 16) | ((sg_c // 3).to_u32 << 8) | (sr_c >> 2).to_u32
+        star_col[vb] = head_col
+        star_col[vb + 1] = head_col
+        star_col[vb + 2] = tail_col
         i += 1
       end
 
       # Orbiting 3D Moons around active planets
+      moon_vx = @moon_vx
+      moon_vy = @moon_vy
+      moon_vz = @moon_vz
+      moon_col = @moon_col
+      unit_mx = @unit_moon_x
+      unit_my = @unit_moon_y
+      unit_mz = @unit_moon_z
       moon_slot = 0
       s = 0
       while s < Config::MAX_PLANETS
@@ -1036,16 +1074,17 @@ module StarfieldSim
           vb = moon_slot * Config::MOON_VERTS_ONE
           vi = 0
           while vi < Config::MOON_VERTS_ONE
-            nx = @unit_moon_x[vi]
-            ny = @unit_moon_y[vi]
-            nz = @unit_moon_z[vi]
-            @moon_vx[vb + vi] = mx + nx * mr
-            @moon_vy[vb + vi] = my + ny * mr
-            @moon_vz[vb + vi] = mz + nz * mr
+            nx = unit_mx[vi]
+            ny = unit_my[vi]
+            nz = unit_mz[vi]
+            moon_vx[vb + vi] = mx + nx * mr
+            moon_vy[vb + vi] = my + ny * mr
+            moon_vz[vb + vi] = mz + nz * mr
             lit = nx * -0.62_f32 + ny * 0.58_f32 + nz * -0.52_f32
             lit = 0.0_f32 if lit < 0.0_f32
             v = (44.0_f32 + lit * 196.0_f32).to_i32
-            @moon_col[vb + vi] = pack_col(v, v + 4, v + 14, 0x80)
+            vb_c = v + 14; vb_c = 255 if vb_c > 255
+            moon_col[vb + vi] = 0x80000000_u32 | (vb_c.to_u32 << 16) | ((v + 4).to_u32 << 8) | v.to_u32
             vi += 1
           end
           moon_slot += 1
@@ -1057,6 +1096,13 @@ module StarfieldSim
       @moon_desc[1] = @active_moon_tris.to_u32
 
       # Tumbling 3D Asteroids
+      ast_vx = @ast_vx
+      ast_vy = @ast_vy
+      ast_vz = @ast_vz
+      ast_col = @ast_col
+      unit_ax = @unit_ast_x
+      unit_ay = @unit_ast_y
+      unit_az = @unit_ast_z
       ai = 0
       while ai < Config::NUM_ASTEROIDS
         px = @ast_px[ai]
@@ -1070,28 +1116,30 @@ module StarfieldSim
 
         vi = 0
         while vi < Config::AST_VERTS_ONE
-          ux = @unit_ast_x[vi]
-          uy = @unit_ast_y[vi]
-          uz = @unit_ast_z[vi]
+          ux = unit_ax[vi]
+          uy = unit_ay[vi]
+          uz = unit_az[vi]
           # Rotate X then Y
           y1 = uy * cx - uz * sx_a
           z1 = uy * sx_a + uz * cx
           rx = ux * cy + z1 * sy_a
           rz = -ux * sy_a + z1 * cy
 
-          @ast_vx[vb + vi] = px + rx * sc
-          @ast_vy[vb + vi] = py + y1 * sc
-          @ast_vz[vb + vi] = pz + rz * sc
+          ast_vx[vb + vi] = px + rx * sc
+          ast_vy[vb + vi] = py + y1 * sc
+          ast_vz[vb + vi] = pz + rz * sc
 
           lit = (rx * -0.60_f32 + y1 * 0.58_f32 + rz * -0.54_f32)
           lit = 0.0_f32 if lit < 0.0_f32
           base = (42.0_f32 + lit * 168.0_f32).to_i32
           if tint == 0
-            @ast_col[vb + vi] = pack_col(base + 18, base + 6, base - 10, 0x80) # Iron-chondrite
+            ar = base + 18; ar = 255 if ar > 255
+            ast_col[vb + vi] = 0x80000000_u32 | ((base - 10).to_u32 << 16) | ((base + 6).to_u32 << 8) | ar.to_u32
           elsif tint == 1
-            @ast_col[vb + vi] = pack_col(base - 8, base + 8, base + 28, 0x80) # Cobalt-ice asteroid
+            ab = base + 28; ab = 255 if ab > 255
+            ast_col[vb + vi] = 0x80000000_u32 | (ab.to_u32 << 16) | ((base + 8).to_u32 << 8) | (base - 8).to_u32
           else
-            @ast_col[vb + vi] = pack_col(base + 10, base + 10, base + 12, 0x80)
+            ast_col[vb + vi] = 0x80000000_u32 | ((base + 12).to_u32 << 16) | ((base + 10).to_u32 << 8) | (base + 10).to_u32
           end
           vi += 1
         end

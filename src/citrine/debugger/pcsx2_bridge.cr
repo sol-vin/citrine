@@ -166,6 +166,18 @@ module Citrine
           modified = true
         end
 
+        if content.includes?("EnableIOPConsole = false")
+          content = content.gsub("EnableIOPConsole = false", "EnableIOPConsole = true")
+          modified = true
+        elsif !content.includes?("EnableIOPConsole = true")
+          if content.includes?("[Logging]")
+            content = content.sub("[Logging]", "[Logging]\nEnableIOPConsole = true")
+          else
+            content += "\n[Logging]\nEnableIOPConsole = true\n"
+          end
+          modified = true
+        end
+
         if content.includes?("EnableFileLogging = false")
           content = content.gsub("EnableFileLogging = false", "EnableFileLogging = true")
           modified = true

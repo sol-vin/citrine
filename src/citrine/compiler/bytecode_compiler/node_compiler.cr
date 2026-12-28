@@ -184,15 +184,16 @@ module Citrine
       dest
     end
 
-    private def emit_bss_slot_write(prop_key : String, val_reg : UInt8, allocator : RegisterAllocator, instructions : Array(Instruction), result_dest : UInt8? = nil) : UInt8
+    private def emit_bss_slot_write(prop_key : String, val_reg : UInt8, allocator : RegisterAllocator, instructions : Array(Instruction)) : UInt8
       prop_offset = @class_prop_offsets[prop_key] ||= @class_prop_offsets.size
       addr_val = @class_prop_base + (prop_offset.to_u32 * 4)
       addr_reg = emit_int32_const_reg(addr_val.to_i32!, allocator, instructions)
       idx_reg = emit_int32_const_reg(0, allocator, instructions)
-      out = emit_native_call(NativeId::PointerSet, [addr_reg, idx_reg, val_reg], allocator, instructions, result_dest)
+      dummy = emit_native_call(NativeId::PointerSet, [addr_reg, idx_reg, val_reg], allocator, instructions)
       allocator.free_temp(addr_reg)
       allocator.free_temp(idx_reg)
-      out
+      allocator.free_temp(dummy)
+      val_reg
     end
 
     private def compile_asm_node(node : Crystal::Asm, allocator : RegisterAllocator, instructions : Array(Instruction)) : UInt8
@@ -399,7 +400,7 @@ module Citrine
           @class_var_types[prop_key] ||= inf_cv
           @class_var_types["#{raw_scope}::#{cvar_name}"] ||= inf_cv
         end
-        return emit_bss_slot_write(prop_key, val_reg, allocator, instructions, val_reg)
+        return emit_bss_slot_write(prop_key, val_reg, allocator, instructions)
       end
 
       if node.target.is_a?(Crystal::Global)
@@ -408,7 +409,7 @@ module Citrine
           @var_types[g_name] = inf_g
         end
         val_reg = compile_node(node.value, allocator, instructions, fn)
-        return emit_bss_slot_write("$global::#{g_name}", val_reg, allocator, instructions, val_reg)
+        return emit_bss_slot_write("$global::#{g_name}", val_reg, allocator, instructions)
       end
 
       if node.target.is_a?(Crystal::Call)
@@ -1278,12 +1279,10 @@ module Citrine
       when Crystal::ClassVar
         raw_scope = @current_class.try(&.name) || @current_namespace || fn.name.split("#").first.split(".").first
         scope = raw_scope.split("::").last
-        dummy = emit_bss_slot_write("#{scope}::#{target.name}", val_reg, allocator, instructions)
-        allocator.free_temp(dummy)
+        emit_bss_slot_write("#{scope}::#{target.name}", val_reg, allocator, instructions)
       when Crystal::Global
         @var_types[target.name] = val_type if val_type
-        dummy = emit_bss_slot_write("$global::#{target.name}", val_reg, allocator, instructions)
-        allocator.free_temp(dummy)
+        emit_bss_slot_write("$global::#{target.name}", val_reg, allocator, instructions)
       when Crystal::Call
         if target.name == "[]" && target.obj && target.args.size == 1
           obj_r = compile_node(target.obj.not_nil!, allocator, instructions, fn)
