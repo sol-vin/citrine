@@ -46,14 +46,19 @@ if ($Target -eq "all" -or $Target -eq "windows-x86_64") {
         Copy-Item $ZlibHdrSrc.FullName "$WinZlibInc\zlib.h" -Force
         $Zconf = Join-Path $ZlibHdrSrc.DirectoryName "zconf.h"
         if (Test-Path $Zconf) {
-            $ztxt = Get-Content $Zconf -Raw
-            $ztxt = $ztxt -replace '#\s*define\s+Z_HAVE_UNISTD_H', '/* MSVC: no unistd.h */'
-            $ztxt = $ztxt -replace '#if 1\s+/\*\s*was set to #if 1 by configure', '#if !defined(_MSC_VER) /* configure'
-            Set-Content -Path "$WinZlibInc\zconf.h" -Value $ztxt -Encoding ASCII
+            Copy-Item $Zconf "$WinZlibInc\zconf.h" -Force
         }
     } elseif (-not (Test-Path "$WinZlibInc\zlib.h")) {
         Invoke-WebRequest -UseBasicParsing -Uri "https://raw.githubusercontent.com/madler/zlib/v1.3.1/zlib.h" -OutFile "$WinZlibInc\zlib.h"
         Invoke-WebRequest -UseBasicParsing -Uri "https://raw.githubusercontent.com/madler/zlib/v1.3.1/zconf.h" -OutFile "$WinZlibInc\zconf.h"
+    }
+
+    if (Test-Path "$WinZlibInc\zconf.h") {
+        $ztxt = Get-Content "$WinZlibInc\zconf.h" -Raw
+        $ztxt = $ztxt -replace '#\s*ifdef\s+HAVE_UNISTD_H', '#if defined(HAVE_UNISTD_H) && HAVE_UNISTD_H && !defined(_MSC_VER)'
+        $ztxt = $ztxt -replace '#\s*define\s+Z_HAVE_UNISTD_H', '/* MSVC: no unistd.h */'
+        $ztxt = $ztxt -replace '#if 1\s+/\*\s*was set to #if 1 by configure', '#if !defined(_MSC_VER) /* configure'
+        Set-Content -Path "$WinZlibInc\zconf.h" -Value $ztxt -Encoding ASCII
     }
 
     $CrystalZLib = "C:\SolVinCache\tools\crystal\lib\z.lib"
