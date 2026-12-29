@@ -163,7 +163,11 @@ module Citrine
         end
 
         total_sectors = cur_sector
-        io = IO::Memory.new(total_sectors.to_i * SECTOR_SIZE)
+        total_bytes_64 = total_sectors.to_i64 * SECTOR_SIZE
+        if total_bytes_64 > 1_950_000_000_i64
+          raise ArgumentError.new("PAK archive '#{name}' exceeds 1.95 GB single-PAK memory limit (#{total_bytes_64} bytes); shard across multiple DiscZoneSpec PAKs or use loose disc extents")
+        end
+        io = IO::Memory.new(total_bytes_64.to_i)
 
         # 1. CPA1 Header (32 bytes)
         io.write(CPA_MAGIC.to_slice)
@@ -191,7 +195,7 @@ module Citrine
         end
 
         # Pad TOC to `data_start_sector * 2048`
-        target_data_pos = data_start_sector.to_i * SECTOR_SIZE
+        target_data_pos = (data_start_sector.to_i64 * SECTOR_SIZE).to_i
         while io.pos < target_data_pos
           io.write_byte(0_u8)
         end
@@ -244,9 +248,9 @@ module Citrine
           io.read_fully(nbuf)
           lname = String.new(nbuf[0, nlen])
 
-          byte_off = off_sec.to_i * SECTOR_SIZE
-          payload = if byte_off + bsize.to_i <= pak_bytes.size
-                      pak_bytes[byte_off, bsize.to_i]
+          byte_off = off_sec.to_i64 * SECTOR_SIZE
+          payload = if byte_off >= 0 && byte_off + bsize.to_i64 <= pak_bytes.size.to_i64
+                      pak_bytes[byte_off.to_i, bsize.to_i]
                     else
                       Bytes.empty
                     end

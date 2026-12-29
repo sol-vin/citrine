@@ -46,6 +46,10 @@ module Citrine
       getter build_session : String
       getter manifest_path : String?
       getter manifest : ManifestPayload
+      @file_index_by_target : Hash(String, Int32) = Hash(String, Int32).new
+      @loose_pattern_set : Set(String) = Set(String).new
+      @defer_save : Bool = false
+      @dirty_manifest : Bool = false
 
       @@current : Context? = nil
 
@@ -66,6 +70,10 @@ module Citrine
                     else
                       ManifestPayload.new
                     end
+        @manifest.files.each_with_index do |fd, idx|
+          @file_index_by_target[fd.target_name.downcase] = idx
+        end
+        @manifest.loose_patterns.each { |lp| @loose_pattern_set << lp }
         Dir.mkdir_p(@cache_dir)
       end
 
@@ -125,9 +133,22 @@ module Citrine
       end
 
       def add_loose_pattern(pattern : String) : Nil
-        unless @manifest.loose_patterns.includes?(pattern)
+        unless @loose_pattern_set.includes?(pattern)
+          @loose_pattern_set << pattern
           @manifest.loose_patterns << pattern
           save_manifest!
+        end
+      end
+
+      # Defers synchronous JSON manifest disk flushes until the end of the block (O(N) for thousands of assets).
+      def batch_emit(&block : -> Nil) : Nil
+        prev_defer = @defer_save
+        @defer_save = true
+        begin
+          block.call
+        ensure
+          @defer_save = prev_defer
+          flush_manifest! if !@defer_save && @dirty_manifest
         end
       end
 
@@ -141,16 +162,28 @@ module Citrine
       ) : String
         abs_src = File.expand_path(source_path, @project_dir)
         tgt = (target_name || File.basename(abs_src)).gsub('\\', '/').lstrip('/')
-        if idx = @manifest.files.index { |f| f.target_name.downcase == tgt.downcase }
-          @manifest.files[idx] = ManifestFileDirective.new(abs_src, tgt, loose, zone, metadata)
+        key = tgt.downcase
+        directive = ManifestFileDirective.new(abs_src, tgt, loose, zone, metadata)
+        if idx = @file_index_by_target[key]?
+          @manifest.files[idx] = directive
         else
-          @manifest.files << ManifestFileDirective.new(abs_src, tgt, loose, zone, metadata)
+          @file_index_by_target[key] = @manifest.files.size
+          @manifest.files << directive
         end
         save_manifest!
         tgt
       end
 
       def save_manifest! : Nil
+        if @defer_save
+          @dirty_manifest = true
+          return
+        end
+        flush_manifest!
+      end
+
+      def flush_manifest! : Nil
+        @dirty_manifest = false
         if mp = @manifest_path
           Dir.mkdir_p(File.dirname(mp))
           File.write(mp, @manifest.to_json)

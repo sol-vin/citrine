@@ -196,9 +196,7 @@ module Citrine
           manifest.add_loose_pattern(fd.target_name)
         elsif zname = fd.zone
           zspec = manifest.ensure_zone(zname)
-          unless zspec.place_patterns.includes?(fd.target_name)
-            zspec.place_patterns << fd.target_name
-          end
+          zspec.add_place_pattern(fd.target_name)
         end
       end
     end

@@ -35,8 +35,18 @@ module Citrine
       property replicate_patterns : Array(String) = [] of String
       property stream_patterns : Array(String) = [] of String
       property side_by_side_items : Array(String) = [] of String
+      @place_pattern_set : Set(String) = Set(String).new
 
       def initialize(@name : String, @zone_id : UInt16, @pack_name : String? = nil, @contiguous : Bool = false)
+      end
+
+      def add_place_pattern(pattern : String) : Nil
+        p = pattern.strip
+        return if p.empty?
+        key = p.gsub('\\', '/').downcase
+        return if @place_pattern_set.includes?(key)
+        @place_pattern_set << key
+        @place_patterns << p
       end
     end
 
@@ -52,6 +62,9 @@ module Citrine
       property zones : Array(DiscZoneSpec) = [] of DiscZoneSpec
       property side_by_side_groups : Array(Array(String)) = [] of Array(String)
       property loose_patterns : Array(String) = [] of String
+      @data_asset_index : Hash(String, Int32) = Hash(String, Int32).new
+      @indexed_assets_len : Int32 = 0
+      @loose_pattern_set : Set(String) = Set(String).new
 
       # Global singleton manifest for current compilation session
       @@current : DiscManifest? = nil
@@ -70,9 +83,23 @@ module Citrine
         @zones.clear
         @side_by_side_groups.clear
         @loose_patterns.clear
+        @data_asset_index.clear
+        @indexed_assets_len = 0
+        @loose_pattern_set.clear
         @pack_by_default = true
         @default_pack_name = "ASSETS.PAK"
         @require_contiguous_zones = false
+      end
+
+      private def sync_data_asset_index! : Nil
+        return if @indexed_assets_len == @assets.size
+        @data_asset_index.clear
+        @assets.each_with_index do |a, idx|
+          if a.track_type == TrackType::Data
+            @data_asset_index[a.target_name.gsub('\\', '/').downcase] = idx
+          end
+        end
+        @indexed_assets_len = @assets.size
       end
 
       def ensure_zone(name : String, pack_name : String? = nil) : DiscZoneSpec
@@ -101,7 +128,9 @@ module Citrine
 
       def add_loose_pattern(pattern : String)
         p = pattern.strip
-        @loose_patterns << p unless p.empty? || @loose_patterns.includes?(p)
+        return if p.empty? || @loose_pattern_set.includes?(p)
+        @loose_pattern_set << p
+        @loose_patterns << p
       end
 
       def add_overlay(id : Int32 | UInt16, target_name : String, source_path : String) : OverlaySpec
@@ -117,19 +146,25 @@ module Citrine
       end
 
       def has_file?(name : String) : Bool
+        sync_data_asset_index!
         norm = name.gsub('\\', '/').downcase
-        @assets.any? { |a| a.target_name.gsub('\\', '/').downcase == norm }
+        @data_asset_index.has_key?(norm)
       end
 
       def add_file(source : String, target : String? = nil, metadata : Hash(String, String) = {} of String => String) : DiscAsset
+        sync_data_asset_index!
         tname = target || File.basename(source)
-        if existing = @assets.find { |a| a.track_type == TrackType::Data && a.target_name.gsub('\\', '/').downcase == tname.gsub('\\', '/').downcase }
+        norm = tname.gsub('\\', '/').downcase
+        if (idx = @data_asset_index[norm]?) && idx < @assets.size
+          existing = @assets[idx]
           existing.source_path = source
           metadata.each { |k, v| existing.metadata[k] = v }
           return existing
         end
         asset = DiscAsset.new(source, tname, TrackType::Data, metadata: metadata)
+        @data_asset_index[norm] = @assets.size
         @assets << asset
+        @indexed_assets_len = @assets.size
         asset
       end
 

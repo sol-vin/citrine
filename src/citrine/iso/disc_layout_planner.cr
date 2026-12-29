@@ -364,10 +364,29 @@ module Citrine
             end
           end
 
+          each_matching_asset = ->(raw_pat : String, cb : Proc(String, PayloadSource, Nil)) {
+            pat_norm = PakBuilder.normalize_path(raw_pat)
+            if !pat_norm.includes?('*') && !pat_norm.ends_with?("/")
+              stripped = PakBuilder.strip_assets_prefix(pat_norm)
+              [pat_norm, stripped, "assets/#{stripped}"].uniq.each do |cand_key|
+                next if cand_key.ends_with?(".pak")
+                if found = norm_map[cand_key]?
+                  cb.call(cand_key, found[1])
+                end
+              end
+            else
+              norm_map.each do |norm, (_orig, payload)|
+                next if norm.ends_with?(".pak")
+                if matches_pattern?(norm, raw_pat)
+                  cb.call(norm, payload)
+                end
+              end
+            end
+          }
+
           zone.place_patterns.each do |pat|
-            norm_map.each do |norm, (_orig, payload)|
-              next if norm.ends_with?(".pak")
-              if matches_pattern?(norm, pat) && !seen_in_zone.includes?(norm)
+            each_matching_asset.call(pat, ->(norm : String, payload : PayloadSource) {
+              if !seen_in_zone.includes?(norm)
                 seen_in_zone << norm
                 claimed << norm
                 kind = PakBuilder.detect_asset_kind(norm)
@@ -377,13 +396,13 @@ module Citrine
                   pak_inputs << {norm, payload.to_bytes, 0_u16}
                 end
               end
-            end
+              nil
+            })
           end
 
           zone.replicate_patterns.each do |pat|
-            norm_map.each do |norm, (_orig, payload)|
-              next if norm.ends_with?(".pak")
-              if matches_pattern?(norm, pat) && !seen_in_zone.includes?(norm)
+            each_matching_asset.call(pat, ->(norm : String, payload : PayloadSource) {
+              if !seen_in_zone.includes?(norm)
                 seen_in_zone << norm
                 if claimed.includes?(norm)
                   replica_count += 1
@@ -393,19 +412,20 @@ module Citrine
                 end
                 pak_inputs << {norm, payload.to_bytes, PakBuilder::FLAG_REPLICA}
               end
-            end
+              nil
+            })
           end
 
           if is_contig
             zone.stream_patterns.each do |spat|
-              norm_map.each do |norm, (_orig, payload)|
-                next if norm.ends_with?(".pak")
-                if matches_pattern?(norm, spat) && !seen_in_zone.includes?(norm)
+              each_matching_asset.call(spat, ->(norm : String, payload : PayloadSource) {
+                if !seen_in_zone.includes?(norm)
                   seen_in_zone << norm
                   claimed << norm
                   deferred_streams << {norm, payload.to_bytes, PakBuilder::FLAG_STREAM}
                 end
-              end
+                nil
+              })
             end
             deferred_streams.each { |ds| pak_inputs << ds }
           end
@@ -426,6 +446,20 @@ module Citrine
         #    - Optical `.cas` / `.cvf` streams not placed inside a contiguous zone (prevents default ASSETS.PAK from absorbing multi-GB streams!)
         #    - Files >= 16 MB not explicitly placed in a zone
         #    - `side_by_side` members & numbered `trackNN.cas` / `.vag`
+        exact_loose_set = Set(String).new
+        glob_loose_pats = [] of String
+        manifest.loose_patterns.each do |lp|
+          pnorm = PakBuilder.normalize_path(lp)
+          if !pnorm.includes?('*') && !pnorm.ends_with?("/")
+            stripped = PakBuilder.strip_assets_prefix(pnorm)
+            exact_loose_set << pnorm
+            exact_loose_set << stripped
+            exact_loose_set << "assets/#{stripped}"
+          else
+            glob_loose_pats << lp
+          end
+        end
+
         loose_keys = Set(String).new
         norm_map.each do |norm, (_orig, payload)|
           next if claimed.includes?(norm)
@@ -434,7 +468,7 @@ module Citrine
           is_stream = (kind == PakBuilder::KIND_CAS || kind == PakBuilder::KIND_CVF)
           is_huge = payload.byte_size >= 16_u64 * 1024_u64 * 1024_u64
           is_numbered_track = (base =~ /\Atrack\d+\.(cas|vag)\z/i) != nil
-          is_explicit_loose = manifest.loose_patterns.any? { |lp| matches_pattern?(norm, lp) }
+          is_explicit_loose = exact_loose_set.includes?(norm) || glob_loose_pats.any? { |lp| matches_pattern?(norm, lp) }
           is_sbs_member = manifest.side_by_side_groups.any? do |grp|
             grp.any? { |g| matches_pattern?(norm, g) }
           end
@@ -510,8 +544,14 @@ module Citrine
           up = seg.upcase.gsub(/[^A-Z0-9_\.]/, "_")
           if idx < parts.size - 1
             up.gsub('.', '_')[0, ::Math.min(31, up.size)]
+          elsif up.size <= 30
+            up
           else
-            up[0, ::Math.min(30, up.size)]
+            ext = File.extname(up)
+            ext = ext[0, 5] if ext.size > 5
+            stem_max = (21 - ext.size).clamp(8, 21)
+            h_hex = PakBuilder.fnv1a_32(clean.downcase).to_s(16).upcase.rjust(8, '0')
+            "#{up[0, stem_max]}_#{h_hex}#{ext}"
           end
         end.join('/')
       end

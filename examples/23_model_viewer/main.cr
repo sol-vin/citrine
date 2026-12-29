@@ -5,42 +5,44 @@ require "./src/model_macros"
 require "./src/catalog"
 
 # ==============================================================================
-# 23_model_viewer: Citrine PS2 Optical 3D Model Showcase & Material Inspector
+# 23_model_viewer: Citrine PS2 Optical 3D Model Showcase & Stress-Soak Inspector
 # ==============================================================================
 # Features:
 #   - Compile-Time Multi-Format 3D Disc Packing (`add_model`, `add_model_dir`,
-#     `add_model_collection`) across `.glb`, `.gltf`+`.bin`, `.obj`+`.mtl`,
-#     `.fbx`, `.dae` (Collada), and `.stl`
+#     `add_model_collection`, `CITRINE_MODEL_CATALOG`) across `.glb`, `.gltf`,
+#     `.obj`+`.mtl`, `.fbx`, `.dae` (Collada), and `.stl`
+#   - Zero-GC Atomic Slab Binary Catalog (`CMDL` v2) supporting 5,000+ models in
+#     < 600 KB EE RDRAM with O(1) lazy decoding & instant pack/format jumping
 #   - On-Demand Optical `CBM2` + `.cbt` Streaming with Zero-Leak GS VRAM Recycling
 #   - Hardware Textured / Multi-Material Gouraud Studio Lighting, Unlit Albedo,
 #     3D Triangle Wireframe, and Clay Normal Inspection Modes
-#   - Live Hardware GS Sampler Filter Override (`AUTO` / `NEAREST` / `BILINEAR`)
-#   - Center-Pinned & Floor-Grounded Turntable Auto-Framing + 3D AABB Bounds Box
+#   - Hands-Free Automated Hardware Stress-Soak Tour (`Select + Cross` or ENV)
 #   - 3-Tier `1:1` Pixel-Grid Pan-Unicode `CBF2` HUD (`m3x6`, `Boutique9x9`, `m6x11`+`Vonwaon16`)
 #
 # DualShock 2 Controls:
-#   L1 / R1           - Previous / Next 3D Model on Disc (or Page -/+ in Browser)
-#   Triangle          - Open / Close Disc Model Browser Drawer
-#   Left Stick / DPAD - Orbit Camera Azimuth & Elevation
+#   L1 / R1             - Previous / Next 3D Model on Disc (Page -/+7 in Catalog)
+#   L2 / R2 (in Catalog)- Jump Previous / Next Asset Pack (Speed -/+ in Stress Tour)
+#   Triangle            - Open / Close 3D Disc Catalog Drawer
+#   Left Stick / DPAD   - Orbit Camera Azimuth & Elevation
 #   Right Stick / L2/R2 - Zoom Camera In/Out (Right Stick X: Manual Model Spin)
-#   Cross             - Toggle Turntable Auto-Spin (or Load Selected Model in Browser)
-#   Square            - Cycle Shading: Gouraud Lit -> Unlit Albedo -> 3D Wireframe -> Clay
-#   Circle            - Cycle Texture Filter: Auto -> Nearest Pixel -> Bilinear (or Close Browser)
-#   Select            - Cycle Stage Guides: Grid + 3D AABB Box -> Grid Only -> Clean Studio
-#   Start             - Reset Camera Orbit, Zoom & Turntable Angle
+#   Cross               - Toggle Turntable Auto-Spin (or Load Model in Catalog)
+#   Square              - Cycle Shading Mode (or Jump by 3D Format inside Catalog)
+#   Circle              - Cycle Texture Filter: Auto -> Nearest -> Bilinear (Close Catalog)
+#   Select              - Cycle Stage Guides: Grid + 3D AABB -> Grid -> Clean Studio
+#   Select + Cross      - Toggle Automated Hands-Free Stress-Soak Tour Mode
+#   Start               - Reset Camera Orbit, Zoom & Turntable Angle
 # ==============================================================================
 
-add_model "assets/models/glb/windmill.glb", "Fantasy Windmill (風車)", "Architecture", "Kenney • CC0"
-add_model "assets/models/gltf/chest_gold.gltf", "Golden Treasure Chest (宝箱)", "Dungeon Props", "KayKit • CC0"
-add_model "assets/models/obj/sword_shield_gold.obj", "Royal Sword & Shield", "Weapons & Gear", "KayKit • CC0"
-add_model "assets/models/fbx/barrel_large_decorated.fbx", "Ironbound Oak Barrel", "Dungeon Props", "KayKit • CC0"
-add_model "assets/models/dae/stallRed.dae", "Merchant Market Stall", "Architecture", "Kenney • CC0"
-add_model "assets/models/stl/fountainRound.stl", "Town Plaza Fountain", "Monuments", "Kenney • CC0"
-add_model "assets/models/glb/cart.glb", "Wooden Merchant Cart", "Vehicles", "Kenney • CC0"
+add_model "models_src/glb/windmill.glb", "Fantasy Windmill (風車)", "Architecture", "Kenney • CC0"
+add_model "models_src/gltf/chest_gold.gltf", "Golden Treasure Chest (宝箱)", "Dungeon Props", "KayKit • CC0"
+add_model "models_src/obj/sword_shield_gold.obj", "Royal Sword & Shield", "Weapons & Gear", "KayKit • CC0"
+add_model "models_src/fbx/barrel_large_decorated.fbx", "Ironbound Oak Barrel", "Dungeon Props", "KayKit • CC0"
+add_model "models_src/dae/stallRed.dae", "Merchant Market Stall", "Architecture", "Kenney • CC0"
+add_model "models_src/stl/fountainRound.stl", "Town Plaza Fountain", "Monuments", "Kenney • CC0"
+add_model "models_src/glb/cart.glb", "Wooden Merchant Cart", "Vehicles", "Kenney • CC0"
 build_model_disc!
 
 catalog = ModelCatalog.load(CATALOG_BIN_PATH)
-entries = catalog.models
 
 Citrine.init_window(640, 448, "Citrine 3D Model Viewer")
 Citrine.set_target_fps(60)
@@ -137,6 +139,22 @@ def format_badge_color(fmt : String) : Color
   end
 end
 
+def format_name_by_slot(slot : Int32) : String
+  if slot == 0
+    "GLB"
+  elsif slot == 1
+    "GLTF"
+  elsif slot == 2
+    "OBJ"
+  elsif slot == 3
+    "FBX"
+  elsif slot == 4
+    "DAE"
+  else
+    "STL"
+  end
+end
+
 def render_mode_name(mode : Int32) : String
   if mode == 0
     "GOURAUD LIT"
@@ -176,10 +194,11 @@ def rgba(r : Int32, g : Int32, b : Int32, a : Int32, mult : Float32) : Color
 end
 
 active_idx = 0
-cur_entry = entries[0]
+cur_entry = catalog.entry_at(0)
 cur_model = Citrine.load_model(cur_entry.cbm_path)
 snapshot_materials(cur_model, orig_textures, orig_colors, orig_unlit, orig_nearest)
 free_vram_blks = Texture.vram_free_blocks
+heap_kb = (GC.stats.heap_size + 1023) >> 10
 
 render_mode = 0
 filter_mode = 0
@@ -189,6 +208,13 @@ auto_spin = true
 drawer_open = false
 drawer_cursor = 0
 drawer_scroll = 0
+drawer_fmt_slot = 0
+
+# Automated Hardware Stress-Soak Tour State
+stress_tour = STRESS_TOUR_DEFAULT
+stress_cadence = 12 # Frames per model during Stress Tour (12 frames = 5 models/sec at 60 FPS!)
+stress_timer = 0
+stress_streamed = 1
 
 # Studio Orbit Camera (`target` centered on normalized turntable height `y = 1.15`)
 cam_yaw = 0.55_f32
@@ -211,9 +237,11 @@ acc_b_f = cur_entry.acc_b.to_f32
 
 anim_time_f = 0.0_f32
 stick_nav_cd = 0
-toast_text = ""
-toast_timer = 0
+toast_text = stress_tour ? "STRESS SOAK TOUR: ACTIVE" : ""
+toast_timer = stress_tour ? 120 : 0
 y_axis = Vector3.new(0.0_f32, 1.0_f32, 0.0_f32)
+
+puts "[VIEWER] INIT MODELS=#{MODEL_COUNT} PACKS=#{PACK_COUNT} SHARED_TEX=#{TOTAL_TEXTURE_COUNT} HEAP_KB=#{heap_kb} VRAM_BLK=#{free_vram_blks}"
 
 Citrine.main_loop do
   pad = Citrine.player(0)
@@ -236,6 +264,8 @@ Citrine.main_loop do
   p_right = pad.button_pressed?(Button::Right)
   p_l1 = pad.button_pressed?(Button::L1)
   p_r1 = pad.button_pressed?(Button::R1)
+  p_l2 = pad.button_pressed?(Button::L2)
+  p_r2 = pad.button_pressed?(Button::R2)
   p_start = pad.button_pressed?(Button::Start)
   p_select = pad.button_pressed?(Button::Select)
 
@@ -245,22 +275,36 @@ Citrine.main_loop do
   d_right = pad.button_down?(Button::Right)
   d_l2 = pad.button_down?(Button::L2)
   d_r2 = pad.button_down?(Button::R2)
+  d_select = pad.button_down?(Button::Select)
 
   nav_up = p_up
   nav_down = p_down
   if stick_nav_cd <= 0
     if ly < -0.52_f32
       nav_up = true
-      stick_nav_cd = 10
+      stick_nav_cd = 9
     elsif ly > 0.52_f32
       nav_down = true
-      stick_nav_cd = 10
+      stick_nav_cd = 9
     end
   end
 
-  if p_triangle
+  # Select + Cross (or Select + Start): Toggle Hands-Free Stress-Soak Tour Mode!
+  toggled_stress = false
+  if d_select && (p_cross || p_start)
+    stress_tour = !stress_tour
+    stress_timer = 0
+    drawer_open = false if stress_tour
+    toggled_stress = true
+    toast_text = stress_tour ? "STRESS SOAK TOUR: ON (#{stress_cadence}F)" : "STRESS SOAK TOUR: PAUSED"
+    toast_timer = 110
+    puts "[STRESS] TOUR=#{stress_tour ? 1 : 0} STREAMED=#{stress_streamed} IDX=#{active_idx}"
+  end
+
+  if p_triangle && !toggled_stress
     drawer_open = !drawer_open
     if drawer_open
+      stress_tour = false
       drawer_cursor = active_idx
       if drawer_cursor < drawer_scroll
         drawer_scroll = drawer_cursor
@@ -274,7 +318,7 @@ Citrine.main_loop do
 
   if drawer_open
     # =========================================================================
-    # Scrollable Disc Model Browser Drawer (`Triangle`)
+    # Scrollable 3D Disc Catalog Drawer (`Triangle` — instant 5,000-model browsing)
     # =========================================================================
     if nav_up
       drawer_cursor = (drawer_cursor - 1 + MODEL_COUNT) % MODEL_COUNT
@@ -284,6 +328,16 @@ Citrine.main_loop do
       drawer_cursor = (drawer_cursor - 7).clamp(0, MODEL_COUNT - 1)
     elsif p_r1 || p_right
       drawer_cursor = (drawer_cursor + 7).clamp(0, MODEL_COUNT - 1)
+    elsif p_l2
+      drawer_cursor = catalog.jump_pack(drawer_cursor, -1)
+    elsif p_r2
+      drawer_cursor = catalog.jump_pack(drawer_cursor, 1)
+    elsif p_square
+      want_fmt = format_name_by_slot(drawer_fmt_slot)
+      drawer_fmt_slot = (drawer_fmt_slot + 1) % 6
+      drawer_cursor = catalog.next_with_format(drawer_cursor, want_fmt)
+      toast_text = "FORMAT JUMP: #{want_fmt}"
+      toast_timer = 75
     end
 
     if drawer_cursor < drawer_scroll
@@ -294,20 +348,34 @@ Citrine.main_loop do
 
     if p_circle
       drawer_open = false
-    elsif p_cross || p_start
+    elsif (p_cross || p_start) && !toggled_stress
       if drawer_cursor != active_idx
         want_switch_idx = drawer_cursor
       end
       drawer_open = false
     end
-  else
+  elsif !toggled_stress
     # =========================================================================
-    # Live 3D Turntable Orbit, Zoom & Material Inspector Controls
+    # Live 3D Turntable Orbit, Zoom, Material Inspector & Stress Tour Controls
     # =========================================================================
     if p_l1 && MODEL_COUNT > 1
       want_switch_idx = (active_idx - 1 + MODEL_COUNT) % MODEL_COUNT
+      stress_timer = 0
     elsif p_r1 && MODEL_COUNT > 1
       want_switch_idx = (active_idx + 1) % MODEL_COUNT
+      stress_timer = 0
+    end
+
+    if stress_tour
+      if p_l2
+        stress_cadence = (stress_cadence + 6).clamp(4, 90)
+        toast_text = "SOAK CADENCE: #{stress_cadence} FRAMES"
+        toast_timer = 75
+      elsif p_r2
+        stress_cadence = (stress_cadence - 6).clamp(4, 90)
+        toast_text = "SOAK CADENCE: #{stress_cadence} FRAMES"
+        toast_timer = 75
+      end
     end
 
     if p_cross
@@ -330,7 +398,8 @@ Citrine.main_loop do
       toast_timer = 90
     end
 
-    if p_select
+    # Trigger stage_guides cycle ONLY on standalone Select release/tap (not Select+Cross combo)
+    if p_select && !p_cross && !p_start
       stage_guides = (stage_guides + 1) % 3
       toast_text = if stage_guides == 0
                      "STAGE: GRID + 3D AABB"
@@ -370,17 +439,32 @@ Citrine.main_loop do
       cam_pitch = (cam_pitch - ly * 0.032_f32).clamp(-0.08_f32, 1.32_f32)
     end
 
-    # Zoom (`L2 / R2` or `Right Stick Y`) & Manual Turntable Spin (`Right Stick X`)
-    if d_l2
-      cam_dist = (cam_dist + 0.09_f32).clamp(2.5_f32, 12.5_f32)
-    elsif d_r2
-      cam_dist = (cam_dist - 0.09_f32).clamp(2.5_f32, 12.5_f32)
+    # Zoom (`L2 / R2` when not in Stress Tour, or `Right Stick Y`) & Manual Spin (`Right Stick X`)
+    if !stress_tour
+      if d_l2
+        cam_dist = (cam_dist + 0.09_f32).clamp(2.5_f32, 12.5_f32)
+      elsif d_r2
+        cam_dist = (cam_dist - 0.09_f32).clamp(2.5_f32, 12.5_f32)
+      end
     end
     if ry.abs > 0.18_f32
       cam_dist = (cam_dist + ry * 0.11_f32).clamp(2.5_f32, 12.5_f32)
     end
     if rx.abs > 0.18_f32
       turntable_rot += rx * 0.045_f32
+    end
+  end
+
+  # Automated Hands-Free Stress-Soak Tour Stepping
+  if stress_tour && !drawer_open && want_switch_idx < 0 && MODEL_COUNT > 1
+    stress_timer += 1
+    if stress_timer >= stress_cadence
+      stress_timer = 0
+      want_switch_idx = (active_idx + 1) % MODEL_COUNT
+      # Rotate shading mode every 8th model during soak to stress Gouraud, Unlit, Wireframe & Clay paths
+      if (stress_streamed & 7) == 0
+        render_mode = (render_mode + 1) % 4
+      end
     end
   end
 
@@ -392,27 +476,34 @@ Citrine.main_loop do
     GC.collect
 
     active_idx = want_switch_idx
-    cur_entry = entries[active_idx]
+    cur_entry = catalog.entry_at(active_idx)
     cur_model = Citrine.load_model(cur_entry.cbm_path)
     snapshot_materials(cur_model, orig_textures, orig_colors, orig_unlit, orig_nearest)
     apply_material_overrides(cur_model, render_mode, filter_mode, orig_textures, orig_colors, orig_unlit, orig_nearest)
     free_vram_blks = Texture.vram_free_blocks
-    toast_text = "[#{cur_entry.format_tag}] #{cur_entry.title}"
-    toast_timer = 95
+    heap_kb = (GC.stats.heap_size + 1023) >> 10
+    stress_streamed += 1
+
+    if !stress_tour
+      toast_text = "[#{cur_entry.format_tag}] #{cur_entry.title}"
+      toast_timer = 95
+    elsif stress_streamed <= 5 || (stress_streamed % 15) == 0
+      puts "[STRESS] STREAMED=#{stress_streamed} IDX=#{active_idx}/#{MODEL_COUNT} FMT=#{cur_entry.format_tag} TRIS=#{cur_entry.triangle_count} HEAP_KB=#{heap_kb} VRAM_BLK=#{free_vram_blks} FPS=#{Citrine.get_fps}"
+    end
   end
 
   if auto_spin
-    turntable_rot += 0.014_f32
+    turntable_rot += stress_tour ? 0.045_f32 : 0.014_f32
     if turntable_rot > 6.2831853_f32
       turntable_rot -= 6.2831853_f32
     end
   end
 
   # Smoothly adapt studio backdrop accent to active (or hovered browser) model
-  theme_ent = drawer_open ? entries[drawer_cursor] : cur_entry
-  acc_r_f += (theme_ent.acc_r.to_f32 - acc_r_f) * 0.10_f32
-  acc_g_f += (theme_ent.acc_g.to_f32 - acc_g_f) * 0.10_f32
-  acc_b_f += (theme_ent.acc_b.to_f32 - acc_b_f) * 0.10_f32
+  theme_ent = drawer_open ? catalog.entry_at(drawer_cursor) : cur_entry
+  acc_r_f += (theme_ent.acc_r.to_f32 - acc_r_f) * 0.12_f32
+  acc_g_f += (theme_ent.acc_g.to_f32 - acc_g_f) * 0.12_f32
+  acc_b_f += (theme_ent.acc_b.to_f32 - acc_b_f) * 0.12_f32
   acc_ri = acc_r_f.to_i32.clamp(0, 255)
   acc_gi = acc_g_f.to_i32.clamp(0, 255)
   acc_bi = acc_b_f.to_i32.clamp(0, 255)
@@ -420,9 +511,8 @@ Citrine.main_loop do
   # Center camera vertically on half of the normalized model height
   norm_h = (cur_entry.max_y - cur_entry.min_y) * cur_entry.norm_scale
   target_y_goal = (norm_h * 0.48_f32).clamp(0.45_f32, 1.85_f32)
-  cam_target_y += (target_y_goal - cam_target_y) * 0.14_f32
+  cam_target_y += (target_y_goal - cam_target_y) * 0.18_f32
 
-  # Stage camera offset slightly left when browser drawer is open, or gently right of left HUD card
   cos_p = Math.cos(cam_pitch)
   sin_p = Math.sin(cam_pitch)
   cam.target.x = 0.0_f32
@@ -437,7 +527,7 @@ Citrine.main_loop do
   # ===========================================================================
   Citrine.begin_drawing
 
-  # 1. Studio 14-band dark radial/vertical ambient gradient backdrop
+  # 1. Studio 14-band dark ambient gradient backdrop
   bi = 0
   while bi < 14
     t = bi.to_f32 / 13.0_f32
@@ -456,8 +546,7 @@ Citrine.main_loop do
     Citrine.draw_grid(12, 0.5_f32)
   end
 
-  # Compute exact center-pinned & floor-grounded world position for `DrawModelEx`
-  # (`Translate(pos) * RotateY(turntable_rot) * Scale(s)` maps `(cx, min_y, cz) -> (0, 0, 0)`)
+  # Center-pinned & floor-grounded world position for `DrawModelEx`
   s = cur_entry.norm_scale
   cos_r = Math.cos(turntable_rot)
   sin_r = Math.sin(turntable_rot)
@@ -508,11 +597,12 @@ Citrine.main_loop do
   Citrine.draw_rectangle(0, 0, 640, 42, c_bar)
   Citrine.draw_rectangle(0, 42, 640, 1, c_line)
 
-  # Format Badge Pill (`GLB` / `GLTF` / `OBJ` / `FBX` / `DAE` / `STL`) + `[01/07]` counter
   Citrine.draw_rectangle(14, 9, 36, 24, fmt_col)
   ui_micro_font.draw_centered(cur_entry.format_tag, 32, 18, micro_sz, Color.new(10_u8, 12_u8, 16_u8, 255_u8))
 
-  ui_micro_font.draw("#{cur_entry.num_label}/#{MODEL_COUNT < 10 ? "0#{MODEL_COUNT}" : "#{MODEL_COUNT}"}", 58, 9, micro_sz, c_acc)
+  pack_num = catalog.pack_number_for(active_idx)
+  idx_hdr = PACK_COUNT > 1 ? "#{cur_entry.num_label}/#{catalog.count_label}  •  PACK #{pack_num}/#{PACK_COUNT}" : "#{cur_entry.num_label}/#{catalog.count_label}"
+  ui_micro_font.draw(idx_hdr, 58, 8, micro_sz, c_acc)
   ui_title_font.draw_marquee(cur_entry.title, 58, 17, 340, anim_time_f, title_sz, c_white, 28.0_f32)
 
   # Top-right Shading Mode & Sampler Filter Status Pills
@@ -525,36 +615,44 @@ Citrine.main_loop do
 
   ui_font.draw_right(cur_entry.subtitle_label, 626, 25, body_sz, c_sub)
 
-  # --- Left Compact 3D Telemetry & Material Swatch Card (`x = 14..206, y = 54..228`) ---
+  # --- Left Compact 3D Telemetry & Stress-Soak Card (`x = 14..206, y = 54..242`) ---
   if !drawer_open
-    Citrine.draw_rectangle(14, 54, 192, 174, c_panel)
-    Citrine.draw_rectangle(14, 54, 192, 2, c_acc)
+    Citrine.draw_rectangle(14, 54, 192, 188, c_panel)
+    Citrine.draw_rectangle(14, 54, 192, 2, stress_tour ? Color.new(46_u8, 213_u8, 115_u8, 255_u8) : c_acc)
 
-    ui_micro_font.draw("3D GEOMETRY & UV TELEMETRY", 22, 63, micro_sz, c_acc)
-    ui_micro_font.draw(cur_entry.features_label, 22, 76, micro_sz, fmt_col)
+    if stress_tour
+      Citrine.draw_rectangle(20, 60, 180, 13, Color.new(28_u8, 84_u8, 52_u8, 230_u8))
+      ui_micro_font.draw_centered("STRESS SOAK • #{stress_streamed} STREAMED", 110, 64, micro_sz, Color.new(123_u8, 237_u8, 159_u8, 255_u8))
+    else
+      ui_micro_font.draw("3D GEOMETRY & UV TELEMETRY", 22, 63, micro_sz, c_acc)
+    end
+    ui_micro_font.draw(cur_entry.features_label, 22, 77, micro_sz, fmt_col)
 
-    Citrine.draw_rectangle(22, 88, 176, 1, c_line)
+    Citrine.draw_rectangle(22, 89, 176, 1, c_line)
 
-    ui_micro_font.draw("POLYGONS", 22, 95, micro_sz, c_dim)
-    ui_micro_font.draw_right(cur_entry.poly_label, 198, 95, micro_sz, c_white)
+    ui_micro_font.draw("POLYGONS", 22, 96, micro_sz, c_dim)
+    ui_micro_font.draw_right(cur_entry.poly_label, 198, 96, micro_sz, c_white)
 
-    ui_micro_font.draw("SUB-DATA", 22, 109, micro_sz, c_dim)
-    ui_micro_font.draw_right(cur_entry.mesh_mat_label, 198, 109, micro_sz, c_sub)
+    ui_micro_font.draw("SUB-DATA", 22, 110, micro_sz, c_dim)
+    ui_micro_font.draw_right(cur_entry.mesh_mat_label, 198, 110, micro_sz, c_sub)
 
-    ui_micro_font.draw("BOUNDS", 22, 123, micro_sz, c_dim)
-    ui_micro_font.draw_right(cur_entry.dims_label, 198, 123, micro_sz, c_sub)
+    ui_micro_font.draw("BOUNDS", 22, 124, micro_sz, c_dim)
+    ui_micro_font.draw_right(cur_entry.dims_label, 198, 124, micro_sz, c_sub)
 
-    ui_micro_font.draw("PAYLOAD", 22, 137, micro_sz, c_dim)
-    ui_micro_font.draw_right(cur_entry.mem_label, 198, 137, micro_sz, c_sub)
+    ui_micro_font.draw("PAYLOAD", 22, 138, micro_sz, c_dim)
+    ui_micro_font.draw_right(cur_entry.mem_label, 198, 138, micro_sz, c_sub)
 
     free_kb = (free_vram_blks + 3) >> 2
-    ui_micro_font.draw("GS VRAM FREE", 22, 151, micro_sz, c_dim)
-    ui_micro_font.draw_right("#{free_kb} KB (#{free_vram_blks} BLK)", 198, 151, micro_sz, c_acc)
+    ui_micro_font.draw("GS VRAM FREE", 22, 152, micro_sz, c_dim)
+    ui_micro_font.draw_right("#{free_kb} KB (#{free_vram_blks} BLK)", 198, 152, micro_sz, c_acc)
 
-    Citrine.draw_rectangle(22, 164, 176, 1, c_line)
+    ui_micro_font.draw("EE HEAP / FPS", 22, 166, micro_sz, c_dim)
+    ui_micro_font.draw_right("#{heap_kb} KB • #{Citrine.get_fps} FPS", 198, 166, micro_sz, c_sub)
+
+    Citrine.draw_rectangle(22, 179, 176, 1, c_line)
 
     # Material Swatch Chips + Material / Texture Name (`10px` pan-Unicode body tier)
-    ui_micro_font.draw("MATERIALS", 22, 171, micro_sz, c_dim)
+    ui_micro_font.draw("MATERIALS", 22, 186, micro_sz, c_dim)
     sw_n = cur_entry.swatch_count
     si = 0
     while si < sw_n
@@ -562,19 +660,19 @@ Citrine.main_loop do
       sg = cur_entry.swatches_rgb[si * 3 + 1]
       sb = cur_entry.swatches_rgb[si * 3 + 2]
       sx = 198 - (sw_n - si) * 14
-      Citrine.draw_rectangle(sx - 1, 169, 11, 11, c_white)
-      Citrine.draw_rectangle(sx, 170, 9, 9, Color.new(sr.to_u8, sg.to_u8, sb.to_u8, 255_u8))
+      Citrine.draw_rectangle(sx - 1, 184, 11, 11, c_white)
+      Citrine.draw_rectangle(sx, 185, 9, 9, Color.new(sr.to_u8, sg.to_u8, sb.to_u8, 255_u8))
       si += 1
     end
 
-    ui_font.draw_ellipsis(cur_entry.materials_label, 22, 185, 176, body_sz, c_white)
+    ui_font.draw_ellipsis(cur_entry.materials_label, 22, 200, 176, body_sz, c_white)
 
-    spin_lbl = auto_spin ? "TURNTABLE: AUTO" : "TURNTABLE: PAUSED"
-    ui_micro_font.draw(spin_lbl, 22, 209, micro_sz, auto_spin ? fmt_col : c_dim)
-    ui_micro_font.draw_right("▲ CATALOG (#{MODEL_COUNT})", 198, 209, micro_sz, c_sub)
+    spin_lbl = stress_tour ? "SEL+X: STOP SOAK" : (auto_spin ? "SEL+X: SOAK TOUR" : "TURNTABLE: PAUSED")
+    ui_micro_font.draw(spin_lbl, 22, 224, micro_sz, stress_tour ? Color.new(46_u8, 213_u8, 115_u8, 255_u8) : fmt_col)
+    ui_micro_font.draw_right("▲ CATALOG (#{MODEL_COUNT})", 198, 224, micro_sz, c_sub)
   end
 
-  # --- Toast Action Pill (`y = 54`, Top-Right — uses `ui_font` 10px pan-Unicode so CJK model titles render cleanly!) ---
+  # --- Toast Action Pill (`y = 54`, Top-Right — `ui_font` 10px pan-Unicode) ---
   if toast_timer > 0 && !toast_text.empty?
     t_alpha = toast_timer < 18 ? (toast_timer.to_f32 / 18.0_f32) : 1.0_f32
     tw = (ui_font.measure(toast_text, body_sz) + 22).clamp(92, 340)
@@ -584,69 +682,68 @@ Citrine.main_loop do
     ui_font.draw_ellipsis(toast_text, tx + 11, 59, tw - 18, body_sz, rgba(246, 248, 255, 255, t_alpha))
   end
 
-  # --- Interactive Disc Model Browser Overlay (`Triangle`) ---
+  # --- Interactive 3D Disc Catalog Overlay (`Triangle`) ---
   if drawer_open
-    Citrine.draw_rectangle(36, 54, 568, 344, Color.new(10_u8, 13_u8, 21_u8, 244_u8))
-    Citrine.draw_rectangle(36, 54, 568, 2, c_acc)
+    Citrine.draw_rectangle(32, 54, 576, 344, Color.new(10_u8, 13_u8, 21_u8, 244_u8))
+    Citrine.draw_rectangle(32, 54, 576, 2, c_acc)
 
-    ui_title_font.draw("3D Disc Catalog", 52, 64, title_sz, c_white)
+    ui_title_font.draw("3D Disc Catalog", 48, 64, title_sz, c_white)
     page_cur = (drawer_cursor // 7) + 1
     page_tot = (MODEL_COUNT + 6) // 7
+    cur_p_num = catalog.pack_number_for(drawer_cursor)
     ui_micro_font.draw_right(
-      "MODEL #{drawer_cursor + 1}/#{MODEL_COUNT}  •  PAGE #{page_cur}/#{page_tot} (L1/R1)  •  #{TOTAL_TEXTURE_COUNT} SHARED CBT TEX",
-      588,
+      "MODEL #{drawer_cursor + 1}/#{MODEL_COUNT}  •  PACK #{cur_p_num}/#{PACK_COUNT} (L2/R2)  •  PAGE #{page_cur}/#{page_tot} (L1/R1)",
+      592,
       70,
       micro_sz,
       c_sub
     )
-    Citrine.draw_rectangle(52, 86, 536, 1, c_line)
+    Citrine.draw_rectangle(48, 86, 544, 1, c_line)
 
     r_i = 0
     while r_i < 7
       mi = drawer_scroll + r_i
       if mi < MODEL_COUNT
-        me = entries[mi]
+        me = catalog.entry_at(mi)
         ry_p = 94 + r_i * 41
         is_sel = (mi == drawer_cursor)
         is_loaded = (mi == active_idx)
         m_fmt_col = format_badge_color(me.format_tag)
 
         if is_sel
-          Citrine.draw_rectangle(52, ry_p, 536, 37, Color.new(30_u8, 38_u8, 56_u8, 255_u8))
-          Citrine.draw_rectangle(52, ry_p, 3, 37, c_acc)
+          Citrine.draw_rectangle(48, ry_p, 544, 37, Color.new(30_u8, 38_u8, 56_u8, 255_u8))
+          Citrine.draw_rectangle(48, ry_p, 3, 37, c_acc)
         else
-          Citrine.draw_rectangle(52, ry_p, 536, 37, Color.new(17_u8, 21_u8, 32_u8, 226_u8))
+          Citrine.draw_rectangle(48, ry_p, 544, 37, Color.new(17_u8, 21_u8, 32_u8, 226_u8))
         end
 
-        ui_micro_font.draw(me.num_label, 62, ry_p + 15, micro_sz, is_loaded ? m_fmt_col : c_dim)
+        ui_micro_font.draw(me.num_label, 56, ry_p + 15, micro_sz, is_loaded ? m_fmt_col : c_dim)
 
         # Format chip (`GLB` / `GLTF` / `OBJ` / `FBX` / `DAE` / `STL`)
-        Citrine.draw_rectangle(82, ry_p + 9, 34, 18, m_fmt_col)
-        ui_micro_font.draw_centered(me.format_tag, 99, ry_p + 15, micro_sz, Color.new(10_u8, 12_u8, 16_u8, 255_u8))
+        Citrine.draw_rectangle(84, ry_p + 9, 34, 18, m_fmt_col)
+        ui_micro_font.draw_centered(me.format_tag, 101, ry_p + 15, micro_sz, Color.new(10_u8, 12_u8, 16_u8, 255_u8))
 
-        # Multilingual Title (`10px` 1x) + Category / Author (`m3x6` 1x)
         t_col = is_loaded ? m_fmt_col : c_white
         if is_sel
-          ui_font.draw_marquee(me.title, 126, ry_p + 6, 250, anim_time_f, body_sz, t_col, 28.0_f32)
+          ui_font.draw_marquee(me.title, 128, ry_p + 6, 252, anim_time_f, body_sz, t_col, 28.0_f32)
         else
-          ui_font.draw_ellipsis(me.title, 126, ry_p + 6, 250, body_sz, t_col)
+          ui_font.draw_ellipsis(me.title, 128, ry_p + 6, 252, body_sz, t_col)
         end
-        ui_font.draw_ellipsis(me.subtitle_label, 126, ry_p + 21, 250, body_sz, c_dim)
+        ui_font.draw_ellipsis(me.subtitle_label, 128, ry_p + 21, 252, body_sz, c_dim)
 
-        # Right side: Swatches + Poly & Memory telemetry
         sw_c = me.swatch_count
         k = 0
         while k < sw_c
           sr = me.swatches_rgb[k * 3]
           sg = me.swatches_rgb[k * 3 + 1]
           sb = me.swatches_rgb[k * 3 + 2]
-          sx = 392 + k * 12
+          sx = 394 + k * 12
           Citrine.draw_rectangle(sx, ry_p + 13, 9, 9, Color.new(sr.to_u8, sg.to_u8, sb.to_u8, 255_u8))
           k += 1
         end
 
-        ui_micro_font.draw_right(me.poly_label, 578, ry_p + 9, micro_sz, is_sel ? c_white : c_sub)
-        ui_micro_font.draw_right(me.mem_label, 578, ry_p + 22, micro_sz, c_dim)
+        ui_micro_font.draw_right(me.poly_label, 582, ry_p + 9, micro_sz, is_sel ? c_white : c_sub)
+        ui_micro_font.draw_right(me.mem_label, 582, ry_p + 22, micro_sz, c_dim)
       end
       r_i += 1
     end
@@ -656,9 +753,11 @@ Citrine.main_loop do
   Citrine.draw_rectangle(0, 416, 640, 32, c_bar)
   Citrine.draw_rectangle(0, 416, 640, 1, c_line)
   hint = if drawer_open
-           "X: LOAD MODEL   O/▲: CLOSE   L1/R1: PAGE   DPAD/STICK: BROWSE CATALOG"
+           "X: LOAD   O/▲: CLOSE   L1/R1: PAGE   L2/R2: PREV/NEXT PACK   ■: JUMP FORMAT"
+         elsif stress_tour
+           "SEL+X: PAUSE SOAK   L2/R2: SOAK SPEED   ■: SHADING   O: FILTER   ▲: CATALOG (#{MODEL_COUNT})"
          else
-           "L1/R1: PREV/NEXT   ▲: CATALOG (#{MODEL_COUNT})   ■: SHADING   O: FILTER   X: SPIN   L2/R2: ZOOM   SEL: BOUNDS"
+           "L1/R1: PREV/NEXT   ▲: CATALOG (#{MODEL_COUNT})   ■: SHADING   O: FILTER   SEL+X: SOAK TOUR   L2/R2: ZOOM"
          end
   ui_micro_font.draw_centered(hint, 320, 429, micro_sz, c_sub)
 
