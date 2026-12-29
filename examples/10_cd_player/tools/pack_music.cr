@@ -407,6 +407,13 @@ module MusicPackTool
     end
   end
 
+  private def self.nfc_str(s : String) : String
+    return s if s.empty?
+    s.unicode_normalize(:nfc)
+  rescue
+    s
+  end
+
   private def self.build_resolved_album_from_files(
     audio_files : Array(String),
     source_dir : String,
@@ -422,8 +429,8 @@ module MusicPackTool
     indexed.sort_by! { |(pr, fpath)| {pr.disc_number, pr.track_number, File.basename(fpath).downcase} }
 
     first_pr = indexed.first[0]
-    alb_title = !explicit_title.strip.empty? ? explicit_title.strip : first_pr.album
-    alb_artist = !explicit_artist.strip.empty? ? explicit_artist.strip : (!first_pr.album_artist.empty? ? first_pr.album_artist : first_pr.artist)
+    alb_title = nfc_str(!explicit_title.strip.empty? ? explicit_title.strip : first_pr.album)
+    alb_artist = nfc_str(!explicit_artist.strip.empty? ? explicit_artist.strip : (!first_pr.album_artist.empty? ? first_pr.album_artist : first_pr.artist))
 
     cover_src = find_cover_in_dir(source_dir)
     if cover_src.nil?
@@ -450,8 +457,8 @@ module MusicPackTool
       t_num = pr.track_number > 0 ? pr.track_number : (tidx + 1)
       ResolvedTrack.new(
         source_path: fpath,
-        title: pr.title,
-        artist: pr.artist,
+        title: nfc_str(pr.title),
+        artist: nfc_str(pr.artist),
         track_number: t_num,
         disc_number: pr.disc_number,
         duration_seconds: dur,
@@ -815,52 +822,135 @@ module MusicPackTool
       end
     end
 
-    # 4. Harvest full UTF-8 Unicode glyph corpus across every Artist, Album, Track Title, & UI label and bake `CBF2` font!
-    corpus_text = String.build do |cio|
-      cio << "NOW PLAYING YOUR LIBRARY ALBUMS TRACKS SHUFFLE REPEAT ALL ONE OFF PAUSED PLAYING VOL ZEN SHOWCASE\n"
-      cio << "0123456789:;.,!?-+*/=()[]{}<>@#$%^&~_|\\\"'×÷—–…•♪♫★☆\n"
+    # 4. Harvest full UTF-8 NFC Unicode glyph corpus across every Artist, Album, Track Title, & UI label
+    #    and bake the 3-tier 1:1 pixel-grid CBF2 typography stack (`ui_micro.cbf`, `ui_font.cbf`, `ui_title.cbf`)!
+    corpus_text = nfc_str(String.build do |cio|
+      cio << "NOW PLAYING YOUR LIBRARY ALBUMS TRACKS SONGS SONG SHUFFLE REPEAT ALL ONE OFF PAUSED PLAYING VOL ZEN SHOWCASE\n"
+      cio << "STEREO MONO KHZ BIT ART PAGE ALBUM BACK PLAY NAVIGATE SCRUB COVER TIME TITLE\n"
+      cio << "0123456789:;.,!?-+*/=()[]{}<>@#$%^&~_|\\\"'×÷—–…•±▲■●✕♪♫★☆\n"
       albums.each do |alb|
         cio << alb.title << '\n' << alb.artist << '\n'
         alb.tracks.each do |trk|
           cio << trk.title << '\n' << trk.artist << '\n'
         end
       end
-    end
+    end)
 
-    primary_ttf = File.join(ctx.project_dir, "assets", "fonts", "BoutiqueBitmap9x9.ttf")
-    vonwaon_ttf = File.join(ctx.project_dir, "assets", "fonts", "VonwaonBitmap-16px.ttf")
-    unless File.file?(primary_ttf)
-      primary_ttf = vonwaon_ttf
+    fonts_dir = File.join(ctx.project_dir, "assets", "fonts")
+    m3x6_ttf = File.join(fonts_dir, "m3x6.ttf")
+    m6x11_ttf = File.join(fonts_dir, "m6x11.ttf")
+    boutique_ttf = File.join(fonts_dir, "BoutiqueBitmap9x9.ttf")
+    ark_latin_ttf = File.join(fonts_dir, "ark-pixel-10px-monospaced-latin.ttf")
+    vonwaon_ttf = File.join(fonts_dir, "VonwaonBitmap-16px.ttf")
+    seven_fifteen_ttf = File.join(fonts_dir, "SevenFifteenMonoRounded-Regular.ttf")
+
+    win_sys_fallbacks = [] of String
+    ["C:/Windows/Fonts/msgothic.ttc", "C:/Windows/Fonts/meiryo.ttc", "C:/Windows/Fonts/malgun.ttf"].each do |wfp|
+      win_sys_fallbacks << wfp if File.file?(wfp)
     end
-    fallbacks = [] of String
-    fallbacks << vonwaon_ttf if File.file?(vonwaon_ttf) && vonwaon_ttf != primary_ttf
-    win_msgothic = "C:/Windows/Fonts/msgothic.ttc"
-    win_meiryo = "C:/Windows/Fonts/meiryo.ttc"
-    fallbacks << win_msgothic if File.file?(win_msgothic)
-    fallbacks << win_meiryo if File.file?(win_meiryo)
 
     corpus_hash = Digest::SHA1.hexdigest(corpus_text)[0, 16]
-    font_inputs = [primary_ttf]
-    font_inputs << vonwaon_ttf if File.file?(vonwaon_ttf) && vonwaon_ttf != primary_ttf
+
+    # Tier A: `ui_micro.cbf` — `m3x6.ttf` (native 1x @ pt=16 -> 3x5 caps, 4px adv) + `ark-pixel-10px-latin` symbol fallback
+    micro_primary = File.file?(m3x6_ttf) ? m3x6_ttf : (File.file?(boutique_ttf) ? boutique_ttf : vonwaon_ttf)
+    micro_pt = (micro_primary == m3x6_ttf) ? 16 : 10
+    micro_fb_configs = [] of Citrine::Tools::FallbackFontConfig
+    if File.file?(ark_latin_ttf) && ark_latin_ttf != micro_primary
+      micro_fb_configs << Citrine::Tools::FallbackFontConfig.new(ark_latin_ttf, point_size: 10, pixel_snap: true)
+    end
+    if File.file?(seven_fifteen_ttf)
+      micro_fb_configs << Citrine::Tools::FallbackFontConfig.new(seven_fifteen_ttf, point_size: 10, pixel_snap: false)
+    end
+    micro_inputs = [micro_primary] + micro_fb_configs.map(&.path)
+    micro_cbf_abs = ctx.cached_artifact(
+      "fonts/ui_micro_m3x6_v3.cbf",
+      inputs: micro_inputs,
+      config_tag: "cbf2_m3x6_micro_v3|pt=#{micro_pt}"
+    ) do |out_cbf|
+      bmp_micro = Citrine::Tools::FontImporter.import_unicode(
+        micro_primary,
+        out_cbf,
+        point_size: micro_pt,
+        fallback_configs: micro_fb_configs,
+        presets: [:ascii, :punctuation, :symbols],
+        corpus: "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz:;.,!?-+*/=()[]{}<>@#$%^&~_|\\\"'•±▲■●✕—–…",
+        pixel_snap: true,
+        normalize_pixel_metrics: true,
+        max_page_dim: 256
+      )
+      ctx.log("[pack_music] Baked Micro UI font (m3x6 1x): #{bmp_micro.glyphs.size} glyphs (line_height=#{bmp_micro.line_height}px).")
+    end
+    ctx.emit_disc_file(micro_cbf_abs, "albums/ui_micro.cbf", loose: false)
+
+    # Tier B: `ui_font.cbf` — `BoutiqueBitmap9x9.ttf` (native 1x @ pt=10 -> 5x7 Lat / 9x9 CJK)
+    #         + `ark-pixel-10px-latin` (pt=10) + `SevenFifteenMonoRounded` (pt=14 pan-Unicode Hangul/VN/Cyrillic)
+    body_primary = File.file?(boutique_ttf) ? boutique_ttf : vonwaon_ttf
+    body_pt = (body_primary == boutique_ttf) ? 10 : 16
+    body_fb_configs = [] of Citrine::Tools::FallbackFontConfig
+    if File.file?(ark_latin_ttf) && ark_latin_ttf != body_primary
+      body_fb_configs << Citrine::Tools::FallbackFontConfig.new(ark_latin_ttf, point_size: 10, pixel_snap: true)
+    end
+    if File.file?(seven_fifteen_ttf) && seven_fifteen_ttf != body_primary
+      body_fb_configs << Citrine::Tools::FallbackFontConfig.new(seven_fifteen_ttf, point_size: 14, pixel_snap: false)
+    end
+    if File.file?(vonwaon_ttf) && vonwaon_ttf != body_primary
+      body_fb_configs << Citrine::Tools::FallbackFontConfig.new(vonwaon_ttf, point_size: 16, pixel_snap: true)
+    end
+    body_inputs = [body_primary] + body_fb_configs.map(&.path)
     font_cbf_abs = ctx.cached_artifact(
-      "fonts/ui_unicode_#{corpus_hash}.cbf",
-      inputs: font_inputs,
-      config_tag: "cbf2_boutique_vonwaon16_v2|#{corpus_hash}"
+      "fonts/ui_body10_#{corpus_hash}.cbf",
+      inputs: body_inputs,
+      config_tag: "cbf2_boutique10_ark10_715_v3|pt=#{body_pt}|#{corpus_hash}"
     ) do |out_cbf|
       bmp_font = Citrine::Tools::FontImporter.import_unicode(
-        primary_ttf,
+        body_primary,
         out_cbf,
-        point_size: 16,
-        fallback_font_paths: fallbacks,
-        presets: [:ascii, :latin_ext, :punctuation, :hiragana, :katakana, :cjk_symbols],
+        point_size: body_pt,
+        fallback_font_paths: win_sys_fallbacks,
+        fallback_configs: body_fb_configs,
+        presets: [:ascii, :latin_ext, :punctuation, :symbols, :hiragana, :katakana, :cjk_symbols],
         corpus: corpus_text,
         pixel_snap: true,
         contrast_gamma: 0.85,
+        normalize_pixel_metrics: true,
         max_page_dim: 512
       )
-      ctx.log("[pack_music] Baked Unicode CBF2 font: #{bmp_font.glyphs.size} glyphs across #{bmp_font.page_count} PSMT8 page(s).")
+      ctx.log("[pack_music] Baked Body Unicode CBF2 font (10px 1x): #{bmp_font.glyphs.size} glyphs across #{bmp_font.page_count} PSMT8 page(s).")
     end
     ctx.emit_disc_file(font_cbf_abs, "albums/ui_font.cbf", loose: false)
+
+    # Tier C: `ui_title.cbf` — `m6x11.ttf` (native 1x @ pt=16 -> 6x11 Lat) + `VonwaonBitmap-16px` (pt=16 CJK)
+    #         + `SevenFifteenMonoRounded` (pt=16 pan-Unicode Hangul/VN/Latin-Ext)
+    title_primary = File.file?(m6x11_ttf) ? m6x11_ttf : (File.file?(vonwaon_ttf) ? vonwaon_ttf : body_primary)
+    title_fb_configs = [] of Citrine::Tools::FallbackFontConfig
+    if File.file?(vonwaon_ttf) && vonwaon_ttf != title_primary
+      title_fb_configs << Citrine::Tools::FallbackFontConfig.new(vonwaon_ttf, point_size: 16, pixel_snap: true)
+    end
+    if File.file?(seven_fifteen_ttf) && seven_fifteen_ttf != title_primary
+      title_fb_configs << Citrine::Tools::FallbackFontConfig.new(seven_fifteen_ttf, point_size: 16, pixel_snap: false)
+    end
+    title_inputs = [title_primary] + title_fb_configs.map(&.path)
+    title_cbf_abs = ctx.cached_artifact(
+      "fonts/ui_title16_#{corpus_hash}.cbf",
+      inputs: title_inputs,
+      config_tag: "cbf2_m6x11_vonwaon16_715_v3|#{corpus_hash}"
+    ) do |out_cbf|
+      bmp_title = Citrine::Tools::FontImporter.import_unicode(
+        title_primary,
+        out_cbf,
+        point_size: 16,
+        fallback_font_paths: win_sys_fallbacks,
+        fallback_configs: title_fb_configs,
+        presets: [:ascii, :latin_ext, :punctuation, :symbols, :hiragana, :katakana, :cjk_symbols],
+        corpus: corpus_text,
+        pixel_snap: true,
+        contrast_gamma: 0.85,
+        normalize_pixel_metrics: true,
+        max_page_dim: 512
+      )
+      ctx.log("[pack_music] Baked Title Unicode CBF2 font (16px 1x): #{bmp_title.glyphs.size} glyphs across #{bmp_title.page_count} PSMT8 page(s).")
+    end
+    ctx.emit_disc_file(title_cbf_abs, "albums/ui_title.cbf", loose: false)
 
     # 5. Serialize compact binary `albums/library.bin` (`CLIB` v1) so runtime boots in <20 ms & <32 SPRAM registers!
     lib_bytes = build_library_binary(albums, total_tracks, thumb_sheet_count)
@@ -876,7 +966,9 @@ module MusicPackTool
     STDOUT.puts "TOTAL_TRACK_COUNT = #{total_tracks}"
     STDOUT.puts "THUMB_SHEET_COUNT = #{thumb_sheet_count}"
     STDOUT.puts %(LIBRARY_BIN_PATH = "albums/library.bin")
+    STDOUT.puts %(UI_MICRO_FONT_PATH = "albums/ui_micro.cbf")
     STDOUT.puts %(UI_FONT_PATH = "albums/ui_font.cbf")
+    STDOUT.puts %(UI_TITLE_FONT_PATH = "albums/ui_title.cbf")
   end
 
   private def self.write_lp_string(io : IO, s : String) : Nil

@@ -44,6 +44,7 @@ class MusicAlbum
   property acc_b : Int32
   property total_duration_sec : Int32
   property total_duration_label : String
+  property stats_label : String
   property subtitle_label : String
   property tracks : Array(MusicTrack)
 
@@ -64,6 +65,7 @@ class MusicAlbum
     @acc_b : Int32,
     @total_duration_sec : Int32,
     @total_duration_label : String,
+    @stats_label : String,
     @subtitle_label : String,
     @tracks : Array(MusicTrack),
   )
@@ -162,6 +164,8 @@ class MusicLibrary
 
       tot_lbl = TimeFmt.format(tot_dur)
       t_word = t_count == 1 ? "1 song" : "#{t_count} songs"
+      t_word_up = t_count == 1 ? "1 SONG" : "#{t_count} SONGS"
+      stats_lbl = "#{t_word_up} • #{tot_lbl}"
       sub_lbl = "#{a_artist}  •  #{t_word}  •  #{tot_lbl}"
 
       albums << MusicAlbum.new(
@@ -175,6 +179,7 @@ class MusicLibrary
         acc_r, acc_g, acc_b,
         tot_dur,
         tot_lbl,
+        stats_lbl,
         sub_lbl,
         tracks
       )

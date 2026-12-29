@@ -195,4 +195,68 @@ describe Citrine::Importers::FontImporter do
     left_stroke.should be > 200_u8
     hole_center.should eq(0_u8)
   end
+
+  it "detects native pixel-font point sizes, applies per-face FallbackFontSpec chains, normalizes NFC & Shift-JIS wave-dash aliases, and trims dead top rows" do
+    fonts_dir = "examples/10_cd_player/assets/fonts"
+    m3x6_path = File.join(fonts_dir, "m3x6.ttf")
+    boutique_path = File.join(fonts_dir, "BoutiqueBitmap9x9.ttf")
+    ark_path = File.join(fonts_dir, "ark-pixel-10px-monospaced-latin.ttf")
+    vonwaon_path = File.join(fonts_dir, "VonwaonBitmap-16px.ttf")
+
+    File.file?(m3x6_path).should be_true
+    File.file?(boutique_path).should be_true
+    File.file?(ark_path).should be_true
+    File.file?(vonwaon_path).should be_true
+
+    m3x6_bytes = File.read(m3x6_path).to_slice
+    boutique_bytes = File.read(boutique_path).to_slice
+    ark_bytes = File.read(ark_path).to_slice
+    vonwaon_bytes = File.read(vonwaon_path).to_slice
+
+    # Verify native 1x pixel-grid auto-detection
+    Citrine::Importers::FontImporter.detect_native_pixel_size(m3x6_bytes).should eq(16)
+    Citrine::Importers::FontImporter.detect_native_pixel_size(boutique_bytes).should eq(10)
+    Citrine::Importers::FontImporter.detect_native_pixel_size(ark_bytes).should eq(10)
+    Citrine::Importers::FontImporter.detect_native_pixel_size(vonwaon_bytes).should eq(16)
+
+    # Verify normalize_pixel_metrics trims m3x6's blank top padding and FallbackFontSpec supplies Unicode symbols ('•', '▲')
+    micro = Citrine::Importers::FontImporter.import_unicode_ttf(
+      m3x6_bytes,
+      point_size: 16,
+      name: "m3x6_micro",
+      presets: [:ascii, :punctuation, :symbols],
+      corpus: "32KHZ • ▲ ■ ±10S",
+      fallback_specs: [
+        Citrine::Importers::FallbackFontSpec.new(ark_bytes, point_size: 10, pixel_snap: true),
+      ],
+      pixel_snap: true,
+      normalize_pixel_metrics: true
+    )
+    micro['A'].xadvance.should eq(4)
+    micro['0'].xadvance.should eq(4)
+    micro.line_height.should be <= 12
+    micro.has_key?('•'.ord).should be_true
+    micro.has_key?('▲'.ord).should be_true
+
+    # Verify NFD corpus ("e\u0301" and "カ\u3099") composes to NFC ('é', 'ガ') and Shift-JIS wave dash U+301C <-> U+FF5E resolves
+    nfd_corpus = "Cafe\u0301 カ\u3099ンダム 〜 ～"
+    body = Citrine::Importers::FontImporter.import_unicode_ttf(
+      boutique_bytes,
+      point_size: 10,
+      name: "boutique_10",
+      presets: [:ascii],
+      corpus: nfd_corpus,
+      fallback_specs: [
+        Citrine::Importers::FallbackFontSpec.new(ark_bytes, point_size: 10, pixel_snap: true),
+      ],
+      pixel_snap: true,
+      normalize_pixel_metrics: true
+    )
+    body.has_key?('é'.ord).should be_true
+    body.has_key?('ガ'.ord).should be_true
+    body.has_key?(0x301C).should be_true
+    body.has_key?(0xFF5E).should be_true
+    body['A'].xadvance.should eq(6)
+    body['ガ'.ord].xadvance.should eq(10)
+  end
 end

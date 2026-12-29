@@ -11,7 +11,7 @@ require "./src/library"
 #   - Project-local `citrine tools` macros (`add_album`, `add_tracks`, `add_collection`)
 #   - 1.00 MB GS VRAM (`512x512` 32-bit truecolor `PSMCT32`) Center-Stage Cover Art
 #   - True Hardware Stereo SPU2 ADPCM Optical Streaming (28-bit bank counts, 24h+ safe)
-#   - Multi-page `CBF2` Unicode Font (`VonwaonBitmap-16px`) for Japanese Kanji/Kana
+#   - 3-Tier 1:1 Pixel-Grid Pan-Unicode CBF2 Typography (`m3x6`, `BoutiqueBitmap9x9` 10px, `m6x11`+`Vonwaon16`)
 #   - Conditional Album Library Grid (shown ONLY when `ALBUM_COUNT > 1`)
 #   - Smooth Idle Auto-Fade into Zen Cover Art Showcase (wakes on any stick/button)
 #
@@ -36,7 +36,15 @@ albums = library.albums
 Citrine.init_window(640, 448, "Citrine Music Player")
 Citrine.set_target_fps(60)
 
+# Load 3-tier pixel-grid fonts with explicit hardware NEAREST sampling (`TEX1_1 = 0x00`)
+# and draw every tier at its exact baked `@size` (`1:1` integer texels, zero stem distortion).
+ui_micro_font = Font.load(UI_MICRO_FONT_PATH, true)
 ui_font = Font.load(UI_FONT_PATH, true)
+ui_title_font = Font.load(UI_TITLE_FONT_PATH, true)
+micro_sz = ui_micro_font.size
+body_sz = ui_font.size
+title_sz = ui_title_font.size
+
 thumb_cache = ThumbSheetCache.new
 
 # Active playback & UI navigation state
@@ -283,11 +291,11 @@ Citrine.main_loop do
       focus_track_idx = (focus_track_idx + 1) % cur_track_count
     end
 
-    # Keep focused track inside 7-row visible scroll window
+    # Keep focused track inside 8-row visible scroll window
     if focus_track_idx < track_scroll_top
       track_scroll_top = focus_track_idx
-    elsif focus_track_idx >= track_scroll_top + 7
-      track_scroll_top = focus_track_idx - 6
+    elsif focus_track_idx >= track_scroll_top + 8
+      track_scroll_top = focus_track_idx - 7
     end
 
     if p_cross || p_start
@@ -331,8 +339,8 @@ Citrine.main_loop do
         focus_track_idx = playing_track_idx
         if focus_track_idx < track_scroll_top
           track_scroll_top = focus_track_idx
-        elsif focus_track_idx >= track_scroll_top + 7
-          track_scroll_top = focus_track_idx - 6
+        elsif focus_track_idx >= track_scroll_top + 8
+          track_scroll_top = focus_track_idx - 7
         end
         cur_track = cur_tracks[playing_track_idx]
         cur_dur_f = cur_track.duration_sec.to_f32
@@ -402,8 +410,8 @@ Citrine.main_loop do
       elsif playing_track_idx + 1 < cur_track_count
         playing_track_idx += 1
         focus_track_idx = playing_track_idx
-        if focus_track_idx >= track_scroll_top + 7
-          track_scroll_top = focus_track_idx - 6
+        if focus_track_idx >= track_scroll_top + 8
+          track_scroll_top = focus_track_idx - 7
         end
         cur_track = cur_tracks[playing_track_idx]
         elapsed_sec_f = 0.0_f32
@@ -518,28 +526,28 @@ Citrine.main_loop do
       lib_bg = grid_open ? c_acc : rgba(28, 28, 34, 210, ui_alpha_f)
       lib_fg = grid_open ? rgba(10, 10, 14, 255, ui_alpha_f) : c_white
 
-      Citrine.draw_rectangle(54, 11, 112, 22, np_bg)
-      ui_font.draw_centered("Now Playing", 110, 14, 14, grid_open ? c_sub : c_white)
+      Citrine.draw_rectangle(54, 11, 106, 22, np_bg)
+      ui_font.draw_centered("Now Playing", 107, 17, body_sz, grid_open ? c_sub : c_white)
 
-      Citrine.draw_rectangle(174, 11, 166, 22, lib_bg)
-      ui_font.draw_centered("Library (#{ALBUM_COUNT}) [▲]", 257, 14, 14, lib_fg)
+      Citrine.draw_rectangle(168, 11, 158, 22, lib_bg)
+      ui_font.draw_centered("Library (#{ALBUM_COUNT}) [▲]", 247, 17, body_sz, lib_fg)
     else
-      ui_font.draw("NOW PLAYING", 52, 15, 14, c_sub)
+      ui_font.draw("NOW PLAYING", 52, 17, body_sz, c_sub)
     end
 
-    # Stream quality badge on top-right
+    # Stream quality badge on top-right (`m3x6` 1:1 micro chrome)
     sr_khz = cur_track.sample_rate // 1000
     ch_tag = cur_track.channels == 2 ? "STEREO" : "MONO"
-    ui_font.draw_right("#{sr_khz}kHz #{ch_tag} • 32-BIT ART", 614, 15, 12, c_dim)
+    ui_micro_font.draw_right("#{sr_khz}KHZ #{ch_tag} • 32-BIT ART", 614, 18, micro_sz, c_dim)
 
     if ALBUM_COUNT > 1 && grid_open
       # =======================================================================
       # MULTI-ALBUM SPOTIFY LIBRARY SELECTOR GRID (`ALBUM_COUNT > 1` ONLY!)
       # =======================================================================
-      ui_font.draw("Your Library", 26, 44, 18, c_white)
+      ui_title_font.draw("Your Library", 26, 44, title_sz, c_white)
       page_cur = (grid_cursor_idx // 8) + 1
       page_tot = (ALBUM_COUNT + 7) // 8
-      ui_font.draw_right("Album #{grid_cursor_idx + 1} of #{ALBUM_COUNT}  •  Page #{page_cur}/#{page_tot} (L1/R1)", 614, 47, 13, c_sub)
+      ui_micro_font.draw_right("ALBUM #{grid_cursor_idx + 1}/#{ALBUM_COUNT}  •  PAGE #{page_cur}/#{page_tot} (L1/R1)", 614, 50, micro_sz, c_sub)
 
       # Render `4 x 2` visible album cards
       vis_r = 0
@@ -575,14 +583,14 @@ Citrine.main_loop do
               Citrine.draw_triangle(tx + 59, ty + 57, tx + 59, ty + 67, tx + 67, ty + 62, rgba(10, 10, 12, 255, ui_alpha_f))
             end
 
-            # UTF-8 Album Title (marquee when hovered, clipped otherwise) & Artist
+            # UTF-8 Album Title (marquee when hovered, ellipsis otherwise), Artist (`10px` 1x), & Track Count (`m3x6` 1x)
             if is_sel
-              ui_font.draw_marquee(galb.title, cx + 8, cy + 88, 122, anim_time_f, 13, c_white, 34.0_f32)
+              ui_font.draw_marquee(galb.title, cx + 8, cy + 89, 122, anim_time_f, body_sz, c_white, 30.0_f32)
             else
-              ui_font.draw_clipped(galb.title, cx + 8, cy + 88, 122, 13, c_white)
+              ui_font.draw_ellipsis(galb.title, cx + 8, cy + 89, 122, body_sz, c_white)
             end
-            ui_font.draw_clipped(galb.artist, cx + 8, cy + 105, 92, 11, c_sub)
-            ui_font.draw_right("#{galb.tracks.size}", cx + 130, cy + 105, 11, is_playing_alb ? c_green : c_dim)
+            ui_font.draw_ellipsis(galb.artist, cx + 8, cy + 105, 100, body_sz, c_sub)
+            ui_micro_font.draw_right("#{galb.tracks.size}", cx + 130, cy + 107, micro_sz, is_playing_alb ? c_green : c_dim)
           end
           vis_c += 1
         end
@@ -590,65 +598,69 @@ Citrine.main_loop do
       end
     else
       # =======================================================================
-      # NOW PLAYING ALBUM HEADER & SCROLLABLE UTF-8 TRACKLIST PANEL
+      # NOW PLAYING ALBUM HEADER & SCROLLABLE 8-ROW UTF-8 TRACKLIST PANEL
       # =======================================================================
-      # Subtle album caption beneath 232x232 hero cover art
-      ui_font.draw_marquee(cur_album.title, 26, 290, 232, anim_time_f, 16, c_white, 28.0_f32)
-      ui_font.draw_clipped(cur_album.subtitle_label, 26, 312, 232, 12, c_sub)
+      # Split 3-tier album caption beneath 232x232 hero cover art:
+      #   Line 1: Album Title (`16px` pan-Unicode title tier)
+      #   Line 2: Multilingual Artist (`10px` pan-Unicode body tier)
+      #   Line 3: Song count & total runtime (`m3x6` micro tier — never clipped by long artist names)
+      ui_title_font.draw_marquee(cur_album.title, 26, 287, 232, anim_time_f, title_sz, c_white, 28.0_f32)
+      ui_font.draw_ellipsis(cur_album.artist, 26, 307, 232, body_sz, c_sub)
+      ui_micro_font.draw(cur_album.stats_label, 26, 323, micro_sz, c_dim)
 
-      # Right-side Spotify Tracklist Card (`x = 274..614, y = 48..332`)
-      Citrine.draw_rectangle(274, 48, 340, 284, c_panel)
-      Citrine.draw_rectangle(274, 76, 340, 1, rgba(255, 255, 255, 22, ui_alpha_f))
-      ui_font.draw("#", 286, 56, 12, c_dim)
-      ui_font.draw("TITLE", 314, 56, 12, c_dim)
-      ui_font.draw_right("TIME", 600, 56, 12, c_dim)
+      # Right-side Spotify Tracklist Card (`x = 274..614, y = 48..334`)
+      Citrine.draw_rectangle(274, 48, 340, 286, c_panel)
+      Citrine.draw_rectangle(274, 71, 340, 1, rgba(255, 255, 255, 22, ui_alpha_f))
+      ui_micro_font.draw("#", 286, 57, micro_sz, c_dim)
+      ui_micro_font.draw("TITLE", 310, 57, micro_sz, c_dim)
+      ui_micro_font.draw_right("TIME", 602, 57, micro_sz, c_dim)
 
       row = 0
-      while row < 7
+      while row < 8
         t_idx = track_scroll_top + row
         if t_idx < cur_track_count
           tr = cur_tracks[t_idx]
-          ry_pos = 82 + row * 34
+          ry_pos = 76 + row * 31
           is_act = (t_idx == playing_track_idx)
           is_foc = (t_idx == focus_track_idx)
 
           if is_foc
-            Citrine.draw_rectangle(280, ry_pos, 328, 31, c_panel_hi)
-            Citrine.draw_rectangle(280, ry_pos, 3, 31, c_acc)
+            Citrine.draw_rectangle(280, ry_pos, 328, 28, c_panel_hi)
+            Citrine.draw_rectangle(280, ry_pos, 3, 28, c_acc)
           elsif is_act
-            Citrine.draw_rectangle(280, ry_pos, 328, 31, rgba(30, 215, 96, 24, ui_alpha_f))
+            Citrine.draw_rectangle(280, ry_pos, 328, 28, rgba(30, 215, 96, 24, ui_alpha_f))
           end
 
           if is_act && transport_state == 0
             # Animated 3-bar Spotify green equalizer indicator
-            b0 = 5 + (((anim_time_f * 13.0_f32).to_i32) % 12)
-            b1 = 6 + (((anim_time_f * 19.0_f32 + 4.0_f32).to_i32) % 13)
-            b2 = 4 + (((anim_time_f * 15.0_f32 + 8.0_f32).to_i32) % 11)
-            Citrine.draw_rectangle(286, ry_pos + 23 - b0, 3, b0, c_green)
-            Citrine.draw_rectangle(291, ry_pos + 23 - b1, 3, b1, c_green)
-            Citrine.draw_rectangle(296, ry_pos + 23 - b2, 3, b2, c_green)
+            b0 = 4 + (((anim_time_f * 13.0_f32).to_i32) % 11)
+            b1 = 5 + (((anim_time_f * 19.0_f32 + 4.0_f32).to_i32) % 12)
+            b2 = 4 + (((anim_time_f * 15.0_f32 + 8.0_f32).to_i32) % 10)
+            Citrine.draw_rectangle(286, ry_pos + 21 - b0, 2, b0, c_green)
+            Citrine.draw_rectangle(290, ry_pos + 21 - b1, 2, b1, c_green)
+            Citrine.draw_rectangle(294, ry_pos + 21 - b2, 2, b2, c_green)
           else
-            ui_font.draw(tr.num_label, 286, ry_pos + 8, 13, is_act ? c_green : c_dim)
+            ui_micro_font.draw(tr.num_label, 286, ry_pos + 10, micro_sz, is_act ? c_green : c_dim)
           end
 
           title_col = is_act ? c_green : c_white
           if is_foc || is_act
-            ui_font.draw_marquee(tr.title, 314, ry_pos + 8, 224, anim_time_f, 14, title_col, 32.0_f32)
+            ui_font.draw_marquee(tr.title, 310, ry_pos + 9, 252, anim_time_f, body_sz, title_col, 28.0_f32)
           else
-            ui_font.draw_clipped(tr.title, 314, ry_pos + 8, 224, 14, title_col)
+            ui_font.draw_ellipsis(tr.title, 310, ry_pos + 9, 252, body_sz, title_col)
           end
-          ui_font.draw_right(tr.duration_label, 600, ry_pos + 9, 12, is_foc ? c_white : c_sub)
+          ui_micro_font.draw_right(tr.duration_label, 602, ry_pos + 10, micro_sz, is_foc ? c_white : c_sub)
         end
         row += 1
       end
 
-      # Minimal scrollbar thumb when album has > 7 tracks
-      if cur_track_count > 7
-        sb_h = (7 * 236) // cur_track_count
+      # Minimal scrollbar thumb when album has > 8 tracks
+      if cur_track_count > 8
+        sb_h = (8 * 246) // cur_track_count
         sb_h = 18 if sb_h < 18
-        max_top = cur_track_count - 7
-        sb_y = 84 + ((track_scroll_top * (236 - sb_h)) // max_top)
-        Citrine.draw_rectangle(610, 84, 3, 236, rgba(255, 255, 255, 18, ui_alpha_f))
+        max_top = cur_track_count - 8
+        sb_y = 78 + ((track_scroll_top * (246 - sb_h)) // max_top)
+        Citrine.draw_rectangle(610, 78, 3, 246, rgba(255, 255, 255, 18, ui_alpha_f))
         Citrine.draw_rectangle(610, sb_y, 3, sb_h, c_acc)
       end
     end
@@ -659,15 +671,15 @@ Citrine.main_loop do
     Citrine.draw_rectangle(0, 346, 640, 102, c_bar_bg)
     Citrine.draw_rectangle(0, 346, 640, 1, rgba(255, 255, 255, 24, ui_alpha_f))
 
-    # Left column: Now Playing Track Title & Artist
-    ui_font.draw_marquee(cur_track.title, 20, 358, 170, anim_time_f, 15, c_white, 30.0_f32)
-    ui_font.draw_clipped(cur_track.artist, 20, 378, 170, 12, c_sub)
+    # Left column: Now Playing Track Title (`16px` 1x) & Artist (`10px` 1x)
+    ui_title_font.draw_marquee(cur_track.title, 20, 356, 184, anim_time_f, title_sz, c_white, 28.0_f32)
+    ui_font.draw_ellipsis(cur_track.artist, 20, 377, 184, body_sz, c_sub)
 
     # Center column: Transport Icons (Shuffle, Prev, Circular Play/Pause, Next, Repeat)
     shuf_col = shuffle_on ? c_green : c_dim
-    ui_font.draw("SHF", 226, 360, 12, shuf_col)
+    ui_micro_font.draw("SHF", 232, 362, micro_sz, shuf_col)
     if shuffle_on
-      Citrine.draw_circle(238, 376, 2, c_green)
+      Citrine.draw_circle(238, 374, 2, c_green)
     end
 
     # Prev icon (`|<`)
@@ -691,15 +703,15 @@ Citrine.main_loop do
     # Repeat badge (`RPT` / `RPT 1`)
     rep_lbl = repeat_mode == 2 ? "RPT 1" : "RPT"
     rep_col = repeat_mode > 0 ? c_green : c_dim
-    ui_font.draw(rep_lbl, 390, 360, 12, rep_col)
+    ui_micro_font.draw(rep_lbl, 392, 362, micro_sz, rep_col)
     if repeat_mode > 0
-      Citrine.draw_circle(402, 376, 2, c_green)
+      Citrine.draw_circle(400, 374, 2, c_green)
     end
 
-    # Interactive Scrubber Bar + Elapsed / Duration Timestamps (`H:MM:SS` or `M:SS`)
+    # Interactive Scrubber Bar + Elapsed / Duration Timestamps (`H:MM:SS` or `M:SS` in `m3x6` 1x)
     el_int = elapsed_sec_f.to_i32
     el_lbl = TimeFmt.format(el_int)
-    ui_font.draw_right(el_lbl, 198, 397, 12, scrub_dir != 0 ? c_acc : c_sub)
+    ui_micro_font.draw_right(el_lbl, 198, 400, micro_sz, scrub_dir != 0 ? c_acc : c_sub)
 
     bar_x = 206
     bar_y = 401
@@ -712,30 +724,33 @@ Citrine.main_loop do
       Citrine.draw_rectangle(bar_x, bar_y, fill_w, 5, scrub_dir != 0 ? c_green : c_acc)
     end
     Citrine.draw_circle(bar_x + fill_w, bar_y + 2, scrub_dir != 0 ? 6 : 4, c_white)
-    ui_font.draw(cur_track.duration_label, 442, 397, 12, c_sub)
+    ui_micro_font.draw(cur_track.duration_label, 442, 400, micro_sz, c_sub)
 
     # Right column: Volume Pill & Bar
     vol_pct = (master_vol * 100) // 255
-    ui_font.draw("VOL #{vol_pct}%", 510, 360, 12, c_sub)
+    ui_micro_font.draw("VOL #{vol_pct}%", 510, 362, micro_sz, c_sub)
     Citrine.draw_rectangle(510, 378, 106, 5, rgba(72, 74, 84, 220, ui_alpha_f))
     vol_fill = (master_vol * 106) // 255
     Citrine.draw_rectangle(510, 378, vol_fill, 5, c_green)
     Citrine.draw_circle(510 + vol_fill, 380, 3, c_white)
 
-    # Concise contextual DualShock 2 button hint strip along bottom edge
+    # Concise contextual DualShock 2 button hint strip along bottom edge (`m3x6` 1x)
     hint = if ALBUM_COUNT > 1 && grid_open
-             "X: Play Album   O/▲: Back   L1/R1: Page   DPAD/Stick: Navigate"
+             "X: PLAY ALBUM   O/▲: BACK   L1/R1: PAGE   DPAD/STICK: NAVIGATE"
            elsif ALBUM_COUNT > 1
-             "X: Play/Pause  ▲: Library (#{ALBUM_COUNT})  ■: Repeat  O: Shuffle  L1/R1: ±10s  L2/R2: Scrub"
+             "X: PLAY/PAUSE   ▲: LIBRARY (#{ALBUM_COUNT})   ■: REPEAT   O: SHUFFLE   L1/R1: ±10S   L2/R2: SCRUB"
            else
-             "X: Play/Pause  ■: Repeat  O: Shuffle  L1/R1: ±10s  L2/R2: Scrub  ▲: Zen Cover"
+             "X: PLAY/PAUSE   ■: REPEAT   O: SHUFFLE   L1/R1: ±10S   L2/R2: SCRUB   ▲: ZEN COVER"
            end
-    ui_font.draw_centered(hint, 320, 423, 12, c_dim)
+    ui_micro_font.draw_centered(hint, 320, 427, micro_sz, c_dim)
   end
 
   Citrine.end_drawing
 end
 
-hero_cover.unload
+Citrine.unload_texture(hero_tex) if hero_tex > 0
 thumb_cache.unload_all
+ui_micro_font.unload
+ui_font.unload
+ui_title_font.unload
 Citrine.close_window

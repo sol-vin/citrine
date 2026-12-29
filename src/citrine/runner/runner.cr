@@ -8,6 +8,7 @@ require "../iso/disc_manifest"
 require "../importers/fluorite_media"
 require "../importers/mesh_importer"
 require "../importers/font_importer"
+require "../tools/model_importer"
 require "../debugger/pcsx2_bridge"
 
 module Citrine
@@ -242,28 +243,51 @@ module Citrine
           cached = File.join(cache_root, "#{stem_rel}.cbt")
           if cache_stale?(full_file, cached)
             FileUtils.mkdir_p(File.dirname(cached))
-            if Importers::FluoriteMedia.ffmpeg_installed?
-              Importers::FluoriteMedia.convert_texture(full_file, cached) rescue nil
-            elsif ext == ".png"
-              tex = Importers::ImageImporter.to_psmt8(Importers::ImageImporter.import_png(File.read(full_file).to_slice))
-              File.write(cached, tex.to_cbt)
-            end
+            Importers::TextureConditioner.condition_to_cbt(
+              full_file,
+              cached,
+              max_dim: 256,
+              fit_mode: Importers::TextureConditioner::FitMode::Stretch
+            ) rescue nil
           end
           if File.exists?(cached) && !extra_files.has_key?("assets/#{stem_rel}.cbt")
             extra_file_paths["assets/#{stem_rel}.cbt"] ||= cached
           end
-        when ".obj", ".glb", ".gltf"
+        when ".obj", ".glb", ".gltf", ".fbx", ".dae", ".stl"
           cached = File.join(cache_root, "#{stem_rel}.cbm")
+          rel_dir = File.dirname(stem_rel)
+          disc_tex_dir = (rel_dir == "." || rel_dir.empty?) ? "assets" : "assets/#{rel_dir.gsub('\\', '/')}"
+          cache_tex_dir = File.dirname(cached)
           if cache_stale?(full_file, cached)
-            FileUtils.mkdir_p(File.dirname(cached))
-            model = case ext
-                    when ".glb"  then Importers::MeshImporter.import_glb(File.read(full_file).to_slice, File.basename(stem_rel))
-                    when ".gltf" then Importers::MeshImporter.import_gltf_model(File.read(full_file), nil, File.basename(stem_rel))
-                    else              Importers::MeshImporter.import_obj_model(File.read(full_file), File.basename(stem_rel))
-                    end
-            File.write(cached, Importers::MeshImporter.export_cbm2(model))
+            FileUtils.mkdir_p(cache_tex_dir)
+            _, cbts = Tools::ModelImporter.import_cbm(
+              full_file,
+              cached,
+              texture_out_dir: cache_tex_dir,
+              texture_rel_prefix: "",
+              max_tex_dim: 256
+            )
+            cbts.each do |cbt_abs|
+              disc_key = "#{disc_tex_dir}/#{File.basename(cbt_abs)}"
+              extra_file_paths[disc_key] ||= cbt_abs unless extra_files.has_key?(disc_key)
+            end
+          elsif File.exists?(cached)
+            cached_mdl = Importers::MeshImporter.import_cbm(File.read(cached).to_slice) rescue nil
+            cached_mdl.try(&.materials.each do |mat|
+              next if mat.texture_path.empty?
+              cbt_abs = File.join(cache_tex_dir, File.basename(mat.texture_path))
+              if File.file?(cbt_abs)
+                disc_key = "#{disc_tex_dir}/#{File.basename(cbt_abs)}"
+                extra_file_paths[disc_key] ||= cbt_abs unless extra_files.has_key?(disc_key)
+              end
+            end)
           end
           extra_file_paths["assets/#{stem_rel}.cbm"] ||= cached unless extra_files.has_key?("assets/#{stem_rel}.cbm")
+        when ".bin", ".mtl"
+          # Skip raw glTF sidecar .bin buffers and Wavefront .mtl files once consumed by model importer
+          unless (ext == ".bin" && File.exists?(File.join(File.dirname(full_file), "#{File.basename(stem_rel)}.gltf"))) || ext == ".mtl"
+            extra_file_paths["assets/#{rel_in_assets}"] ||= full_file unless extra_files.has_key?("assets/#{rel_in_assets}")
+          end
         when ".wav"
           cached = File.join(cache_root, "#{stem_rel}.vag")
           if cache_stale?(full_file, cached)
@@ -272,11 +296,11 @@ module Citrine
             File.write(cached, snd.to_vag(File.basename(stem_rel)))
           end
           extra_file_paths["assets/#{stem_rel}.vag"] ||= cached unless extra_files.has_key?("assets/#{stem_rel}.vag")
-        when ".ttf", ".otf", ".fnt"
+        when ".ttf", ".ttc", ".otf", ".fnt"
           cached = File.join(cache_root, "#{stem_rel}.cbf")
           if cache_stale?(full_file, cached)
             FileUtils.mkdir_p(File.dirname(cached))
-            fnt = ext == ".fnt" ? Importers::FontImporter.import_fnt(File.read(full_file), File.basename(stem_rel)) : Importers::FontImporter.import_ttf(File.read(full_file).to_slice, 16, File.basename(stem_rel))
+            fnt = ext == ".fnt" ? Importers::FontImporter.import_fnt_file(full_file, File.basename(stem_rel)) : Importers::FontImporter.import_ttf(File.read(full_file).to_slice, 16, File.basename(stem_rel))
             File.write(cached, fnt.to_cbf)
           end
           extra_file_paths["assets/#{stem_rel}.cbf"] ||= cached unless extra_files.has_key?("assets/#{stem_rel}.cbf")

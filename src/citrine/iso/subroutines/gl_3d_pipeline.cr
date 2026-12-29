@@ -266,7 +266,7 @@ module Citrine
           emitter.j("glsc_ret")
           emitter.nop
 
-          # op == 11: tex_wrap(clamp: S1 != 0 -> 0x05 clamp-to-edge, S1 == 0 -> 0x00 repeat)
+          # op == 11: tex_wrap(0 = repeat U&V [0x00], 1 = clamp U&V [0x05], 2 = clamp U only [0x01], 3 = clamp V only [0x04])
           emitter.label("glsc_chk_op11")
           emitter.ori(T0, ZERO, 11)
           emitter.bne(S0, T0, "glsc_chk_op12")
@@ -274,7 +274,21 @@ module Citrine
           emitter.move(T1, ZERO)
           emitter.beqz(S1, "glsc_tw_set")
           emitter.nop
+          emitter.ori(T0, ZERO, 2)
+          emitter.beq(S1, T0, "glsc_tw_cu")
+          emitter.nop
+          emitter.ori(T0, ZERO, 3)
+          emitter.beq(S1, T0, "glsc_tw_cv")
+          emitter.nop
           emitter.ori(T1, ZERO, 0x05)
+          emitter.j("glsc_tw_set")
+          emitter.nop
+          emitter.label("glsc_tw_cu")
+          emitter.ori(T1, ZERO, 0x01)
+          emitter.j("glsc_tw_set")
+          emitter.nop
+          emitter.label("glsc_tw_cv")
+          emitter.ori(T1, ZERO, 0x04)
           emitter.label("glsc_tw_set")
           emitter.sw(T1, 0x54, V1)
           emitter.j("glsc_ret")

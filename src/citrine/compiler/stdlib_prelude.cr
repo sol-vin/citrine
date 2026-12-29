@@ -1008,11 +1008,13 @@ module Citrine
           getter path : String
           getter size : Int32
           getter line_height : Int32
+          getter base : Int32
           getter atlas_width : Int32
           getter atlas_height : Int32
           getter glyph_count : Int32
           getter page_count : Int32
           getter tex_handle : Int32
+          getter? nearest : Bool
           @table : Pointer(Int32)
           @page_handles : Pointer(Int32)
           @uni_mask : Int32
@@ -1036,11 +1038,13 @@ module Citrine
             @path = eff
             @size = 16
             @line_height = 20
+            @base = 13
             @atlas_width = 0
             @atlas_height = 0
             @glyph_count = 0
             @page_count = 0
             @tex_handle = 0
+            @nearest = nearest
             @table = Pointer(Int32).malloc(1024, 0)
             @page_handles = Pointer(Int32).malloc(16, 0)
             @uni_mask = 0
@@ -1059,7 +1063,7 @@ module Citrine
               ver = hdr[4].to_i32 | (hdr[5].to_i32 << 8)
               @size = hdr[6].to_i32 | (hdr[7].to_i32 << 8)
               @size = 16 if @size <= 0
-              if (ver >> 8) == 2 && (ver & 0xFF) >= 6
+              if (ver >> 8) == 2 && (ver & 0xFF) >= 4
                 @line_height = ver & 0xFF
               else
                 @line_height = (@size * 6) // 5
@@ -1068,6 +1072,8 @@ module Citrine
               @atlas_height = hdr[10].to_i32 | (hdr[11].to_i32 << 8)
               @glyph_count = hdr[12].to_i32 | (hdr[13].to_i32 << 8) | (hdr[14].to_i32 << 16) | (hdr[15].to_i32 << 24)
               @page_count = is_cbf2 ? (hdr[16].to_i32 | (hdr[17].to_i32 << 8)) : 1
+              @base = is_cbf2 ? (hdr[18].to_i32 | (hdr[19].to_i32 << 8)) : ((@size * 4) // 5)
+              @base = (@size * 4) // 5 if @base <= 0
               @page_count = 1 if @page_count <= 0
               @page_count = 16 if @page_count > 16
 
@@ -1093,7 +1099,7 @@ module Citrine
 
                 pix_bytes = @atlas_width * @atlas_height
                 pixels = Bytes.new(pix_bytes)
-                bilin = nearest ? 0 : 1
+                bilin = nearest ? 2 : 1
                 pi = 0
                 while pi < @page_count
                   got_p = File.read_at(@path, pix_offset + pi * pix_bytes, pixels, pix_bytes)
@@ -1254,9 +1260,18 @@ module Citrine
             (1 << 21) | 0xFFFD
           end
 
-          # Resolves a pointer to the 8-Int32 metric record `{tex_handle, sx, sy, gw, gh, xo, yo, xa}` for `code`,
-          # or `Pointer(Int32).null` if absent.
-          private def find_glyph_ptr(code : Int32) : Pointer(Int32)
+          private def zero_width_code?(c : Int32) : Bool
+            (c >= 0x0300 && c <= 0x036F) ||
+              (c >= 0x1AB0 && c <= 0x1AFF) ||
+              (c >= 0x1DC0 && c <= 0x1DFF) ||
+              (c >= 0x200B && c <= 0x200F) ||
+              (c >= 0x20D0 && c <= 0x20FF) ||
+              (c >= 0xFE00 && c <= 0xFE0F) ||
+              (c >= 0xFE20 && c <= 0xFE2F) ||
+              c == 0xFEFF
+          end
+
+          private def lookup_exact_glyph_ptr(code : Int32) : Pointer(Int32)
             if code >= 0 && code < 128
               base = code << 3
               return @table + base if @table[base] != 0
@@ -1275,11 +1290,51 @@ module Citrine
                 slot = (slot + 1) & @uni_mask
                 probes += 1
               end
-              # Try Unicode replacement glyph U+FFFD before falling back to '?'
-              if code != 0xFFFD
-                r_ptr = find_glyph_ptr(0xFFFD)
-                return r_ptr if r_ptr.address != 0
+            end
+            Pointer(Int32).null
+          end
+
+          # Resolves a pointer to the 8-Int32 metric record `{tex_handle, sx, sy, gw, gh, xo, yo, xa}` for `code`,
+          # supporting Unicode spaces, Shift-JIS/Unicode wave-dash/quote/dash aliases, and `U+FFFD` replacement.
+          private def find_glyph_ptr(code : Int32) : Pointer(Int32)
+            return Pointer(Int32).null if zero_width_code?(code)
+            exact = lookup_exact_glyph_ptr(code)
+            return exact if exact.address != 0
+
+            # Unicode spaces -> ASCII space (32)
+            if code == 0x00A0 || (code >= 0x2000 && code <= 0x200A) || code == 0x202F || code == 0x205F
+              sp = lookup_exact_glyph_ptr(32)
+              return sp if sp.address != 0
+            end
+
+            # Runtime Shift-JIS / Unicode punctuation aliases
+            alt = if code == 0x301C
+                    0xFF5E
+                  elsif code == 0xFF5E
+                    0x301C
+                  elsif code == 0x2014 || code == 0x2015 || (code >= 0x2010 && code <= 0x2013) || code == 0x2212
+                    45
+                  elsif (code >= 0x2018 && code <= 0x201B) || code == 0x2032 || code == 0x02BC
+                    39
+                  elsif (code >= 0x201C && code <= 0x201E) || code == 0x2033
+                    34
+                  elsif code == 0x2022 || code == 0x00B7 || code == 0x30FB || code == 0x2219
+                    46
+                  else
+                    0
+                  end
+            if alt > 0
+              aptr = lookup_exact_glyph_ptr(alt)
+              return aptr if aptr.address != 0
+              if alt == 0xFF5E || alt == 0x301C
+                tptr = lookup_exact_glyph_ptr(126)
+                return tptr if tptr.address != 0
               end
+            end
+
+            if @uni_mask > 0 && code != 0xFFFD
+              r_ptr = lookup_exact_glyph_ptr(0xFFFD)
+              return r_ptr if r_ptr.address != 0
             end
             if @table[63 << 3] != 0
               return @table + (63 << 3)
@@ -1296,7 +1351,7 @@ module Citrine
               pk = decode_utf8_packed(text, i, end_i)
               step = pk >> 21
               c = pk & 0x1FFFFF
-              if c >= 32
+              if c >= 32 && !zero_width_code?(c)
                 gptr = find_glyph_ptr(c)
                 adv = gptr.address != 0 ? gptr[7] : (c >= 0x3000 ? @size : (@size // 2))
                 cur_w += adv.to_f32 * scale
@@ -1332,7 +1387,7 @@ module Citrine
               if c == 10
                 max_w = cur_w if cur_w > max_w
                 cur_w = 0.0_f32
-              elsif c >= 32
+              elsif c >= 32 && !zero_width_code?(c)
                 gptr = find_glyph_ptr(c)
                 adv = gptr.address != 0 ? gptr[7] : (c >= 0x3000 ? @size : (@size // 2))
                 cur_w += adv.to_f32 * scale
@@ -1417,7 +1472,7 @@ module Citrine
                   pk = decode_utf8_packed(text, i, line_end)
                   step = pk >> 21
                   c = pk & 0x1FFFFF
-                  if c >= 32
+                  if c >= 32 && !zero_width_code?(c)
                     gptr = find_glyph_ptr(c)
                     if gptr.address != 0
                       th = gptr[0]
@@ -1477,7 +1532,7 @@ module Citrine
               step = pk >> 21
               c = pk & 0x1FFFFF
               break if c == 10
-              if c >= 32
+              if c >= 32 && !zero_width_code?(c)
                 gptr = find_glyph_ptr(c)
                 if gptr.address != 0
                   th = gptr[0]
@@ -1617,7 +1672,7 @@ module Citrine
                   pk = decode_utf8_packed(text, i, line_end)
                   step = pk >> 21
                   c = pk & 0x1FFFFF
-                  if c >= 32
+                  if c >= 32 && !zero_width_code?(c)
                     gptr = find_glyph_ptr(c)
                     if gptr.address != 0
                       th = gptr[0]
@@ -1694,7 +1749,7 @@ module Citrine
                   pk = decode_utf8_packed(text, i, line_end)
                   step = pk >> 21
                   c = pk & 0x1FFFFF
-                  if c >= 32
+                  if c >= 32 && !zero_width_code?(c)
                     gptr = find_glyph_ptr(c)
                     if gptr.address != 0
                       th = gptr[0]
@@ -1751,6 +1806,216 @@ module Citrine
               line_start = line_end + 1
             end
             nil
+          end
+
+          # Draws a single byte-range `[start_i, end_i)` aligned horizontally (`0` = left, `1` = center, `2` = right) with zero allocations.
+          private def draw_slice_aligned(
+            text : String,
+            start_i : Int32,
+            end_i : Int32,
+            x : Int32,
+            y : Int32,
+            size : Int32,
+            color : Color,
+            align : Int32
+          ) : Nil
+            return if end_i <= start_i || @tex_handle <= 0 || @size <= 0
+            scale = size.to_f32 / @size.to_f32
+            lw = align == 0 ? 0 : measure_slice(text, start_i, end_i, size)
+            pen_x = align == 1 ? (x - lw // 2).to_f32 : (align == 2 ? (x - lw).to_f32 : x.to_f32)
+            pen_y = y.to_f32
+            i = start_i
+            while i < end_i
+              pk = decode_utf8_packed(text, i, end_i)
+              step = pk >> 21
+              c = pk & 0x1FFFFF
+              if c >= 32 && !zero_width_code?(c)
+                gptr = find_glyph_ptr(c)
+                if gptr.address != 0
+                  th = gptr[0]
+                  sx = gptr[1]
+                  sy = gptr[2]
+                  gw = gptr[3]
+                  gh = gptr[4]
+                  xo = gptr[5]
+                  yo = gptr[6]
+                  xa = gptr[7]
+                  if c != 32 && c != 0x3000 && gw > 0 && gh > 0
+                    dx = (pen_x + xo.to_f32 * scale + 0.5_f32).to_i32
+                    dy = (pen_y + yo.to_f32 * scale + 0.5_f32).to_i32
+                    dw = (gw.to_f32 * scale + 0.5_f32).to_i32
+                    dh = (gh.to_f32 * scale + 0.5_f32).to_i32
+                    dw = 1 if dw < 1
+                    dh = 1 if dh < 1
+                    Citrine.draw_texture_pro(th, sx, sy, gw, gh, dx, dy, dw, dh, 0.0_f32, 0.0_f32, 0.0_f32, color, 0)
+                  end
+                  pen_x += xa.to_f32 * scale
+                else
+                  pen_x += (c >= 0x3000 ? @size : (@size // 2)).to_f32 * scale
+                end
+              end
+              i += step
+            end
+            nil
+          end
+
+          private def cjk_breakable?(c : Int32) : Bool
+            (c >= 0x2E80 && c <= 0x9FFF) ||
+              (c >= 0xAC00 && c <= 0xD7AF) ||
+              (c >= 0xF900 && c <= 0xFAFF) ||
+              (c >= 0xFF01 && c <= 0xFF60)
+          end
+
+          # Zero-allocation single-line UTF-8 truncation with ellipsis (`…` or `..`) cleanly aligned on UTF-8 codepoint boundaries.
+          def draw_ellipsis(
+            text : String,
+            x : Int32,
+            y : Int32,
+            max_width : Int32,
+            size : Int32 = @size,
+            color : Color = Color::White
+          ) : Nil
+            return if text.bytesize == 0 || max_width <= 0 || color.a == 0_u8
+            if @tex_handle <= 0 || @size <= 0
+              Citrine.draw_text(text, x, y, size, color)
+              return nil
+            end
+            if measure(text, size) <= max_width
+              draw_aligned(text, x, y, size, color, 0, 0)
+              return nil
+            end
+
+            scale = size.to_f32 / @size.to_f32
+            has_uni_ell = lookup_exact_glyph_ptr(0x2026).address != 0
+            ell_str = has_uni_ell ? "…" : ".."
+            ell_w = measure(ell_str, size)
+            budget = (max_width - ell_w).to_f32
+            if budget <= 1.0_f32
+              draw_clipped(text, x, y, max_width, size, color)
+              return nil
+            end
+
+            cur_w = 0.0_f32
+            cut_end = 0
+            i = 0
+            n = text.bytesize
+            while i < n
+              pk = decode_utf8_packed(text, i, n)
+              step = pk >> 21
+              c = pk & 0x1FFFFF
+              break if c == 10
+              if c >= 32 && !zero_width_code?(c)
+                gptr = find_glyph_ptr(c)
+                adv = gptr.address != 0 ? gptr[7] : (c >= 0x3000 ? @size : (@size // 2))
+                nxt_w = cur_w + adv.to_f32 * scale
+                break if nxt_w > budget
+                cur_w = nxt_w
+              end
+              i += step
+              cut_end = i
+            end
+
+            if cut_end > 0
+              draw_slice_aligned(text, 0, cut_end, x, y, size, color, 0)
+            end
+            draw_aligned(ell_str, x + (cur_w + 0.5_f32).to_i32, y, size, color, 0, 0)
+            nil
+          end
+
+          # Zero-allocation multi-line UTF-8 & CJK/Hangul-aware word/character wrapper (`align`: 0=left, 1=center, 2=right).
+          # Returns the number of rendered lines.
+          def draw_wrapped(
+            text : String,
+            x : Int32,
+            y : Int32,
+            max_width : Int32,
+            size : Int32 = @size,
+            color : Color = Color::White,
+            align : Int32 = 0,
+            max_lines : Int32 = 0,
+            extra_line_gap : Int32 = 0
+          ) : Int32
+            return 0 if text.bytesize == 0 || max_width <= 0 || color.a == 0_u8 || @tex_handle <= 0 || @size <= 0
+            scale = size.to_f32 / @size.to_f32
+            line_step = ((@line_height.to_f32 * scale + 0.5_f32).to_i32 + extra_line_gap)
+            limit_w = max_width.to_f32
+            n = text.bytesize
+            line_start = 0
+            cur_y = y
+            lines_drawn = 0
+
+            while line_start < n
+              break if max_lines > 0 && lines_drawn >= max_lines
+
+              if lines_drawn > 0
+                while line_start < n && text.byte_at(line_start) == 32_u8
+                  line_start += 1
+                end
+                break if line_start >= n
+              end
+
+              i = line_start
+              cur_w = 0.0_f32
+              last_break = -1
+              hit_nl = false
+
+              while i < n
+                pk = decode_utf8_packed(text, i, n)
+                step = pk >> 21
+                c = pk & 0x1FFFFF
+                if c == 10
+                  hit_nl = true
+                  break
+                end
+
+                adv_px = 0.0_f32
+                if c >= 32 && !zero_width_code?(c)
+                  gptr = find_glyph_ptr(c)
+                  adv = gptr.address != 0 ? gptr[7] : (c >= 0x3000 ? @size : (@size // 2))
+                  adv_px = adv.to_f32 * scale
+                end
+
+                if c == 32 || c == 0x3000
+                  last_break = i
+                end
+
+                if cur_w + adv_px > limit_w && i > line_start
+                  break
+                end
+
+                cur_w += adv_px
+                i += step
+                if c == 45 || c == 47 || cjk_breakable?(c)
+                  last_break = i
+                end
+              end
+
+              line_end = if hit_nl || i >= n
+                           i
+                         elsif last_break > line_start
+                           last_break
+                         else
+                           i
+                         end
+
+              trim_end = line_end
+              while trim_end > line_start && text.byte_at(trim_end - 1) == 32_u8
+                trim_end -= 1
+              end
+
+              if trim_end > line_start
+                draw_slice_aligned(text, line_start, trim_end, x, cur_y, size, color, align)
+              end
+              lines_drawn += 1
+              cur_y += line_step
+
+              line_start = hit_nl ? (i + 1) : line_end
+              while !hit_nl && line_start < n && text.byte_at(line_start) == 32_u8
+                line_start += 1
+              end
+            end
+
+            lines_drawn
           end
 
           def unload : Nil

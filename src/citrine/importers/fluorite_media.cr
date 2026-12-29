@@ -18,6 +18,7 @@ require "./cvf_encoder"
 require "./audio_dsp"
 require "./texture_conditioner"
 require "./fbx_importer"
+require "./collada_stl_importer"
 require "./collision_baker"
 require "./tscn_importer"
 
@@ -473,8 +474,11 @@ module Citrine
         video_exts = [".mp4", ".mkv", ".avi", ".mov", ".webm", ".flv"]
         audio_exts = [".mp3", ".wav", ".ogg", ".flac", ".m4a", ".aac"]
         image_exts = [".png", ".jpg", ".jpeg", ".bmp", ".tga", ".webp"]
+        model_exts = [".glb", ".gltf", ".obj", ".fbx", ".dae", ".stl"]
+        font_exts = [".ttf", ".ttc", ".fnt"]
 
-        Dir.glob("#{input_dir}/**/*") do |file|
+        # First convert 3D models & their referenced material textures so we track conditioned textures
+        Dir.glob("#{input_dir.gsub('\\', '/')}/**/*") do |file|
           next unless File.file?(file)
           ext = File.extname(file).downcase
           basename = File.basename(file, ext)
@@ -499,14 +503,46 @@ module Citrine
               original_total_bytes += orig_size
               optimized_total_bytes += opt_size
             end
+          elsif model_exts.includes?(ext)
+            out_file = File.join(output_dir, "#{basename}.cbm")
+            logger.call("Converting 3D model #{file} -> #{out_file} (CBM2 + POT .cbt material textures)...")
+            begin
+              base_dir = File.dirname(File.expand_path(file))
+              mdl = case ext
+                    when ".glb"  then MeshImporter.import_glb(File.read(file).to_slice, basename, base_dir: base_dir)
+                    when ".gltf" then MeshImporter.import_gltf_model(File.read(file), nil, basename, base_dir: base_dir)
+                    when ".fbx"  then FbxImporter.import(File.read(file).to_slice, basename)
+                    when ".dae"  then ColladaImporter.import(File.read(file), basename)
+                    when ".stl"  then StlImporter.import(File.read(file).to_slice, basename)
+                    else              MeshImporter.import_obj_model(File.read(file), basename, base_dir: base_dir, flip_v: true)
+                    end
+              File.write(out_file, MeshImporter.export_cbm2(mdl))
+              converted_count += 1
+              original_total_bytes += orig_size
+              optimized_total_bytes += File.size(out_file)
+            rescue
+            end
+          elsif font_exts.includes?(ext)
+            out_file = File.join(output_dir, "#{basename}.cbf")
+            logger.call("Rasterizing font #{file} -> #{out_file} (PSMT8 .cbf)...")
+            begin
+              fnt = ext == ".fnt" ? FontImporter.import_fnt_file(file, basename) : FontImporter.import_ttf(File.read(file).to_slice, 16, basename)
+              File.write(out_file, fnt.to_cbf)
+              converted_count += 1
+              original_total_bytes += orig_size
+              optimized_total_bytes += File.size(out_file)
+            rescue
+            end
           elsif image_exts.includes?(ext)
             out_file = File.join(output_dir, "#{basename}.cbt")
             logger.call("Converting texture #{file} -> #{out_file} (GS CLUT8 256 colors)...")
-            if convert_texture(file, out_file, TextureConfig.new(clut_bits: 8))
+            begin
+              TextureConditioner.condition_to_cbt(file, out_file, max_dim: 256, fit_mode: TextureConditioner::FitMode::Stretch)
               opt_size = File.size(out_file)
               converted_count += 1
               original_total_bytes += orig_size
               optimized_total_bytes += opt_size
+            rescue
             end
           end
         end

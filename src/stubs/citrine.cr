@@ -547,6 +547,38 @@ struct SpriteSheet
     nil
   end
 
+  def draw_ellipsis(
+    text : String,
+    x : Int32,
+    y : Int32,
+    max_width : Int32,
+    size : Int32 = @size,
+    color : Color = Color::White,
+  ) : Nil
+    _ = max_width
+    Citrine.draw_text(text, x, y, size, color)
+    nil
+  end
+
+  def draw_wrapped(
+    text : String,
+    x : Int32,
+    y : Int32,
+    max_width : Int32,
+    size : Int32 = @size,
+    color : Color = Color::White,
+    align : Int32 = 0,
+    max_lines : Int32 = 0,
+    extra_line_gap : Int32 = 0,
+  ) : Int32
+    _ = max_width
+    _ = align
+    _ = max_lines
+    _ = extra_line_gap
+    Citrine.draw_text(text, x, y, size, color)
+    line_count(text)
+  end
+
   def unload : Nil
     @texture.unload
     nil
@@ -609,19 +641,20 @@ class Font
   getter path : String
   getter size : Int32
   getter line_height : Int32
+  getter base : Int32
   getter atlas_width : Int32
   getter atlas_height : Int32
   getter glyph_count : Int32
   getter page_count : Int32
   getter tex_handle : UInt32
+  getter? nearest : Bool
 
   def self.load(path : String, nearest : Bool = false) : Font
-    _ = nearest
-    Font.new(path)
+    Font.new(path, nearest: nearest)
   end
 
   def self.default : Font
-    Font.new("", 16, 0, 0, 0, 0_u32, 20, 0)
+    Font.new("", 16, 0, 0, 0, 0_u32, 20, 0, 13, true)
   end
 
   def initialize(
@@ -633,6 +666,8 @@ class Font
     @tex_handle : UInt32 = 1_u32,
     @line_height : Int32 = 20,
     @page_count : Int32 = 1,
+    @base : Int32 = 13,
+    @nearest : Bool = false,
   )
   end
 
@@ -766,6 +801,38 @@ class Font
     _ = speed
     Citrine.draw_text(text, x, y, size, Color.new(255_u8, 220_u8, 80_u8, alpha))
     nil
+  end
+
+  def draw_ellipsis(
+    text : String,
+    x : Int32,
+    y : Int32,
+    max_width : Int32,
+    size : Int32 = @size,
+    color : Color = Color::White,
+  ) : Nil
+    _ = max_width
+    Citrine.draw_text(text, x, y, size, color)
+    nil
+  end
+
+  def draw_wrapped(
+    text : String,
+    x : Int32,
+    y : Int32,
+    max_width : Int32,
+    size : Int32 = @size,
+    color : Color = Color::White,
+    align : Int32 = 0,
+    max_lines : Int32 = 0,
+    extra_line_gap : Int32 = 0,
+  ) : Int32
+    _ = max_width
+    _ = align
+    _ = max_lines
+    _ = extra_line_gap
+    Citrine.draw_text(text, x, y, size, color)
+    line_count(text)
   end
 
   def unload : Nil

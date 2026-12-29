@@ -1,0 +1,12 @@
+Default 3D Showcase Models (`examples/23_model_viewer/assets/models/`)
+=====================================================================
+
+1. `glb/windmill.glb`, `glb/cart.glb`, `dae/stallRed.dae`, `stl/fountainRound.stl` (+ `Textures/colormap.png`)
+   - Source: Kenney Fantasy Town Kit (`kenney.nl`)
+   - Author: Kenney Vleugels
+   - License: Creative Commons Zero v1.0 Universal (CC0 1.0 Public Domain)
+
+2. `gltf/chest_gold.gltf` (+ `.bin`), `obj/sword_shield_gold.obj` (+ `.mtl`), `fbx/barrel_large_decorated.fbx` (+ `dungeon_texture.png`)
+   - Source: KayKit Dungeon Remastered Pack 1.1 (`kaylousberg.itch.io`)
+   - Author: Kay Lousberg
+   - License: Creative Commons Zero v1.0 Universal (CC0 1.0 Public Domain)

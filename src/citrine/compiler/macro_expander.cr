@@ -5,6 +5,7 @@ require "./tool_runner"
 require "../importers/fluorite_media"
 require "../importers/mesh_importer"
 require "../importers/font_importer"
+require "../tools/model_importer"
 require "../iso/disc_manifest"
 require "../iso/pak_builder"
 
@@ -1122,75 +1123,48 @@ module Citrine
       src_rel = arg0.is_a?(Crystal::StringLiteral) ? arg0.value : arg0.to_s
       target_rel = (call.args.size > 1 && call.args[1].is_a?(Crystal::StringLiteral)) ? call.args[1].as(Crystal::StringLiteral).value : nil
       tex_size = (call.args.size > 2 && call.args[2].is_a?(Crystal::NumberLiteral)) ? call.args[2].as(Crystal::NumberLiteral).value.to_i : 128
-      clut = (call.args.size > 3 && call.args[3].is_a?(Crystal::NumberLiteral)) ? call.args[3].as(Crystal::NumberLiteral).value.to_i : 8
 
       full_src = resolve_asset_path(src_rel)
       base_dir = @filename ? File.dirname(@filename.not_nil!) : "."
-      out_target = target_rel || File.basename(src_rel).sub(/\.(glb|gltf|obj|fbx)$/i, ".cbm")
+      out_target = target_rel || File.basename(src_rel).sub(/\.(glb|gltf|obj|fbx|dae|stl)$/i, ".cbm")
       out_full = File.join(base_dir, out_target)
+      out_dir = File.dirname(out_full)
+      out_rel_dir = File.dirname(out_target)
+      rel_prefix = (out_rel_dir == "." || out_rel_dir.empty?) ? "" : out_rel_dir.gsub('\\', '/')
 
       if File.exists?(full_src)
         ext = File.extname(full_src).downcase
-        is_stale = !File.exists?(out_full) || (File.info(full_src).modification_time > File.info(out_full).modification_time)
-        if is_stale
-          begin
-            model = case ext
-                    when ".glb"
-                      Importers::MeshImporter.import_glb(File.read(full_src).to_slice, File.basename(src_rel, ext))
-                    when ".gltf"
-                      Importers::MeshImporter.import_gltf_model(File.read(full_src), nil, File.basename(src_rel, ext))
-                    when ".obj"
-                      Importers::MeshImporter.import_obj_model(File.read(full_src), File.basename(src_rel, ext))
-                    when ".fbx"
-                      Importers::FbxImporter.import(File.read(full_src).to_slice, File.basename(src_rel, ext))
-                    else
-                      nil
-                    end
-
-            if model
-              # Process materials and convert embedded or referenced textures to .cbt
-              model.materials.each_with_index do |mat, mat_idx|
-                if embedded_bytes = mat.embedded_image_bytes
-                  img_ext = mat.embedded_image_mime == "image/jpeg" ? ".jpg" : ".png"
-                  temp_img = File.join(base_dir, "#{File.basename(src_rel, ext)}_mat#{mat_idx}#{img_ext}")
-                  File.write(temp_img, embedded_bytes)
-
-                  cbt_name = "#{File.basename(src_rel, ext)}_mat#{mat_idx}.cbt"
-                  cbt_full = File.join(base_dir, cbt_name)
-                  begin
-                    Importers::FluoriteMedia.convert_texture(
-                      temp_img,
-                      cbt_full,
-                      Importers::FluoriteMedia::TextureConfig.new(width: tex_size, height: tex_size, clut_bits: clut)
-                    )
-                    mat.texture_path = cbt_name
-                    Citrine::ISO::DiscManifest.current.add_file(cbt_full, cbt_name)
-                  rescue
-                  end
-                elsif !mat.texture_path.empty?
-                  tex_full = resolve_asset_path(mat.texture_path)
-                  if File.exists?(tex_full)
-                    cbt_name = File.basename(mat.texture_path).sub(/\.(png|jpg|jpeg|bmp)$/i, ".cbt")
-                    cbt_full = File.join(base_dir, cbt_name)
-                    begin
-                      Importers::FluoriteMedia.convert_texture(
-                        tex_full,
-                        cbt_full,
-                        Importers::FluoriteMedia::TextureConfig.new(width: tex_size, height: tex_size, clut_bits: clut)
-                      )
-                      mat.texture_path = cbt_name
-                      Citrine::ISO::DiscManifest.current.add_file(cbt_full, cbt_name)
-                    rescue
-                    end
-                  end
+        if Tools::ModelImporter.supported_extension?(ext)
+          is_stale = !File.exists?(out_full) || (File.info(full_src).modification_time > File.info(out_full).modification_time)
+          if is_stale
+            begin
+              _, emitted_cbts = Tools::ModelImporter.import_cbm(
+                full_src,
+                out_full,
+                texture_out_dir: out_dir,
+                texture_rel_prefix: rel_prefix,
+                max_tex_dim: tex_size
+              )
+              emitted_cbts.each do |cbt_abs|
+                cbt_disc = rel_prefix.empty? ? File.basename(cbt_abs) : "#{rel_prefix}/#{File.basename(cbt_abs)}"
+                Citrine::ISO::DiscManifest.current.add_file(cbt_abs, cbt_disc)
+              end
+            rescue
+            end
+          elsif File.exists?(out_full)
+            # Re-register referenced .cbt material textures from cached CBM2 on warm builds
+            begin
+              cached_mdl = Importers::MeshImporter.import_cbm(File.read(out_full).to_slice)
+              cached_mdl.materials.each do |mat|
+                next if mat.texture_path.empty?
+                cbt_abs = File.expand_path(mat.texture_path, base_dir)
+                cbt_abs = File.join(out_dir, File.basename(mat.texture_path)) unless File.file?(cbt_abs)
+                if File.file?(cbt_abs)
+                  Citrine::ISO::DiscManifest.current.add_file(cbt_abs, mat.texture_path)
                 end
               end
-
-              # Export to CBM2 format
-              cbm_data = Importers::MeshImporter.export_cbm2(model)
-              File.write(out_full, cbm_data)
+            rescue
             end
-          rescue
           end
         end
       end

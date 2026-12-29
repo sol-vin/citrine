@@ -202,6 +202,10 @@ module Citrine
     property cull_mode : CullMode
     property blend_mode : BlendMode3D
     property wireframe : Bool
+    property nearest_filter : Bool
+    property clamp_uv : Int32
+    property alpha_cutoff : Int32
+    property unlit : Bool
 
     def initialize(
       @texture : Texture? = nil,
@@ -212,6 +216,10 @@ module Citrine
       @cull_mode : CullMode = CullMode::Back,
       @blend_mode : BlendMode3D = BlendMode3D::Opaque,
       @wireframe : Bool = false,
+      @nearest_filter : Bool = false,
+      @clamp_uv : Int32 = 0,
+      @alpha_cutoff : Int32 = 16,
+      @unlit : Bool = false,
     )
     end
 
@@ -259,6 +267,10 @@ module Citrine
 
     def index_count : Int32
       @indices.size
+    end
+
+    def has_vertex_colors? : Bool
+      !@colors.empty? && @colors.size >= vertex_count * 4
     end
 
     # Procedural Mesh Generator: Cube
@@ -717,7 +729,7 @@ module Citrine
   def self.load_model(path : String) : Model
     eff = path
     if !::File.exists?(eff)
-      if eff.ends_with?(".glb") || eff.ends_with?(".obj")
+      if eff.ends_with?(".glb") || eff.ends_with?(".obj") || eff.ends_with?(".fbx") || eff.ends_with?(".dae") || eff.ends_with?(".stl")
         eff = eff[0, eff.bytesize - 4] + ".cbm"
       elsif eff.ends_with?(".gltf")
         eff = eff[0, eff.bytesize - 5] + ".cbm"
@@ -751,12 +763,13 @@ module Citrine
         _ver = io.read_u16
         mat_count = io.read_u16
         mesh_count = io.read_u16
-        _flags = io.read_u16
+        hdr_flags = io.read_u16
         overall_bounds = BoundingBox.new(
           Vector3.new(io.read_f32, io.read_f32, io.read_f32),
           Vector3.new(io.read_f32, io.read_f32, io.read_f32)
         )
 
+        mat_tex_paths = Array(String).new(mat_count.to_i32)
         raw_str_buf = Bytes.new(33)
         mi = 0
         while mi < mat_count
@@ -767,6 +780,7 @@ module Citrine
             tlen += 1
           end
           tex_rel = tlen > 0 ? String.new(raw_str_buf.to_unsafe, tlen) : ""
+          mat_tex_paths << tex_rel
 
           r = io.read_u8
           g = io.read_u8
@@ -774,32 +788,28 @@ module Citrine
           a = io.read_u8
           cull_raw = io.read_u8
           blend_raw = io.read_u8
-          _res = io.read_u16
+          mat_flags = io.read_u8
+          cutoff_raw = io.read_u8
 
-          mat_tex : Texture? = nil
-          if tlen > 0
-            cand = model_dir != "" ? (model_dir + "/" + tex_rel) : tex_rel
-            if !::File.exists?(cand)
-              cand = tex_rel
-            end
-            if !::File.exists?(cand) && (cand.ends_with?(".png") || cand.ends_with?(".bmp"))
-              cand = cand[0, cand.bytesize - 4] + ".cbt"
-            end
-            if ::File.exists?(cand)
-              loaded_t = Texture.load(cand)
-              if loaded_t.handle > 0
-                mat_tex = loaded_t
-              end
-            end
-          end
+          is_nearest = (mat_flags & 0x01_u8) != 0
+          clamp_u = (mat_flags & 0x02_u8) != 0
+          clamp_v = (mat_flags & 0x04_u8) != 0
+          alpha_mask = (mat_flags & 0x08_u8) != 0
+          is_unlit = (mat_flags & 0x10_u8) != 0
+          clamp_code = (clamp_u && clamp_v) ? 1 : (clamp_u ? 2 : (clamp_v ? 3 : 0))
+          eff_cutoff = cutoff_raw > 0_u8 ? cutoff_raw.to_i32 : (alpha_mask ? 128 : 16)
 
           cull_m = cull_raw == 0 ? CullMode::None : (cull_raw == 2 ? CullMode::Front : CullMode::Back)
           blend_m = blend_raw == 1 ? BlendMode3D::Alpha : (blend_raw == 2 ? BlendMode3D::Additive : BlendMode3D::Opaque)
           materials << Material.new(
-            texture: mat_tex,
+            texture: nil,
             color: Color.new(r, g, b_ch, a),
             cull_mode: cull_m,
-            blend_mode: blend_m
+            blend_mode: blend_m,
+            nearest_filter: is_nearest,
+            clamp_uv: clamp_code,
+            alpha_cutoff: eff_cutoff,
+            unlit: is_unlit
           )
           mi += 1
         end
@@ -808,7 +818,7 @@ module Citrine
         msi = 0
         while msi < mesh_count
           mat_idx = io.read_u16
-          _mflags = io.read_u16
+          mflags = io.read_u16
           v_cnt = io.read_i32
           i_cnt = io.read_i32
           m_bounds = BoundingBox.new(
@@ -852,9 +862,76 @@ module Citrine
             GC.free(i_buf.to_unsafe.as(Void*))
           end
 
+          if (mflags & 1_u16) != 0 && v_cnt > 0
+            c_bytes = v_cnt * 4
+            c_buf = Bytes.new(c_bytes)
+            io.read_slice(c_buf, c_bytes)
+            m.colors = Array(UInt8).new(c_bytes)
+            ci = 0
+            while ci < c_bytes
+              m.colors << c_buf[ci]
+              ci += 1
+            end
+            GC.free(c_buf.to_unsafe.as(Void*))
+          end
+
           meshes << m
           mesh_mats << mat_idx
           msi += 1
+        end
+
+        # Optional trailing full-path table ("CTEX") when header bit 0 is set
+        if (hdr_flags & 1_u16) != 0
+          ctex_hdr = io.read_string(4)
+          if ctex_hdr == "CTEX"
+            ti = 0
+            while ti < mat_count
+              plen = io.read_u16.to_i32
+              if plen > 0
+                mat_tex_paths[ti] = io.read_string(plen)
+              end
+              ti += 1
+            end
+          end
+        end
+
+        # Load & deduplicate referenced .cbt material textures across all materials in this Model
+        loaded_paths = [] of String
+        loaded_texs = [] of Texture
+        mi = 0
+        while mi < materials.size
+          tex_rel = mat_tex_paths[mi]
+          if tex_rel.bytesize > 0
+            cand = model_dir != "" ? (model_dir + "/" + tex_rel) : tex_rel
+            if !::File.exists?(cand)
+              cand = tex_rel
+            end
+            if !::File.exists?(cand) && (cand.ends_with?(".png") || cand.ends_with?(".bmp") || cand.ends_with?(".jpg"))
+              cand = cand[0, cand.bytesize - 4] + ".cbt"
+            end
+
+            existing_tex : Texture? = nil
+            pi = 0
+            while pi < loaded_paths.size
+              if loaded_paths[pi] == cand
+                existing_tex = loaded_texs[pi]
+                break
+              end
+              pi += 1
+            end
+
+            if existing_tex
+              materials[mi].texture = existing_tex
+            elsif ::File.exists?(cand)
+              loaded_t = Texture.load(cand)
+              if loaded_t.handle > 0
+                loaded_paths << cand
+                loaded_texs << loaded_t
+                materials[mi].texture = loaded_t
+              end
+            end
+          end
+          mi += 1
         end
       elsif magic == "CBM1"
         _ver = io.read_u16
@@ -925,11 +1002,27 @@ module Citrine
 
   # Frees GS VRAM textures and clears mesh geometry buffers associated with a model.
   def self.unload_model(model : Model) : Nil
+    freed_handles = [] of UInt32
     mi = 0
     while mi < model.materials.size
       mat = model.materials[mi]
       if tex = mat.texture
-        tex.unload
+        th = tex.handle
+        if th > 0_u32
+          already = false
+          fi = 0
+          while fi < freed_handles.size
+            if freed_handles[fi] == th
+              already = true
+              break
+            end
+            fi += 1
+          end
+          if !already
+            freed_handles << th
+            tex.unload
+          end
+        end
         mat.texture = nil
       end
       mi += 1

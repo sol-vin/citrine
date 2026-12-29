@@ -1,0 +1,5 @@
+m3x6.ttf & m6x11.ttf — Pixel Fonts by Daniel Linssen (managore)
+License: Creative Commons Zero v1.0 Universal (CC0 1.0 Public Domain Dedication)
+Source: https://managore.itch.io/m3x6 / https://managore.itch.io/m6x11
+
+Free to use in any project, personal or commercial, with or without attribution.

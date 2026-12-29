@@ -1,5 +1,7 @@
 require "../importers/fluorite_media"
 require "../tools/video_importer"
+require "../tools/model_importer"
+require "../tools/font_importer"
 
 module Citrine
   module CLI
@@ -56,10 +58,10 @@ module Citrine
           cdda <file>     Transcode audio to Red Book CD-DA raw sector stream (.raw / 2352B)
           audio <file>    Transcode audio to Sony SPU2 4-bit ADPCM (.vag) or CD-DA (--cdda)
           texture <file>  Convert image to GS texture (.cbt: CLUT4, CLUT8, or RGBA32)
-          font <file>     Rasterize TTF/TTC/FNT font to Citrine Bitmap Font (.cbf)
-          model <file>    Convert GLB/GLTF/OBJ/FBX 3D model to Citrine Binary Mesh (.cbm)
+          font <file>     Rasterize TTF/TTC/OTF/FNT font to Citrine Bitmap Font (.cbf)
+          model <file>    Convert GLB/GLTF/OBJ/FBX/DAE/STL 3D model to CBM2 (.cbm + .cbt)
           auto <dir>      Batch convert an entire folder of assets
-          probe <file>    Display stream and codec details of a media file
+          probe <file>    Display details of a media, 3D model, font, or Citrine binary file
 
         Video Options:
           -o <path>             Output path (default: <basename>.cvf)
@@ -462,31 +464,35 @@ module Citrine
         end
 
         out_path = extract_opt(args, "-o") || "#{File.basename(input, File.extname(input))}.cbf"
-        pt_size = (extract_opt(args, "--size") || "16").to_i
+        pt_size = (extract_opt(args, "--size") || "0").to_i
+        pixel_snap = args.includes?("--pixel") || args.includes?("--nearest")
         unicode = args.includes?("--unicode") || args.includes?("--cjk")
         corpus_file = extract_opt(args, "--corpus")
         corpus_text = (corpus_file && File.exists?(corpus_file)) ? File.read(corpus_file) : ""
 
-        bytes = File.read(input).to_slice
         fnt = if input.downcase.ends_with?(".fnt")
-                Importers::FontImporter.import_fnt(File.read(input), File.basename(input, File.extname(input)))
+                Tools::FontImporter.import(input, out_path)
               elsif unicode || !corpus_text.empty?
-                presets = [:ascii, :latin_ext, :punctuation, :hiragana, :katakana, :cjk_symbols]
+                presets = Tools::FontImporter::DEFAULT_UNICODE_PRESETS.dup
                 presets << :jis_common if args.includes?("--cjk")
-                Importers::FontImporter.import_unicode_ttf(
-                  bytes,
-                  point_size: pt_size,
-                  name: File.basename(input, File.extname(input)),
+                Tools::FontImporter.import_unicode(
+                  input,
+                  out_path,
+                  point_size: pt_size > 0 ? pt_size : 16,
                   presets: presets,
-                  corpus: corpus_text
+                  corpus: corpus_text,
+                  pixel_snap: pixel_snap
                 )
               else
-                Importers::FontImporter.import_ttf(bytes, pt_size, File.basename(input, File.extname(input)))
+                Tools::FontImporter.import(
+                  input,
+                  out_path,
+                  point_size: pt_size > 0 ? pt_size : 16,
+                  pixel_snap: pixel_snap
+                )
               end
 
-        Dir.mkdir_p(File.dirname(out_path))
-        File.write(out_path, fnt.to_cbf)
-        puts "[SUCCESS] Font exported to #{out_path} (#{fnt.glyphs.size} glyphs, #{fnt.page_count} page(s), #{File.size(out_path) // 1024} KB)."
+        puts "[SUCCESS] Font exported to #{out_path} (size=#{fnt.size}px, lh=#{fnt.line_height}px, #{fnt.glyphs.size} glyphs, #{fnt.page_count} page(s), #{File.size(out_path) // 1024} KB)."
       end
 
       private def self.run_model(args : Array(String))
@@ -497,23 +503,69 @@ module Citrine
         end
 
         out_path = extract_opt(args, "-o") || "#{File.basename(input, File.extname(input))}.cbm"
-        ext = File.extname(input).downcase
-        stem = File.basename(input, ext)
-        mdl = case ext
-              when ".glb"  then Importers::MeshImporter.import_glb(File.read(input).to_slice, stem)
-              when ".gltf" then Importers::MeshImporter.import_gltf_model(File.read(input), nil, stem)
-              when ".fbx"  then Importers::FbxImporter.import(File.read(input).to_slice, stem)
-              else              Importers::MeshImporter.import_obj_model(File.read(input), stem)
-              end
-        Dir.mkdir_p(File.dirname(out_path))
-        File.write(out_path, Importers::MeshImporter.export_cbm2(mdl))
-        puts "[SUCCESS] 3D Model exported to #{out_path} (#{mdl.meshes.size} meshes, #{File.size(out_path) // 1024} KB)."
+        tex_size = (extract_opt(args, "--tex-size") || "256").to_i.clamp(16, 512)
+        subdiv = (extract_opt(args, "--subdivide") || "0").to_f32
+        simplify = (extract_opt(args, "--simplify") || "0").to_i
+        nearest = args.includes?("--nearest")
+
+        mdl, cbts = Tools::ModelImporter.import_cbm(
+          input,
+          out_path,
+          texture_out_dir: File.dirname(File.expand_path(out_path)),
+          max_tex_dim: tex_size,
+          subdivide_edge: subdiv,
+          simplify_grid: simplify,
+          force_nearest: nearest
+        )
+        total_v = mdl.meshes.sum(&.vertex_count)
+        total_t = mdl.meshes.sum(&.triangle_count)
+        puts "[SUCCESS] 3D Model exported to #{out_path} (#{mdl.meshes.size} mesh(es), #{mdl.materials.size} material(s), #{total_v} verts, #{total_t} tris, #{cbts.size} .cbt texture(s), #{File.size(out_path) // 1024} KB)."
       end
 
       private def self.run_probe(args : Array(String))
         input = args.reject(&.starts_with?("-")).first?
         unless input && File.exists?(input)
           puts "Error: File not found."
+          return
+        end
+
+        ext = File.extname(input).downcase
+        if Tools::ModelImporter.supported_extension?(ext) || ext == ".cbm"
+          mdl = Tools::ModelImporter.load_source_model(input)
+          tot_v = mdl.meshes.sum(&.vertex_count)
+          tot_t = mdl.meshes.sum(&.triangle_count)
+          b = mdl.bounds
+          puts "======================================================================"
+          puts "                      CITRINE 3D MODEL PROBE                          "
+          puts "======================================================================"
+          puts "  File:      #{input} (#{File.size(input) // 1024} KB)"
+          puts "  Meshes:    #{mdl.meshes.size} (#{tot_v} vertices, #{tot_t} triangles)"
+          puts "  Materials: #{mdl.materials.size}"
+          puts sprintf("  Bounds:    (%.3f, %.3f, %.3f) .. (%.3f, %.3f, %.3f)", b.min_x, b.min_y, b.min_z, b.max_x, b.max_y, b.max_z)
+          mdl.materials.each_with_index do |m, idx|
+            c = m.diffuse_color
+            tex_desc = m.embedded_image_bytes ? "<embedded #{m.embedded_image_mime} #{m.embedded_image_bytes.not_nil!.size // 1024}KB>" : (m.texture_path.empty? ? "<none>" : m.texture_path)
+            puts "    Mat ##{idx} '#{m.name}': RGBA(#{c[0]},#{c[1]},#{c[2]},#{c[3]}) tex=#{tex_desc} filter=#{m.nearest_filter ? "NEAREST" : "LINEAR"} wrap=#{m.clamp_u ? "CLAMP" : "REPEAT"}/#{m.clamp_v ? "CLAMP" : "REPEAT"} blend=#{m.blend_mode} cutout=#{m.alpha_mask ? m.alpha_cutoff : 0} unlit=#{m.unlit}"
+          end
+          puts "======================================================================"
+          return
+        elsif ext == ".cbt" && File.size(input) >= 10
+          bytes = File.read(input).to_slice
+          w = IO::ByteFormat::LittleEndian.decode(UInt16, bytes[4, 2])
+          h = IO::ByteFormat::LittleEndian.decode(UInt16, bytes[6, 2])
+          fmt = bytes[8]
+          has_pal = bytes[9] != 0
+          puts "Citrine CBT1 Texture: #{input} -> #{w}x#{h}, PSM=0x#{fmt.to_s(16)}, paletted=#{has_pal}, #{bytes.size // 1024} KB"
+          return
+        elsif ext == ".cbf" && File.size(input) >= 16
+          bytes = File.read(input).to_slice
+          magic = String.new(bytes[0, 4])
+          sz = IO::ByteFormat::LittleEndian.decode(UInt16, bytes[6, 2])
+          aw = IO::ByteFormat::LittleEndian.decode(UInt16, bytes[8, 2])
+          ah = IO::ByteFormat::LittleEndian.decode(UInt16, bytes[10, 2])
+          gc = IO::ByteFormat::LittleEndian.decode(UInt32, bytes[12, 4])
+          pg = magic == "CBF2" && bytes.size >= 18 ? IO::ByteFormat::LittleEndian.decode(UInt16, bytes[16, 2]) : 1_u16
+          puts "Citrine #{magic} Font: #{input} -> size=#{sz}px, atlas=#{aw}x#{ah}x#{pg} page(s), glyphs=#{gc}, #{bytes.size // 1024} KB"
           return
         end
 
@@ -546,6 +598,10 @@ module Citrine
           run_audio([path] + args)
         when ".png", ".jpg", ".jpeg", ".bmp", ".tga", ".webp"
           run_texture([path] + args)
+        when ".glb", ".gltf", ".obj", ".fbx", ".dae", ".stl"
+          run_model([path] + args)
+        when ".ttf", ".ttc", ".otf", ".fnt"
+          run_font([path] + args)
         else
           puts "Unsupported media format: #{ext}"
         end

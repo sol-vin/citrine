@@ -628,7 +628,7 @@ module Citrine
           emitter.call("gs_tex_ceil_log2")
           emitter.sb(V0, 14, S6) # th
 
-          # flags: bit0=1 (in_use), bit1=(has_clut), bit2=(bilinear)
+          # flags: bit0=1 (in_use), bit1=(has_clut), bit2=(bilinear == 1), bit3=(explicit_nearest: bilinear == 2)
           emitter.ori(T0, ZERO, 1)
           emitter.lw(T5, 28, SP)
           emitter.beqz(T5, "gt_upr_fl_bil")
@@ -638,7 +638,14 @@ module Citrine
           emitter.lw(T1, 40, SP)
           emitter.beqz(T1, "gt_upr_fl_st")
           emitter.nop
+          emitter.ori(T2, ZERO, 2)
+          emitter.beq(T1, T2, "gt_upr_fl_near")
+          emitter.nop
           emitter.ori(T0, T0, 4)
+          emitter.j("gt_upr_fl_st")
+          emitter.nop
+          emitter.label("gt_upr_fl_near")
+          emitter.ori(T0, T0, 8)
           emitter.label("gt_upr_fl_st")
           emitter.sw(T0, 0, S6)
 
@@ -1298,6 +1305,9 @@ module Citrine
           emitter.bnez(T1, "gt_dt_tex1_st")
           emitter.nop
           emitter.lw(T1, 0, S2)
+          emitter.andi(T3, T1, 8) # explicit_nearest (bilinear == 2)?
+          emitter.bnez(T3, "gt_dt_tex1_st")
+          emitter.nop
           emitter.andi(T1, T1, 4)
           emitter.bnez(T1, "gt_dt_tex1_full")
           emitter.nop

@@ -406,13 +406,21 @@ module Citrine
           "-pix_fmt", "rgba",
           "pipe:1",
         ]
-        status = Process.run("ffmpeg", args, input: Process::Redirect::Close, output: out_rgba, error: Process::Redirect::Close)
-        raw = out_rgba.to_slice
         expected = pot_w * pot_h * 4
-        pixels = if status.success? && raw.size >= expected
-                   raw[0, expected]
+        ffmpeg_ok = false
+        if Process.find_executable("ffmpeg")
+          begin
+            status = Process.run("ffmpeg", args, input: Process::Redirect::Close, output: out_rgba, error: Process::Redirect::Close)
+            ffmpeg_ok = status.success? && out_rgba.size >= expected
+          rescue
+            ffmpeg_ok = false
+          end
+        end
+
+        pixels = if ffmpeg_ok
+                   out_rgba.to_slice[0, expected]
                  else
-                   Bytes.new(expected, 255_u8)
+                   decode_and_resample_pure_crystal(input_path, pot_w, pot_h, fit_mode, eff_crop, nearest_scale)
                  end
 
         tex, translucent = quantize_psmt8_adaptive(pixels, pot_w, pot_h, alpha_cutout: alpha_cutout)
@@ -735,6 +743,89 @@ module Citrine
         end
 
         results
+      end
+
+      private def self.decode_and_resample_pure_crystal(
+        input_path : String,
+        dst_w : Int32,
+        dst_h : Int32,
+        fit_mode : FitMode,
+        crop : CropRect?,
+        nearest_scale : Bool,
+      ) : Bytes
+        out = Bytes.new(dst_w * dst_h * 4, 0_u8)
+        return Bytes.new(dst_w * dst_h * 4, 255_u8) unless File.file?(input_path)
+
+        raw_file = File.read(input_path).to_slice
+        src_tex = if raw_file.size >= 8 && raw_file[0, 8] == Bytes[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+                    ImageImporter.import_png(raw_file) rescue nil
+                  elsif raw_file.size >= 2 && raw_file[0] == 0x42_u8 && raw_file[1] == 0x4D_u8
+                    ImageImporter.import_bmp(raw_file) rescue nil
+                  else
+                    nil
+                  end
+        return Bytes.new(dst_w * dst_h * 4, 255_u8) unless src_tex
+
+        sw = src_tex.width
+        sh = src_tex.height
+        sp = src_tex.pixels
+        cx = crop ? crop.x.clamp(0, sw - 1) : 0
+        cy = crop ? crop.y.clamp(0, sh - 1) : 0
+        cw = crop ? crop.width.clamp(1, sw - cx) : sw
+        ch = crop ? crop.height.clamp(1, sh - cy) : sh
+
+        target_x0 = 0
+        target_y0 = 0
+        target_w = dst_w
+        target_h = dst_h
+        if fit_mode == FitMode::ContainPad
+          scale = ::Math.min(dst_w.to_f32 / cw.to_f32, dst_h.to_f32 / ch.to_f32)
+          target_w = ::Math.max(1, (cw.to_f32 * scale).round.to_i)
+          target_h = ::Math.max(1, (ch.to_f32 * scale).round.to_i)
+          target_x0 = (dst_w - target_w) // 2
+          target_y0 = (dst_h - target_h) // 2
+        end
+
+        target_h.times do |ty|
+          dy = target_y0 + ty
+          next if dy < 0 || dy >= dst_h
+          fy = ((ty.to_f32 + 0.5_f32) * ch.to_f32 / target_h.to_f32) - 0.5_f32
+          target_w.times do |tx|
+            dx = target_x0 + tx
+            next if dx < 0 || dx >= dst_w
+            fx = ((tx.to_f32 + 0.5_f32) * cw.to_f32 / target_w.to_f32) - 0.5_f32
+            doff = (dy * dst_w + dx) << 2
+
+            if nearest_scale
+              sx = (cx + (tx * cw) // target_w).clamp(0, sw - 1)
+              sy = (cy + (ty * ch) // target_h).clamp(0, sh - 1)
+              soff = (sy * sw + sx) << 2
+              out[doff] = sp[soff]
+              out[doff + 1] = sp[soff + 1]
+              out[doff + 2] = sp[soff + 2]
+              out[doff + 3] = sp[soff + 3]
+            else
+              ix0 = fx.floor.to_i
+              iy0 = fy.floor.to_i
+              wx = fx - ix0.to_f32
+              wy = fy - iy0.to_f32
+              sx0 = (cx + ix0.clamp(0, cw - 1)).clamp(0, sw - 1)
+              sx1 = (cx + (ix0 + 1).clamp(0, cw - 1)).clamp(0, sw - 1)
+              sy0 = (cy + iy0.clamp(0, ch - 1)).clamp(0, sh - 1)
+              sy1 = (cy + (iy0 + 1).clamp(0, ch - 1)).clamp(0, sh - 1)
+              o00 = (sy0 * sw + sx0) << 2
+              o10 = (sy0 * sw + sx1) << 2
+              o01 = (sy1 * sw + sx0) << 2
+              o11 = (sy1 * sw + sx1) << 2
+              4.times do |c|
+                top = sp[o00 + c].to_f32 * (1.0_f32 - wx) + sp[o10 + c].to_f32 * wx
+                bot = sp[o01 + c].to_f32 * (1.0_f32 - wx) + sp[o11 + c].to_f32 * wx
+                out[doff + c] = (top * (1.0_f32 - wy) + bot * wy).round.clamp(0.0_f32, 255.0_f32).to_u8
+              end
+            end
+          end
+        end
+        out
       end
 
       private def self.sample_gradient(

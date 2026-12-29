@@ -1,4 +1,5 @@
 require "json"
+require "./image_importer"
 require "../gs/gif_packet_builder"
 
 module Citrine
@@ -86,12 +87,41 @@ module Citrine
         @glyphs[char.ord]
       end
 
+      def [](codepoint : Int32) : GlyphMetric
+        @glyphs[codepoint]
+      end
+
       def []?(char : Char) : GlyphMetric?
         @glyphs[char.ord]?
       end
 
+      def []?(codepoint : Int32) : GlyphMetric?
+        @glyphs[codepoint]?
+      end
+
       def has_key?(char : Char) : Bool
         @glyphs.has_key?(char.ord)
+      end
+
+      def has_key?(codepoint : Int32) : Bool
+        @glyphs.has_key?(codepoint)
+      end
+    end
+
+    struct FallbackFontSpec
+      property bytes : Bytes
+      property point_size : Int32
+      property pixel_snap : Bool?
+      property y_offset : Int32
+      property face_index : Int32
+
+      def initialize(
+        @bytes : Bytes,
+        @point_size : Int32 = 0,
+        @pixel_snap : Bool? = nil,
+        @y_offset : Int32 = 0,
+        @face_index : Int32 = 0,
+      )
       end
     end
 
@@ -230,7 +260,165 @@ module Citrine
         best_sub_off
       end
 
-      # Builds a sorted set of Unicode codepoints from preset script tags and any corpus text.
+      # Returns true if the SFNT binary contains PostScript `CFF ` / `CFF2` outlines without a TrueType `glyf` table.
+      def self.cff_only?(bytes : Bytes, face_index : Int32 = 0) : Bool
+        return false if bytes.size < 16
+        sfnt_base = 0
+        if bytes[0, 4] == "ttcf".to_slice
+          num_fonts = be_u32(bytes, 8).to_i
+          return false if num_fonts <= 0 || 12 + num_fonts * 4 > bytes.size
+          f_idx = face_index.clamp(0, num_fonts - 1)
+          sfnt_base = be_u32(bytes, 12 + f_idx * 4).to_i
+          return false if sfnt_base < 0 || sfnt_base + 12 > bytes.size
+        end
+        num_tables = be_u16(bytes, sfnt_base + 4).to_i
+        return false if num_tables <= 0 || sfnt_base + 12 + num_tables * 16 > bytes.size
+
+        has_glyf = false
+        has_cff = false
+        num_tables.times do |ti|
+          rec = sfnt_base + 12 + ti * 16
+          tag = String.new(bytes[rec, 4])
+          has_glyf = true if tag == "glyf"
+          has_cff = true if tag == "CFF " || tag == "CFF2"
+        end
+        has_cff && !has_glyf
+      end
+
+      # Detects the native `1x` SFNT `point_size` (`unitsPerEm / pixel_quantum_fu`) of a pixel-grid TrueType font,
+      # or returns `nil` for smooth scalable vector outline fonts.
+      def self.detect_native_pixel_size(bytes : Bytes, face_index : Int32 = 0) : Int32?
+        face = parse_sfnt_face(bytes, face_index)
+        return nil unless face
+        upm = face.units_per_em
+        return nil if upm <= 0 || face.glyf_len <= 0
+
+        on_curve_only = 0
+        curved = 0
+        step_counts = Hash(Int32, Int32).new(0)
+        b = face.bytes
+        sample_lim = ::Math.min(face.num_glyphs, 180)
+
+        (1...sample_lim).each do |gid|
+          o0, o1 = glyph_loca_span(b, face.loca_off, face.loca_len, face.loca_fmt, face.glyf_len, face.num_glyphs, gid)
+          next if o1 - o0 < 12
+          gpos = face.glyf_off + o0
+          gend = face.glyf_off + o1
+          nc = be_i16(b, gpos).to_i
+          next if nc <= 0 || nc > 64
+          ends_pos = gpos + 10
+          next if ends_pos + nc * 2 + 2 > gend
+          npts = be_u16(b, ends_pos + (nc - 1) * 2).to_i + 1
+          next if npts <= 2 || npts > 512
+          ins_len = be_u16(b, ends_pos + nc * 2).to_i
+          fp = ends_pos + nc * 2 + 2 + ins_len
+          next if fp >= gend
+
+          flags = Array(UInt8).new(npts)
+          while flags.size < npts && fp < gend
+            fl = b[fp]
+            fp += 1
+            flags << fl
+            if (fl & 8_u8) != 0 && fp < gend
+              rep = b[fp].to_i
+              fp += 1
+              rep.times { flags << fl if flags.size < npts }
+            end
+          end
+          next if flags.size < npts
+
+          if flags.any? { |fl| (fl & 1_u8) == 0 }
+            curved += 1
+          else
+            on_curve_only += 1
+          end
+
+          xs = Array(Int32).new(npts, 0)
+          cur_x = 0
+          ok = true
+          npts.times do |pi|
+            fl = flags[pi]
+            if (fl & 2_u8) != 0
+              if fp >= gend
+                ok = false
+                break
+              end
+              dx = b[fp].to_i
+              fp += 1
+              cur_x += ((fl & 16_u8) != 0 ? dx : -dx)
+            elsif (fl & 16_u8) == 0
+              if fp + 2 > gend
+                ok = false
+                break
+              end
+              cur_x += be_i16(b, fp).to_i
+              fp += 2
+            end
+            xs[pi] = cur_x
+          end
+          next unless ok
+
+          ys = Array(Int32).new(npts, 0)
+          cur_y = 0
+          npts.times do |pi|
+            fl = flags[pi]
+            if (fl & 4_u8) != 0
+              if fp >= gend
+                ok = false
+                break
+              end
+              dy = b[fp].to_i
+              fp += 1
+              cur_y += ((fl & 32_u8) != 0 ? dy : -dy)
+            elsif (fl & 32_u8) == 0
+              if fp + 2 > gend
+                ok = false
+                break
+              end
+              cur_y += be_i16(b, fp).to_i
+              fp += 2
+            end
+            ys[pi] = cur_y
+          end
+          next unless ok
+
+          start_i = 0
+          nc.times do |ci|
+            end_i = be_u16(b, ends_pos + ci * 2).to_i
+            break if end_i >= npts
+            (start_i..end_i).each do |pi|
+              nj = pi == end_i ? start_i : pi + 1
+              dx = (xs[nj] - xs[pi]).abs
+              dy = (ys[nj] - ys[pi]).abs
+              if (dx == 0 && dy > 4) || (dy == 0 && dx > 4)
+                len = dx + dy
+                step_counts[len] = step_counts[len] + 1
+              end
+            end
+            start_i = end_i + 1
+          end
+        end
+
+        tot = on_curve_only + curved
+        return nil if tot == 0 || (on_curve_only.to_f64 / tot.to_f64) < 0.75 || step_counts.empty?
+
+        total_segs = step_counts.values.sum
+        min_freq = ::Math.max(4, (total_segs * 0.05).to_i)
+        candidates = step_counts.select { |len, cnt| cnt >= min_freq && len >= 8 && len <= (upm // 2) }
+        return nil if candidates.empty?
+
+        # Prefer smallest frequent step quantum `q` that divides `units_per_em` cleanly (within +-2 fu jitter)
+        sorted_lens = candidates.keys.sort!
+        clean_div = sorted_lens.find do |q|
+          pt_cand = (upm.to_f64 / q.to_f64).round.to_i
+          pt_cand >= 4 && pt_cand <= 40 && (upm - pt_cand * q).abs <= ::Math.max(4, pt_cand * 2)
+        end
+        q_chosen = clean_div || sorted_lens.first
+        pt_est = (upm.to_f64 / q_chosen.to_f64).round.to_i
+        (pt_est >= 4 && pt_est <= 40) ? pt_est : nil
+      end
+
+      # Builds a sorted set of Unicode codepoints from preset script tags and NFC-normalized corpus text.
       def self.expand_unicode_codepoints(
         presets : Array(Symbol) = [:ascii],
         corpus : String = "",
@@ -245,9 +433,24 @@ module Citrine
             (32..126).each { |c| set << c }
           when :latin_ext, :latin1
             (0x00A0..0x024F).each { |c| set << c }
+          when :latin_ext_additional, :vietnamese
+            (0x00A0..0x024F).each { |c| set << c }
+            (0x1E00..0x1EFF).each { |c| set << c }
+          when :cyrillic
+            (0x0400..0x052F).each { |c| set << c }
+          when :greek
+            (0x0370..0x03FF).each { |c| set << c }
+          when :currency
+            (0x20A0..0x20CF).each { |c| set << c }
+            [0x00A2, 0x00A3, 0x00A5, 0x2103, 0x2116, 0x2122].each { |c| set << c }
           when :punctuation, :symbols
+            [0x00A9, 0x00AB, 0x00AE, 0x00B0, 0x00B1, 0x00B7, 0x00BB, 0x00D7, 0x00F7].each { |c| set << c }
             (0x2010..0x203E).each { |c| set << c }
-            [0x2190, 0x2191, 0x2192, 0x2193, 0x25A0, 0x25B2, 0x25B6, 0x25BC, 0x25C0, 0x25CF, 0x2605, 0x2606, 0x266A, 0x266B].each { |c| set << c }
+            [
+              0x2122, 0x2190, 0x2191, 0x2192, 0x2193, 0x2212, 0x2219, 0x22EF,
+              0x25A0, 0x25A1, 0x25B2, 0x25B3, 0x25B6, 0x25B7, 0x25BC, 0x25BD, 0x25C0, 0x25C1, 0x25CB, 0x25CF,
+              0x2605, 0x2606, 0x2669, 0x266A, 0x266B, 0x266C,
+            ].each { |c| set << c }
           when :hiragana
             (0x3041..0x309F).each { |c| set << c }
           when :katakana
@@ -256,22 +459,94 @@ module Citrine
           when :cjk_symbols, :cjk_punctuation
             (0x3000..0x303F).each { |c| set << c }
             (0xFF01..0xFF9F).each { |c| set << c }
+          when :hangul_jamo
+            (0x1100..0x11FF).each { |c| set << c }
+            (0x3130..0x318F).each { |c| set << c }
           when :jis_common
             # Frequent Japanese Kanji starter range when no explicit corpus is supplied
             (0x4E00..0x51FF).each { |c| set << c }
           end
         end
 
-        corpus.each_char do |ch|
+        norm_corpus = corpus.empty? ? "" : (corpus.unicode_normalize(:nfc) rescue corpus)
+        norm_corpus.each_char do |ch|
           ord = ch.ord
-          set << ord if ord >= 32 && ord != 0x7F && ord != 0xFEFF
+          next if ord < 32 || ord == 0x7F || ord == 0xFEFF
+          next if zero_width_codepoint?(ord)
+          set << ord
         end
 
         set.to_a.sort!
       end
 
+      def self.zero_width_codepoint?(c : Int32) : Bool
+        (c >= 0x0300 && c <= 0x036F) ||
+          (c >= 0x1AB0 && c <= 0x1AFF) ||
+          (c >= 0x1DC0 && c <= 0x1DFF) ||
+          (c >= 0x200B && c <= 0x200F) ||
+          (c >= 0x20D0 && c <= 0x20FF) ||
+          (c >= 0xFE00 && c <= 0xFE0F) ||
+          (c >= 0xFE20 && c <= 0xFE2F) ||
+          c == 0xFEFF
+      end
+
+      private def self.typographic_fallback_candidates(code : Int32) : Array(Int32)
+        case code
+        when 0x301C                                         then [0xFF5E, 0x007E] # Japanese wave dash <-> fullwidth tilde -> '~'
+        when 0xFF5E                                         then [0x301C, 0x007E]
+        when 0x2014                                         then [0x2015, 0x2013, 0x002D] # em-dash <-> horizontal bar -> en-dash -> '-'
+        when 0x2015                                         then [0x2014, 0x2013, 0x002D]
+        when 0x2010, 0x2011, 0x2012, 0x2013, 0x2212         then [0x2013, 0x002D]
+        when 0x2018, 0x2019, 0x201A, 0x201B, 0x2032, 0x02BC then [0x0027]
+        when 0x201C, 0x201D, 0x201E, 0x2033                 then [0x0022]
+        when 0x2022                                         then [0x00B7, 0x2219, 0x30FB, 0x002A]
+        when 0x00B7                                         then [0x2022, 0x2219, 0x30FB, 0x002E]
+        when 0x30FB                                         then [0x2022, 0x00B7]
+        when 0x00A0, 0x2000..0x200A, 0x202F, 0x205F         then [32]
+        else                                                     [] of Int32
+        end
+      end
+
+      private record ResolvedFaceEntry,
+        face : ParsedTtfFace,
+        point_size : Int32,
+        pixel_snap : Bool,
+        y_offset : Int32
+
+      private def self.lookup_face_glyph(fc : ParsedTtfFace, code : Int32) : Int32
+        g = lookup_cmap_subtable(fc.bytes, fc.cmap_sub_off, fc.cmap_end, code)
+        if g == 0 && code < 256
+          g = lookup_cmap_subtable(fc.bytes, fc.cmap_sub_off, fc.cmap_end, 0xF000 + code)
+        end
+        if g <= 0 && code >= 97 && code <= 122
+          g = lookup_cmap_subtable(fc.bytes, fc.cmap_sub_off, fc.cmap_end, code - 32)
+        elsif g <= 0 && code >= 65 && code <= 90
+          g = lookup_cmap_subtable(fc.bytes, fc.cmap_sub_off, fc.cmap_end, code + 32)
+        end
+        (g > 0 && g < fc.num_glyphs) ? g : 0
+      end
+
+      private def self.measure_face_cap_height_px(fc : ParsedTtfFace, pt : Int32) : Int32
+        gid = lookup_face_glyph(fc, 'H'.ord)
+        gid = lookup_face_glyph(fc, 'A'.ord) if gid <= 0
+        return (pt * 7) // 10 if gid <= 0
+        ctrs = extract_glyph_contours(fc.bytes, fc.loca_off, fc.loca_len, fc.loca_fmt, fc.glyf_off, fc.glyf_len, fc.num_glyphs, gid, 0)
+        return (pt * 7) // 10 if ctrs.empty?
+        scale = pt.to_f64 / fc.units_per_em.to_f64
+        min_y = Float64::MAX
+        max_y = -Float64::MAX
+        ctrs.each do |c|
+          c.each do |(_, fy)|
+            py = fy * scale
+            min_y = py if py < min_y
+            max_y = py if py > max_y
+          end
+        end
+        ::Math.max(1, (max_y.ceil.to_i - min_y.floor.to_i))
+      end
+
       # Rasterizes an arbitrary Unicode + CJK character set across a primary `.ttf`/`.ttc` font
-      # and optional `fallback_fonts`, packing glyphs into `1..max_pages` `PSMT8` pages (`CBF2`).
+      # and optional per-face `fallback_specs` (or `fallback_fonts`), packing glyphs into `1..max_pages` `PSMT8` pages (`CBF2`).
       def self.import_unicode_ttf(
         bytes : Bytes,
         point_size : Int32 = 16,
@@ -279,34 +554,69 @@ module Citrine
         presets : Array(Symbol) = [:ascii, :latin_ext, :punctuation, :hiragana, :katakana, :cjk_symbols],
         corpus : String = "",
         fallback_fonts : Array(Bytes) = [] of Bytes,
+        fallback_specs : Array(FallbackFontSpec) = [] of FallbackFontSpec,
         pixel_snap : Bool = false,
         bold : Bool = false,
         contrast_gamma : Float64 = 0.72,
         max_page_dim : Int32 = 512,
         max_pages : Int32 = 8,
         face_index : Int32 = 0,
+        normalize_pixel_metrics : Bool = false,
       ) : BitmapFont
-        pt = point_size.clamp(6, 72)
-        faces = [] of ParsedTtfFace
+        eff_pt = if point_size <= 0
+                   (detect_native_pixel_size(bytes, face_index) || 16).clamp(4, 96)
+                 else
+                   point_size.clamp(4, 96)
+                 end
+
+        entries = [] of ResolvedFaceEntry
         if primary = parse_sfnt_face(bytes, face_index)
-          faces << primary
+          entries << ResolvedFaceEntry.new(primary, eff_pt, pixel_snap, 0)
         end
-        fallback_fonts.each do |fb|
-          if f = parse_sfnt_face(fb, 0)
-            faces << f
+
+        primary_cap_px = entries.empty? ? ((eff_pt * 7) // 10) : measure_face_cap_height_px(entries[0].face, eff_pt)
+
+        fallback_specs.each do |spec|
+          if f = parse_sfnt_face(spec.bytes, spec.face_index)
+            fb_snap = spec.pixel_snap.nil? ? pixel_snap : spec.pixel_snap.not_nil!
+            fb_pt = if spec.point_size > 0
+                      spec.point_size.clamp(4, 96)
+                    elsif npt = detect_native_pixel_size(spec.bytes, spec.face_index)
+                      npt.clamp(4, 96)
+                    else
+                      eff_pt
+                    end
+            entries << ResolvedFaceEntry.new(f, fb_pt, fb_snap, spec.y_offset)
           end
         end
-        return bake_builtin_5x7(name, pt) if faces.empty?
 
-        lead = faces[0]
-        lead_scale = pt.to_f64 / lead.units_per_em.to_f64
+        fallback_fonts.each do |fb_bytes|
+          if f = parse_sfnt_face(fb_bytes, 0)
+            fb_pt = if normalize_pixel_metrics
+                      if npt = detect_native_pixel_size(fb_bytes, 0)
+                        npt.clamp(4, 96)
+                      else
+                        fb_cap_at_pt = measure_face_cap_height_px(f, eff_pt)
+                        fb_cap_at_pt > 0 ? ((eff_pt.to_f64 * primary_cap_px.to_f64 / fb_cap_at_pt.to_f64).round.to_i.clamp(6, 96)) : eff_pt
+                      end
+                    else
+                      eff_pt
+                    end
+            entries << ResolvedFaceEntry.new(f, fb_pt, pixel_snap, 0)
+          end
+        end
+
+        return bake_builtin_5x7(name, eff_pt) if entries.empty?
+
+        lead_entry = entries[0]
+        lead = lead_entry.face
+        lead_scale = lead_entry.point_size.to_f64 / lead.units_per_em.to_f64
         baseline_px = (lead.ascent_fu.to_f64 * lead_scale).ceil.to_i
         raw_line_h = ((lead.ascent_fu - lead.descent_fu + lead.line_gap_fu).to_f64 * lead_scale).ceil.to_i
-        line_height_px = ::Math.max(pt, raw_line_h)
+        line_height_px = ::Math.max(lead_entry.point_size, raw_line_h)
 
         codepoints = expand_unicode_codepoints(presets, corpus)
         raster_glyphs = Array(RasterizedGlyph).new(codepoints.size)
-        sub_rows = pixel_snap ? 1 : 16
 
         codepoints.each do |char_code|
           if char_code == 32
@@ -316,38 +626,52 @@ module Citrine
               adv_fu, _ = read_hmtx(lead.bytes, lead.hmtx_off, lead.hmtx_len, lead.num_hmetrics, gid_sp)
             end
             x_adv = (adv_fu.to_f64 * lead_scale).round.to_i
-            x_adv = ::Math.max(2, pt // 3) if x_adv <= 0
+            x_adv = ::Math.max(2, primary_cap_px // 2) if x_adv <= 0
             raster_glyphs << RasterizedGlyph.new(32, 0, 0, 0, 0, x_adv, Bytes.empty)
             next
           elsif char_code == 0x3000 # Ideographic fullwidth space
-            raster_glyphs << RasterizedGlyph.new(0x3000, 0, 0, 0, 0, pt, Bytes.empty)
+            fw_adv = entries.size > 1 ? entries[1].point_size : lead_entry.point_size
+            raster_glyphs << RasterizedGlyph.new(0x3000, 0, 0, 0, 0, fw_adv, Bytes.empty)
             next
           end
 
-          chosen_face : ParsedTtfFace? = nil
+          chosen_entry : ResolvedFaceEntry? = nil
           chosen_gid = 0
-          faces.each do |fc|
-            g = lookup_cmap_subtable(fc.bytes, fc.cmap_sub_off, fc.cmap_end, char_code)
-            if g == 0 && char_code < 256
-              g = lookup_cmap_subtable(fc.bytes, fc.cmap_sub_off, fc.cmap_end, 0xF000 + char_code)
-            end
-            if g <= 0 && char_code >= 97 && char_code <= 122
-              g = lookup_cmap_subtable(fc.bytes, fc.cmap_sub_off, fc.cmap_end, char_code - 32)
-            elsif g <= 0 && char_code >= 65 && char_code <= 90
-              g = lookup_cmap_subtable(fc.bytes, fc.cmap_sub_off, fc.cmap_end, char_code + 32)
-            end
-            if g > 0 && g < fc.num_glyphs
-              chosen_face = fc
+          entries.each do |ent|
+            g = lookup_face_glyph(ent.face, char_code)
+            if g > 0
+              chosen_entry = ent
               chosen_gid = g
               break
             end
           end
 
-          unless chosen_face
-            # Synthesize crisp toad/box for 0xFFFD if font lacks it; skip other missing non-ASCII glyphs
+          # Try Unicode typographic / Shift-JIS wave-dash equivalents if all faces lacked `char_code`
+          if chosen_entry.nil?
+            typographic_fallback_candidates(char_code).each do |alt_code|
+              if alt_code == 32
+                sp_adv = raster_glyphs.find { |rg| rg.char_code == 32 }.try(&.x_advance) || ::Math.max(2, primary_cap_px // 2)
+                raster_glyphs << RasterizedGlyph.new(char_code, 0, 0, 0, 0, sp_adv, Bytes.empty)
+                chosen_gid = -1
+                break
+              end
+              entries.each do |ent|
+                g = lookup_face_glyph(ent.face, alt_code)
+                if g > 0
+                  chosen_entry = ent
+                  chosen_gid = g
+                  break
+                end
+              end
+              break if chosen_entry
+            end
+            next if chosen_gid == -1
+          end
+
+          unless chosen_entry
             if char_code == 0xFFFD
-              bw = ::Math.max(6, pt - 2)
-              bh = ::Math.max(8, pt - 2)
+              bw = ::Math.max(4, primary_cap_px - 1)
+              bh = ::Math.max(5, primary_cap_px)
               box = Bytes.new(bw * bh, 0_u8)
               bh.times do |by|
                 bw.times do |bx|
@@ -361,11 +685,15 @@ module Citrine
             next
           end
 
-          fc = chosen_face.not_nil!
-          px_scale = pt.to_f64 / fc.units_per_em.to_f64
+          ent = chosen_entry.not_nil!
+          fc = ent.face
+          px_scale = ent.point_size.to_f64 / fc.units_per_em.to_f64
+          sub_rows = ent.pixel_snap ? 1 : 16
+          face_base = (baseline_px + ent.y_offset).to_f64
+
           adv_fu, _ = read_hmtx(fc.bytes, fc.hmtx_off, fc.hmtx_len, fc.num_hmetrics, chosen_gid)
           x_adv = (adv_fu.to_f64 * px_scale).round.to_i
-          x_adv = (char_code >= 0x3000 ? pt : ::Math.max(1, pt // 2)) if x_adv <= 0
+          x_adv = (char_code >= 0x3000 ? ent.point_size : ::Math.max(1, ent.point_size // 2)) if x_adv <= 0
 
           contours = extract_glyph_contours(fc.bytes, fc.loca_off, fc.loca_len, fc.loca_fmt, fc.glyf_off, fc.glyf_len, fc.num_glyphs, chosen_gid, 0)
           if contours.empty?
@@ -380,7 +708,7 @@ module Citrine
           px_contours = contours.map do |ctr|
             ctr.map do |(fx, fy)|
               sx = fx * px_scale
-              sy = baseline_px.to_f64 - fy * px_scale
+              sy = face_base - fy * px_scale
               min_x = sx if sx < min_x
               max_x = sx if sx > max_x
               min_y = sy if sy < min_y
@@ -396,12 +724,52 @@ module Citrine
           gw = (ix1 - ix0).clamp(1, 128)
           gh = (iy1 - iy0).clamp(1, 128)
 
-          bmp = rasterize_contours(px_contours, ix0, iy0, gw, gh, sub_rows, pixel_snap, bold, contrast_gamma)
+          bmp = rasterize_contours(px_contours, ix0, iy0, gw, gh, sub_rows, ent.pixel_snap, bold, contrast_gamma)
           eff_adv = bold ? (x_adv + 1) : x_adv
           raster_glyphs << RasterizedGlyph.new(char_code, gw, gh, ix0, iy0, eff_adv, bmp)
         end
 
-        pack_multipage_glyphs(name, pt, baseline_px, line_height_px, raster_glyphs, max_page_dim: max_page_dim, max_pages: max_pages)
+        nominal_sz = eff_pt
+        if normalize_pixel_metrics || point_size <= 0
+          raster_glyphs, nominal_sz, baseline_px, line_height_px = normalize_rasterized_metrics(raster_glyphs, nominal_sz, baseline_px, line_height_px)
+        end
+
+        pack_multipage_glyphs(name, nominal_sz, baseline_px, line_height_px, raster_glyphs, max_page_dim: max_page_dim, max_pages: max_pages)
+      end
+
+      private def self.normalize_rasterized_metrics(
+        glyphs : Array(RasterizedGlyph),
+        nominal_pt : Int32,
+        baseline_px : Int32,
+        line_height_px : Int32,
+      ) : Tuple(Array(RasterizedGlyph), Int32, Int32, Int32)
+        min_top = Int32::MAX
+        max_bot = 0
+        glyphs.each do |rg|
+          next if rg.width <= 0 || rg.height <= 0 || rg.char_code == 0xFFFD
+          min_top = rg.y_offset if rg.y_offset < min_top
+          bot = rg.y_offset + rg.height
+          max_bot = bot if bot > max_bot
+        end
+        return {glyphs, nominal_pt, baseline_px, line_height_px} if min_top == Int32::MAX || max_bot <= min_top
+
+        top_trim = min_top > 0 ? min_top : 0
+        shifted = if top_trim > 0
+                    glyphs.map do |rg|
+                      if rg.width > 0 && rg.height > 0
+                        RasterizedGlyph.new(rg.char_code, rg.width, rg.height, rg.x_offset, rg.y_offset - top_trim, rg.x_advance, rg.bitmap)
+                      else
+                        rg
+                      end
+                    end
+                  else
+                    glyphs
+                  end
+
+        vis_h = ::Math.max(4, max_bot - top_trim)
+        new_base = ::Math.max(1, baseline_px - top_trim)
+        new_lh = vis_h + ::Math.max(1, (vis_h + 3) // 5)
+        {shifted, vis_h, new_base, new_lh}
       end
 
       # Parses TrueType (`.ttf`) SFNT outlines in pure Crystal (with built-in 5x7 bitmap fallback for
@@ -413,8 +781,9 @@ module Citrine
         pixel_snap : Bool = false,
         bold : Bool = false,
         contrast_gamma : Float64 = 0.72,
+        normalize_pixel_metrics : Bool = false,
       ) : BitmapFont
-        pt = point_size.clamp(6, 72)
+        pt = point_size <= 0 ? (detect_native_pixel_size(bytes, 0) || 16).clamp(4, 96) : point_size.clamp(4, 96)
         return bake_builtin_5x7(name, pt) if bytes.size < 12
 
         num_tables = be_u16(bytes, 4).to_i
@@ -527,7 +896,131 @@ module Citrine
           raster_glyphs << RasterizedGlyph.new(char_code, gw, gh, ix0, iy0, eff_adv, bmp)
         end
 
-        pack_rasterized_glyphs(name, pt, baseline_px, line_height_px, raster_glyphs)
+        nominal_sz = pt
+        if normalize_pixel_metrics || point_size <= 0
+          raster_glyphs, nominal_sz, baseline_px, line_height_px = normalize_rasterized_metrics(raster_glyphs, nominal_sz, baseline_px, line_height_px)
+        end
+
+        pack_rasterized_glyphs(name, nominal_sz, baseline_px, line_height_px, raster_glyphs)
+      end
+
+      # Loads an AngelCode `.fnt` (text or XML) bitmap font file from disk along with its `1..N`
+      # companion `.png` / `.bmp` page images into a `BitmapFont` (`CBF1` or multi-page `CBF2`).
+      def self.import_fnt_file(fnt_path : String, name : String? = nil) : BitmapFont
+        content = File.read(fnt_path)
+        stem = name || File.basename(fnt_path, File.extname(fnt_path))
+        base_dir = File.dirname(File.expand_path(fnt_path))
+
+        page_files = Hash(Int32, String).new
+        content.scan(/page\s+id=(\d+)\s+file="([^"]+)"/) do |m|
+          page_files[m[1].to_i] = m[2]
+        end
+        content.scan(/<page\s+[^>]*id="(\d+)"[^>]*file="([^"]+)"/) do |m|
+          page_files[m[1].to_i] = m[2]
+        end
+
+        if page_files.empty?
+          ["#{stem}_0.png", "#{stem}.png", "#{stem}_0.bmp", "#{stem}.bmp"].each do |cand|
+            if File.file?(File.join(base_dir, cand))
+              page_files[0] = cand
+              break
+            end
+          end
+        end
+
+        decoded_pages = Hash(Int32, TextureAsset).new
+        max_pw = 0
+        max_ph = 0
+        page_files.each do |pid, rel_f|
+          img_abs = File.expand_path(rel_f.gsub('\\', '/'), base_dir)
+          img_abs = File.join(base_dir, File.basename(rel_f)) unless File.file?(img_abs)
+          next unless File.file?(img_abs)
+          raw = File.read(img_abs).to_slice
+          tex = if raw.size >= 8 && raw[0, 8] == Bytes[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+                  ImageImporter.import_png(raw) rescue nil
+                elsif raw.size >= 2 && raw[0] == 0x42_u8 && raw[1] == 0x4D_u8
+                  ImageImporter.import_bmp(raw) rescue nil
+                else
+                  nil
+                end
+          if tex
+            decoded_pages[pid] = tex
+            max_pw = tex.width if tex.width > max_pw
+            max_ph = tex.height if tex.height > max_ph
+          end
+        end
+
+        if decoded_pages.size <= 1 && !content.lstrip.starts_with?("<")
+          p0 = decoded_pages[0]?
+          return import_fnt(content, stem, p0.try(&.pixels), p0 ? p0.width : 0, p0 ? p0.height : 0)
+        end
+
+        atlas_w = max_pw > 0 ? next_pow2(max_pw).clamp(64, 1024) : 256
+        atlas_h = max_ph > 0 ? next_pow2(max_ph).clamp(64, 1024) : 256
+        font_sz = content.match(/size=["']?(-?\d+)/).try { |m| m[1].to_i.abs.clamp(4, 96) } || 16
+        page_cnt = ::Math.max(1, (decoded_pages.keys.max? || 0) + 1)
+
+        font = BitmapFont.new(stem, font_sz, atlas_w, atlas_h, page_count: page_cnt)
+        if lh = content.match(/lineHeight=["']?(\d+)/).try { |m| m[1].to_i }
+          font.line_height = lh
+        end
+        if bs = content.match(/base=["']?(\d+)/).try { |m| m[1].to_i }
+          font.base = bs
+        end
+
+        decoded_pages.each do |pid, tex|
+          next if pid < 0 || pid >= font.pages.size
+          pg_dst = font.pages[pid]
+          rgba = tex.pixels
+          cw = ::Math.min(tex.width, atlas_w)
+          ch = ::Math.min(tex.height, atlas_h)
+          ch.times do |py|
+            cw.times do |px|
+              si = (py * tex.width + px) << 2
+              next if si + 3 >= rgba.size
+              r = rgba[si].to_i
+              g = rgba[si + 1].to_i
+              b = rgba[si + 2].to_i
+              a = rgba[si + 3].to_i
+              lum = (r * 77 + g * 150 + b * 29) >> 8
+              eff_a = a < 255 ? ((a * ::Math.max(lum, a)) // 255) : lum
+              pg_dst[py * atlas_w + px] = eff_a.clamp(0, 255).to_u8
+            end
+          end
+        end
+
+        fw = atlas_w.to_f32
+        fh = atlas_h.to_f32
+        add_fnt_char = ->(params : Hash(String, Int32)) {
+          if id = params["id"]?
+            x = params["x"]? || 0
+            y = params["y"]? || 0
+            w = params["width"]? || 0
+            h = params["height"]? || 0
+            pg = (params["page"]? || 0).clamp(0, page_cnt - 1)
+            font.glyphs[id] = GlyphMetric.new(
+              char_code: id,
+              u0: x.to_f32 / fw, v0: y.to_f32 / fh,
+              u1: (x + w).to_f32 / fw, v1: (y + h).to_f32 / fh,
+              width: w, height: h,
+              x_offset: params["xoffset"]? || 0,
+              y_offset: params["yoffset"]? || 0,
+              x_advance: params["xadvance"]? || w,
+              page: pg, sx: x, sy: y
+            )
+          end
+        }
+
+        content.each_line do |raw_l|
+          s = raw_l.strip
+          if s.starts_with?("char ") || s.starts_with?("<char ")
+            params = {} of String => Int32
+            s.scan(/(\w+)=["']?(-?\d+)/) { |m| params[m[1]] = m[2].to_i }
+            add_fnt_char.call(params)
+          end
+        end
+
+        font
       end
 
       # Parses AngelCode `.fnt` (text) bitmap font descriptor, optionally copying pixel alpha/luma
@@ -635,7 +1128,7 @@ module Citrine
         if !has_unicode && !is_multipage
           io = IO::Memory.new
           io.write("CBF1".to_slice)
-          ver_u16 = (0x0200 | font.line_height.clamp(6, 255)).to_u16
+          ver_u16 = (0x0200 | font.line_height.clamp(4, 255)).to_u16
           io.write_bytes(ver_u16, IO::ByteFormat::LittleEndian)
           io.write_bytes(font.size.to_u16, IO::ByteFormat::LittleEndian)
           io.write_bytes(font.atlas_width.to_u16, IO::ByteFormat::LittleEndian)
@@ -1217,10 +1710,10 @@ module Citrine
       ) : BitmapFont
         pad = 1
         cap_dim = next_pow2(max_page_dim).clamp(128, 1024)
-        atlas_w = 256
-        atlas_h = 256
+        atlas_w = 128
+        atlas_h = 64
 
-        # First see if all glyphs fit onto a single page <= cap_dim x cap_dim
+        # First see if all glyphs fit onto a single page <= cap_dim x cap_dim (starting from 1 GS PSMT8 page = 128x64)
         loop do
           cx = 1
           cy = 1

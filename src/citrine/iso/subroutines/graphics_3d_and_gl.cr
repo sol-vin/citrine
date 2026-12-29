@@ -797,10 +797,10 @@ module Citrine
           emitter.lw(A2, 88, SP)
           emitter.call("Citrine_GLScale")
 
-          # Pre-compose 3x4 CameraBasis * ModelView matrix into F20..F31 (saving caller F20..F31 at S7+0x880)
+          # Pre-compose 3x4 CameraBasis * ModelView matrix into F20..F31 (saving caller F20..F31 at S7+0x900)
           emitter.li(S7, Citrine::Runtime::MemoryMap::GL_STATE_BSS_BASE)
           f_saved = [F20, F21, F22, F23, F24, F25, F26, F27, F28, F29, F30, F31]
-          f_saved.each_with_index { |freg, ki| emitter.swc1(freg, 0x880 + ki * 4, S7) }
+          f_saved.each_with_index { |freg, ki| emitter.swc1(freg, 0x900 + ki * 4, S7) }
 
           emitter.lw(T0, 0x04, S7)
           emitter.sll(T0, T0, 6)
@@ -836,6 +836,56 @@ module Citrine
           emitter.lui(T4, 0x4380); emitter.mtc1(T4, F2) # 256.0f
           emitter.div_s_fpu(F2, F2, F1)
           emitter.swc1(F2, 0x838, S7)
+
+          # Pre-compute inverse-transpose model-local studio key light direction (Lx, Ly, Lz) at 0x8B0..0x8B8(S7)
+          # Camera-space studio key light L_cam = (0.38f, 0.62f, -0.686f) (upper-right-front toward model)
+          emitter.li(T4, 0x3EC28F5C_u32); emitter.mtc1(T4, F1) # 0.38f
+          emitter.li(T4, 0x3F1EB852_u32); emitter.mtc1(T4, F2) # 0.62f
+          emitter.li(T4, 0xBF2F9DB2_u32); emitter.mtc1(T4, F3) # -0.686f
+          emitter.lui(T4, 0x3F80); emitter.mtc1(T4, F4)        # 1.0f
+          emitter.li(T4, 0x322BCC77_u32); emitter.mtc1(T4, F5) # 1e-8f
+
+          [{F20, F24, F28, 0x8B0}, {F21, F25, F29, 0x8B4}, {F22, F26, F30, 0x8B8}].each do |(cx_r, cy_r, cz_r, dst_off)|
+            emitter.mul_s(F6, cx_r, cx_r)
+            emitter.mul_s(F7, cy_r, cy_r); emitter.add_s(F6, F6, F7)
+            emitter.mul_s(F7, cz_r, cz_r); emitter.add_s(F6, F6, F7)
+            emitter.c_lt_s(F6, F5)
+            emitter.bc1f("#{lbl_m}_lcol_#{dst_off}")
+            emitter.nop
+            emitter.mov_s(F6, F4)
+            emitter.label("#{lbl_m}_lcol_#{dst_off}")
+            emitter.div_s_fpu(F6, F4, F6) # inv_len_sq = 1.0f / |col|^2
+            emitter.mul_s(F7, cx_r, F1)
+            emitter.mul_s(F8, cy_r, F2); emitter.add_s(F7, F7, F8)
+            emitter.mul_s(F8, cz_r, F3); emitter.add_s(F7, F7, F8)
+            emitter.mul_s(F7, F7, F6)
+            emitter.swc1(F7, dst_off, S7)
+          end
+
+          # Normalize (Lx, Ly, Lz) once per DrawModel call -> zero sqrt.s per vertex!
+          emitter.lwc1(F6, 0x8B0, S7)
+          emitter.lwc1(F7, 0x8B4, S7)
+          emitter.lwc1(F8, 0x8B8, S7)
+          emitter.mul_s(F9, F6, F6)
+          emitter.mul_s(F10, F7, F7); emitter.add_s(F9, F9, F10)
+          emitter.mul_s(F10, F8, F8); emitter.add_s(F9, F9, F10)
+          emitter.sqrt_s(F9, F9)
+          emitter.c_lt_s(F9, F5)
+          emitter.bc1t("#{lbl_m}_ldef")
+          emitter.nop
+          emitter.div_s_fpu(F6, F6, F9)
+          emitter.div_s_fpu(F7, F7, F9)
+          emitter.div_s_fpu(F8, F8, F9)
+          emitter.j("#{lbl_m}_lst")
+          emitter.nop
+          emitter.label("#{lbl_m}_ldef")
+          emitter.mtc1(ZERO, F6)
+          emitter.mov_s(F7, F4)
+          emitter.mtc1(ZERO, F8)
+          emitter.label("#{lbl_m}_lst")
+          emitter.swc1(F6, 0x8B0, S7)
+          emitter.swc1(F7, 0x8B4, S7)
+          emitter.swc1(F8, 0x8B8, S7)
 
           emitter.label("#{lbl_m}_mesh_loop")
           emitter.lw(T0, 100, SP)
@@ -917,15 +967,21 @@ module Citrine
 
           emitter.label("#{lbl_m}_aabb_in")
 
-          # Resolve material defaults: color = base_tint, tex_handle = 0, cull = 0 (None), blend = 0 (Opaque)
+          # Resolve material defaults: color = base_tint, tex_handle = 0, cull = 0, blend = 0, wireframe = 0, nearest = 0, clamp = 0, cutoff = 16, unlit = 0
           emitter.lw(S5, 96, SP)
           emitter.bnez(S5, "#{lbl_m}_tint_nz")
           emitter.nop
           emitter.li(S5, 0xFFFFFFFF_u32)
           emitter.label("#{lbl_m}_tint_nz")
-          emitter.move(S6, ZERO)   # tex_handle = 0
-          emitter.sw(ZERO, 56, SP) # mat_cull = 0
-          emitter.sw(ZERO, 60, SP) # mat_blend = 0
+          emitter.move(S6, ZERO)      # tex_handle = 0
+          emitter.sw(ZERO, 56, SP)    # mat_cull = 0
+          emitter.sw(ZERO, 60, SP)    # mat_blend = 0
+          emitter.sw(ZERO, 0x8C4, S7) # mat_wireframe = 0
+          emitter.sw(ZERO, 0x8C8, S7) # mat_nearest = 0
+          emitter.sw(ZERO, 0x8CC, S7) # mat_clamp_uv = 0
+          emitter.ori(T4, ZERO, 16)
+          emitter.sw(T4, 0x8D0, S7)   # mat_alpha_cutoff = 16
+          emitter.sw(ZERO, 0x8D4, S7) # mat_unlit = 0
 
           emitter.lw(T3, 108, SP) # mats_arr
           emitter.beqz(T3, "#{lbl_m}_prep_geom")
@@ -942,18 +998,44 @@ module Citrine
           emitter.beqz(V0, "#{lbl_m}_prep_geom")
           emitter.nop
 
-          # Extract Material#cull_mode at 20(V0) and Material#blend_mode at 24(V0)
+          # Extract Material#cull_mode (20), blend_mode (24), wireframe (28), nearest_filter (32), clamp_uv (36), alpha_cutoff (40), unlit (44)
           emitter.lw(T4, 20, V0); emitter.andi(T4, T4, 3); emitter.sw(T4, 56, SP)
           emitter.lw(T4, 24, V0); emitter.andi(T4, T4, 7); emitter.sw(T4, 60, SP)
+          emitter.lw(T4, 28, V0); emitter.sltu(T4, ZERO, T4); emitter.sw(T4, 0x8C4, S7)
+          emitter.lw(T4, 32, V0); emitter.sltu(T4, ZERO, T4); emitter.sw(T4, 0x8C8, S7)
+          emitter.lw(T4, 36, V0); emitter.andi(T4, T4, 3); emitter.sw(T4, 0x8CC, S7)
+          emitter.lw(T4, 40, V0)
+          emitter.blez(T4, "#{lbl_m}_ac_def")
+          emitter.nop
+          emitter.sltiu(T5, T4, 256)
+          emitter.beqz(T5, "#{lbl_m}_ac_def")
+          emitter.nop
+          emitter.sw(T4, 0x8D0, S7)
+          emitter.label("#{lbl_m}_ac_def")
+          emitter.lw(T4, 44, V0); emitter.sltu(T4, ZERO, T4); emitter.sw(T4, 0x8D4, S7)
 
-          # Modulate Material#color (4(V0)) with base_tint (S5) when base_tint == White, use Material#color
+          # Multiply Material#color (4(V0)) with base_tint (S5) per RGBA channel: (mc * tc + 255) >> 8
           emitter.lw(T6, 4, V0)
           emitter.beqz(T6, "#{lbl_m}_chk_mtex")
           emitter.nop
-          emitter.li(T4, 0xFFFFFFFF_u32)
-          emitter.bne(S5, T4, "#{lbl_m}_chk_mtex")
-          emitter.nop
-          emitter.move(S5, T6)
+          emitter.move(T7, ZERO)
+          [0, 8, 16, 24].each do |sh|
+            if sh == 0
+              emitter.andi(T4, T6, 0xFF)
+              emitter.andi(T5, S5, 0xFF)
+            else
+              emitter.srl(T4, T6, sh); emitter.andi(T4, T4, 0xFF)
+              emitter.srl(T5, S5, sh); emitter.andi(T5, T5, 0xFF)
+            end
+            emitter.multu(T4, T5)
+            emitter.mflo(T4)
+            emitter.addiu(T4, T4, 255)
+            emitter.srl(T4, T4, 8)
+            emitter.andi(T4, T4, 0xFF)
+            emitter.sll(T4, T4, sh) if sh > 0
+            emitter.or_(T7, T7, T4)
+          end
+          emitter.move(S5, T7)
 
           emitter.label("#{lbl_m}_chk_mtex")
           emitter.lw(T7, 0, V0) # Material#texture (Texture struct ptr or 0)
@@ -1003,6 +1085,38 @@ module Citrine
           emitter.move(S6, ZERO)
 
           emitter.label("#{lbl_m}_no_uvs")
+          # Optional Mesh#normals (8(V0)) when !mat_unlit and !mat_wireframe
+          emitter.sw(ZERO, 0x8BC, S7)
+          emitter.lw(T3, 0x8D4, S7) # mat_unlit
+          emitter.bnez(T3, "#{lbl_m}_chk_vcols")
+          emitter.nop
+          emitter.lw(T3, 0x8C4, S7) # mat_wireframe
+          emitter.bnez(T3, "#{lbl_m}_chk_vcols")
+          emitter.nop
+          emitter.lw(T3, 8, V0) # mesh.normals
+          emitter.beqz(T3, "#{lbl_m}_chk_vcols")
+          emitter.nop
+          emitter.lw(T4, 0, T3)
+          emitter.slti(T5, T4, 3)
+          emitter.bnez(T5, "#{lbl_m}_chk_vcols")
+          emitter.nop
+          emitter.lw(T4, 8, T3)
+          emitter.sw(T4, 0x8BC, S7)
+
+          # Optional Mesh#colors (16(V0)) per-vertex RGBA
+          emitter.label("#{lbl_m}_chk_vcols")
+          emitter.sw(ZERO, 0x8C0, S7)
+          emitter.lw(T3, 16, V0)
+          emitter.beqz(T3, "#{lbl_m}_chk_idxs")
+          emitter.nop
+          emitter.lw(T4, 0, T3)
+          emitter.slti(T5, T4, 4)
+          emitter.bnez(T5, "#{lbl_m}_chk_idxs")
+          emitter.nop
+          emitter.lw(T4, 8, T3)
+          emitter.sw(T4, 0x8C0, S7)
+
+          emitter.label("#{lbl_m}_chk_idxs")
           emitter.lw(S4, 0, S2) # indices.size
           emitter.li(T0, 65535) # up to 21,845 triangles per sub-mesh
           emitter.slt(T1, T0, S4)
@@ -1017,17 +1131,25 @@ module Citrine
           emitter.beqz(S2, "#{lbl_m}_next_mesh")
           emitter.nop
 
-          # Program 3D GL state for this sub-mesh: texture, filter, wrap, cull, blend, depth_mask, alpha_test
-          emitter.ori(A0, ZERO, 4); emitter.move(A1, S6); emitter.move(A2, ZERO); emitter.call("Citrine_GLStateControl")
-          emitter.ori(A0, ZERO, 10); emitter.ori(A1, ZERO, 1); emitter.move(A2, ZERO); emitter.call("Citrine_GLStateControl")
-          emitter.ori(A0, ZERO, 11); emitter.move(A1, ZERO); emitter.move(A2, ZERO); emitter.call("Citrine_GLStateControl")
+          # Program 3D GL state for this sub-mesh: texture, filter, wrap, smooth Gouraud, cull, blend, depth_mask, alpha_test
+          emitter.lw(T0, 0x8C4, S7) # wireframe disables texture binding so wire lines render crisp solid tint
+          emitter.move(A1, S6)
+          emitter.beqz(T0, "#{lbl_m}_bind_t")
+          emitter.nop
+          emitter.move(A1, ZERO)
+          emitter.label("#{lbl_m}_bind_t")
+          emitter.ori(A0, ZERO, 4); emitter.move(A2, ZERO); emitter.call("Citrine_GLStateControl")
+          emitter.lw(T0, 0x8C8, S7); emitter.sltiu(A1, T0, 1) # bilinear = !mat_nearest
+          emitter.ori(A0, ZERO, 10); emitter.move(A2, ZERO); emitter.call("Citrine_GLStateControl")
+          emitter.ori(A0, ZERO, 11); emitter.lw(A1, 0x8CC, S7); emitter.move(A2, ZERO); emitter.call("Citrine_GLStateControl")
+          emitter.ori(A0, ZERO, 5); emitter.ori(A1, ZERO, 1); emitter.move(A2, ZERO); emitter.call("Citrine_GLStateControl")
           emitter.ori(A0, ZERO, 6); emitter.lw(A1, 56, SP); emitter.move(A2, ZERO); emitter.call("Citrine_GLStateControl")
           emitter.ori(A0, ZERO, 8); emitter.lw(A1, 60, SP); emitter.ori(A2, ZERO, 0x80); emitter.call("Citrine_GLStateControl")
           # Z-write enabled when blend == 0, read-only when translucent (blend != 0)
           emitter.lw(T0, 60, SP)
           emitter.sltiu(A1, T0, 1)
           emitter.ori(A0, ZERO, 1); emitter.move(A2, ZERO); emitter.call("Citrine_GLStateControl")
-          # Enable transparent-0 cutout (AREF=16) when textured & opaque so PSMT8 cutouts write accurate Z!
+          # Enable cutout alpha test (AREF = mat.alpha_cutoff) when textured & opaque so PSMT8 cutouts write accurate Z!
           emitter.move(A1, ZERO)
           emitter.beqz(S6, "#{lbl_m}_set_at")
           emitter.nop
@@ -1036,15 +1158,23 @@ module Citrine
           emitter.nop
           emitter.ori(A1, ZERO, 1)
           emitter.label("#{lbl_m}_set_at")
-          emitter.ori(A0, ZERO, 9); emitter.ori(A2, ZERO, 16); emitter.call("Citrine_GLStateControl")
+          emitter.ori(A0, ZERO, 9); emitter.lw(A2, 0x8D0, S7); emitter.call("Citrine_GLStateControl")
 
+          emitter.lw(T0, 0x8C4, S7)
           emitter.ori(A0, ZERO, 4) # GL::TRIANGLES
+          emitter.beqz(T0, "#{lbl_m}_gl_beg")
+          emitter.nop
+          emitter.ori(A0, ZERO, 1) # GL::LINES (hardware 3D triangle wireframe)
+          emitter.label("#{lbl_m}_gl_beg")
           emitter.call("Citrine_GLBegin")
           emitter.move(A0, S5)
           emitter.call("Citrine_GLColor")
 
-          # Pre-compute constant calibrated sub-mesh vertex color (scaling RGB >> 1 when textured for PS2 0x80 MODULATE)
+          # Pre-compute constant calibrated sub-mesh vertex color (scaling RGB >> 1 when textured & non-wireframe for PS2 0x80 MODULATE)
           emitter.lw(T6, 0x18, S7)
+          emitter.lw(T0, 0x8C4, S7)
+          emitter.bnez(T0, "#{lbl_m}_col_ready")
+          emitter.nop
           emitter.beqz(S6, "#{lbl_m}_col_ready")
           emitter.nop
           emitter.li(T4, 0xFF000000_u32)
@@ -1054,6 +1184,11 @@ module Citrine
           emitter.srl(T5, T6, 16); emitter.andi(T5, T5, 0xFF); emitter.addiu(T5, T5, 1); emitter.srl(T5, T5, 1); emitter.sll(T5, T5, 16); emitter.or_(T6, T4, T5)
           emitter.label("#{lbl_m}_col_ready")
           emitter.sw(T6, 0x830, S7)
+          # Unpack calibrated channels for fast per-vertex Gouraud + COLOR_0 modulation
+          emitter.andi(T4, T6, 0xFF); emitter.sw(T4, 0x8D8, S7)
+          emitter.srl(T4, T6, 8); emitter.andi(T4, T4, 0xFF); emitter.sw(T4, 0x8DC, S7)
+          emitter.srl(T4, T6, 16); emitter.andi(T4, T4, 0xFF); emitter.sw(T4, 0x8E0, S7)
+          emitter.li(T4, 0xFF000000_u32); emitter.and_(T4, T6, T4); emitter.sw(T4, 0x8E4, S7)
 
           emitter.move(S3, ZERO) # idx = 0
           emitter.label("#{lbl_m}_tri_loop")
@@ -1150,6 +1285,54 @@ module Citrine
 
             emitter.sw(T9, doff + 20, S7)
 
+            # Optional per-vertex Gouraud normal shading (0x8BC) & COLOR_0 modulation (0x8C0)
+            emitter.lw(T4, 0x8BC, S7)
+            emitter.lw(T5, 0x8C0, S7)
+            emitter.or_(T6, T4, T5)
+            emitter.beqz(T6, "#{lbl_m}_vcol_done_#{vi}")
+            emitter.nop
+
+            emitter.ori(T7, ZERO, 256) # mul_256 = 256 (1.0 in 8.8 fixed point)
+            emitter.beqz(T4, "#{lbl_m}_nrm_done_#{vi}")
+            emitter.nop
+            emitter.sll(T6, ireg, 3); emitter.sll(T7, ireg, 2); emitter.addu(T6, T6, T7); emitter.addu(T4, T4, T6)
+            emitter.lwc1(F1, 0, T4); emitter.lwc1(F2, 0x8B0, S7); emitter.mul_s(F4, F1, F2)
+            emitter.lwc1(F1, 4, T4); emitter.lwc1(F2, 0x8B4, S7); emitter.mul_s(F5, F1, F2); emitter.add_s(F4, F4, F5)
+            emitter.lwc1(F1, 8, T4); emitter.lwc1(F2, 0x8B8, S7); emitter.mul_s(F5, F1, F2); emitter.add_s(F4, F4, F5)
+            # mul_256 = clamp(int(164.0f + 92.0f * ndotl), 72, 256)
+            emitter.lui(T6, 0x42B8); emitter.mtc1(T6, F5) # 92.0f
+            emitter.mul_s(F4, F4, F5)
+            emitter.lui(T6, 0x4324); emitter.mtc1(T6, F5) # 164.0f
+            emitter.add_s(F4, F4, F5)
+            emitter.cvt_w_s(F4, F4); emitter.mfc1(T7, F4)
+            emitter.slti(T6, T7, 72); emitter.beqz(T6, "#{lbl_m}_mlo_#{vi}"); emitter.nop; emitter.ori(T7, ZERO, 72); emitter.label("#{lbl_m}_mlo_#{vi}")
+            emitter.slti(T6, T7, 257); emitter.bnez(T6, "#{lbl_m}_nrm_done_#{vi}"); emitter.nop; emitter.ori(T7, ZERO, 256)
+            emitter.label("#{lbl_m}_nrm_done_#{vi}")
+
+            # Load calibrated sub-mesh RGB & optionally multiply by COLOR_0[ireg * 4]
+            emitter.lw(T4, 0x8D8, S7) # R
+            emitter.lw(T5, 0x8DC, S7) # G
+            emitter.lw(T6, 0x8E0, S7) # B
+            emitter.sw(A0, 52, SP)    # preserve 4-plane frustum mask A0
+            emitter.lw(A0, 0x8C0, S7) # colors_data_ptr
+            emitter.beqz(A0, "#{lbl_m}_apply_lit_#{vi}")
+            emitter.nop
+            emitter.sll(T9, ireg, 4); emitter.addu(A0, A0, T9)
+            emitter.lw(T9, 0, A0); emitter.multu(T4, T9); emitter.mflo(T4); emitter.addiu(T4, T4, 128); emitter.srl(T4, T4, 8)
+            emitter.lw(T9, 4, A0); emitter.multu(T5, T9); emitter.mflo(T5); emitter.addiu(T5, T5, 128); emitter.srl(T5, T5, 8)
+            emitter.lw(T9, 8, A0); emitter.multu(T6, T9); emitter.mflo(T6); emitter.addiu(T6, T6, 128); emitter.srl(T6, T6, 8)
+
+            emitter.label("#{lbl_m}_apply_lit_#{vi}")
+            emitter.multu(T4, T7); emitter.mflo(T4); emitter.srl(T4, T4, 8); emitter.andi(T4, T4, 0xFF)
+            emitter.multu(T5, T7); emitter.mflo(T5); emitter.srl(T5, T5, 8); emitter.andi(T5, T5, 0xFF); emitter.sll(T5, T5, 8); emitter.or_(T4, T4, T5)
+            emitter.multu(T6, T7); emitter.mflo(T6); emitter.srl(T6, T6, 8); emitter.andi(T6, T6, 0xFF); emitter.sll(T6, T6, 16); emitter.or_(T4, T4, T6)
+            emitter.lw(T9, 0x8E4, S7); emitter.or_(T4, T4, T9)
+            emitter.sw(T4, doff + 20, S7)
+            emitter.lw(A0, 52, SP)
+            emitter.lw(T9, 0x830, S7)
+
+            emitter.label("#{lbl_m}_vcol_done_#{vi}")
+
             emitter.beqz(T8, "#{lbl_m}_zuv_#{vi}")
             emitter.nop
             emitter.sll(T4, ireg, 3)
@@ -1171,10 +1354,20 @@ module Citrine
           emitter.bne(A0, T4, "#{lbl_m}_tri_next")
           emitter.nop
 
+          emitter.lw(T4, 0x8C4, S7)
+          emitter.bnez(T4, "#{lbl_m}_emit_wires")
+          emitter.nop
           emitter.addiu(A0, S7, 0x840)
           emitter.addiu(A1, S7, 0x858)
           emitter.addiu(A2, S7, 0x870)
           emitter.call("gl3d_emit_tri3d")
+          emitter.j("#{lbl_m}_tri_next")
+          emitter.nop
+
+          emitter.label("#{lbl_m}_emit_wires")
+          emitter.addiu(A0, S7, 0x840); emitter.addiu(A1, S7, 0x858); emitter.call("gl3d_emit_line3d")
+          emitter.addiu(A0, S7, 0x858); emitter.addiu(A1, S7, 0x870); emitter.call("gl3d_emit_line3d")
+          emitter.addiu(A0, S7, 0x870); emitter.addiu(A1, S7, 0x840); emitter.call("gl3d_emit_line3d")
 
           emitter.label("#{lbl_m}_tri_next")
           emitter.addiu(S3, S3, 3)
@@ -1192,10 +1385,12 @@ module Citrine
 
           emitter.label("#{lbl_m}_done")
           [F20, F21, F22, F23, F24, F25, F26, F27, F28, F29, F30, F31].each_with_index do |freg, ki|
-            emitter.lwc1(freg, 0x880 + ki * 4, S7)
+            emitter.lwc1(freg, 0x900 + ki * 4, S7)
           end
           # Restore clean GL defaults & pop matrix
           emitter.ori(A0, ZERO, 4); emitter.move(A1, ZERO); emitter.move(A2, ZERO); emitter.call("Citrine_GLStateControl")
+          emitter.ori(A0, ZERO, 10); emitter.ori(A1, ZERO, 1); emitter.move(A2, ZERO); emitter.call("Citrine_GLStateControl")
+          emitter.ori(A0, ZERO, 11); emitter.move(A1, ZERO); emitter.move(A2, ZERO); emitter.call("Citrine_GLStateControl")
           emitter.ori(A0, ZERO, 6); emitter.move(A1, ZERO); emitter.move(A2, ZERO); emitter.call("Citrine_GLStateControl")
           emitter.ori(A0, ZERO, 8); emitter.move(A1, ZERO); emitter.ori(A2, ZERO, 0x80); emitter.call("Citrine_GLStateControl")
           emitter.ori(A0, ZERO, 1); emitter.ori(A1, ZERO, 1); emitter.move(A2, ZERO); emitter.call("Citrine_GLStateControl")
