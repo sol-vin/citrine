@@ -25,6 +25,8 @@ describe "Citrine PS2 Examples Runner Suite" do
     {"20_crystal_vanguard_shmup", "Example 20: Crystal Vanguard Arcade Starfighter", false},
     {"21_gta_streaming_and_fmv", "Example 21: GTA Disc Streaming & FMV", false},
     {"22_video_player", "Example 22: DVD Video Player", false},
+    {"23_model_viewer", "Example 23: 3D Model Viewer", false},
+    {"24_font_explorer", "Example 24: Multi-Format Font Explorer", false},
   ]
 
   examples.each do |(dir_name, label, expects_panic)|
