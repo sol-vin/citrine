@@ -2,12 +2,9 @@ require "./spec_helper"
 require "../src/citrine/importers/fluorite_media"
 
 describe "Citrine Media Pipeline (Fluorite & FFmpeg)" do
-  it "detects FFmpeg installation" do
-    if Process.find_executable("ffmpeg")
-      Citrine::Importers::FluoriteMedia.ffmpeg_installed?.should be_true
-    else
-      Citrine::Importers::FluoriteMedia.ffmpeg_installed?.should be_false
-    end
+  it "reports embedded FFmpeg availability without requiring an external ffmpeg CLI binary" do
+    Citrine::Importers::FluoriteMedia.ffmpeg_installed?.should be_true
+    Citrine::Importers::EmbeddedMedia.version.should contain("avcodec")
   end
 
   it "configures Video presets with 15 FPS downsampling for PS2 IPU" do

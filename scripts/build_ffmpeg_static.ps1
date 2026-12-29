@@ -96,7 +96,7 @@ set CITRINE_FFMPEG_CACHE=$MsysCache
 set CITRINE_WIN_ZLIB_INC=$WinZlibIncFlag
 set CITRINE_WIN_ZLIB_LIB=$WinZlibLibFlag
 set CITRINE_JOBS=$([Environment]::ProcessorCount)
-"$MsysBash" -lc "export PATH=\"`$(dirname \"`$(which cl.exe)\"):/usr/bin:`$PATH\"; cd '$MsysRepo' && bash scripts/build_ffmpeg_static.sh windows-x86_64"
+"$MsysBash" -lc "export PATH=\"`$(dirname \"`$(which cl.exe)\"):/usr/bin:`$PATH\"; if [ ! -x /usr/bin/make ]; then pacman -Sy --noconfirm --needed make diffutils; fi; cd '$MsysRepo' && bash scripts/build_ffmpeg_static.sh windows-x86_64"
 "@ | Set-Content -Path $CmdBat -Encoding ASCII
 
     & cmd.exe /c "`"$CmdBat`""

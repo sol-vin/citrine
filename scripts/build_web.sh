@@ -15,7 +15,12 @@ if [ -d "${LLVM_EMSCRIPTEN_BUILD}/sdk_headers/llvm/include" ]; then
   LLVM_INC_DIR="${LLVM_EMSCRIPTEN_BUILD}/sdk_headers/llvm/include"
   LLD_INC_DIR="${LLVM_EMSCRIPTEN_BUILD}/sdk_headers/lld/include"
 else
-  LLVM_SRC="${CITRINE_LLVM_SRC:-/opt/llvm-24-src}"
+  LLVM_SRC="${CITRINE_LLVM_SRC:-${BUILD_DIR}/llvm-24-src}"
+  if [ ! -d "${LLVM_SRC}/llvm/include" ] || [ ! -d "${LLVM_SRC}/lld/include" ]; then
+    rm -rf "${LLVM_SRC}"
+    git clone --depth 1 --filter=blob:none --sparse https://github.com/llvm/llvm-project.git "${LLVM_SRC}"
+    git -C "${LLVM_SRC}" sparse-checkout set llvm/include lld/include
+  fi
   LLVM_INC_DIR="${LLVM_SRC}/llvm/include"
   LLD_INC_DIR="${LLVM_SRC}/lld/include"
 fi
@@ -55,13 +60,16 @@ else
   cp -f "${FOUND_YAML}" "${KIT_STAGE}/libyaml.a"
 fi
 
-EM_CACHE="$(em-config CACHE)"
-EM_ZLIB="${EM_CACHE}/sysroot/lib/wasm32-emscripten/pic/libz.a"
-if [ ! -f "${EM_ZLIB}" ]; then
-  echo "int main(void){return 0;}" > "${BUILD_DIR}/_zlib_warm.c"
-  emcc -fPIC -sUSE_ZLIB=1 "${BUILD_DIR}/_zlib_warm.c" -o "${BUILD_DIR}/_zlib_warm.js"
+if [ -f "${WASM_DEPS}/libz.a" ]; then
+  cp -f "${WASM_DEPS}/libz.a" "${KIT_STAGE}/libz.a"
+else
+  EM_CACHE="$(em-config CACHE)"
+  EM_ZLIB="${EM_CACHE}/sysroot/lib/wasm32-emscripten/pic/libz.a"
+  if [ ! -f "${EM_ZLIB}" ]; then
+    embuilder build zlib --pic
+  fi
+  cp -f "${EM_ZLIB}" "${KIT_STAGE}/libz.a"
 fi
-cp -f "${EM_ZLIB}" "${KIT_STAGE}/libz.a"
 (cd "${KIT_STAGE}" && zip -q -r "${WEB_WASM_DIR}/web_link_kit.zip" .)
 
 # 1. Engine 1: citrine_studio.wasm.gz
