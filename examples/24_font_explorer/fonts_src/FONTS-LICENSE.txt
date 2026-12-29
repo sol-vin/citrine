@@ -1,0 +1,21 @@
+# Bundled Default Showcase Fonts (`examples/24_font_explorer/fonts_src`)
+
+All default showcase fonts bundled in this directory (and sibling `../10_cd_player/assets/fonts/`)
+are distributed under permissive open licenses (`CC0-1.0` Public Domain or `SIL OFL-1.1`):
+
+1. `AvenuePixel-Regular.otf` — Avenue Pixel v1.1 (OpenType PostScript `CFF ` / `OTTO` outlines)
+   License: SIL Open Font License 1.1 (`OFL-1.1`)
+2. `Abstractus.woff` — Abstractus v1.04 by GGBotNet (Web Open Font Format `WOFF 1.0`)
+   License: SIL Open Font License 1.1 (`OFL-1.1`) / `CC0-1.0`
+3. `BadComic-Regular.ttf` — Bad Comic v0.98 by GGBotNet (Scalable TrueType `glyf` w/ Latin-Ext, Cyrillic & Greek)
+   License: SIL Open Font License 1.1 (`OFL-1.1`) / `CC0-1.0`
+4. `monogram-bitfontmaker.json` — Monogram Extended by datagoblin (BitFontMaker2 JSON bitmap font w/ Latin-Ext, Cyrillic & Symbols)
+   License: Creative Commons Zero v1.0 Universal (`CC0-1.0`)
+5. `dot_gothic_8x8-mono.png` — GB Studio `128x112` (`16x14` `8x8` tile-grid PNG bitmap font) from mxashlynn GB Studio Fonts Collection 2.0
+   License: SIL Open Font License 1.1 (`OFL-1.1`)
+6. `citrine_term_6x10.bdf` & `citrine_arcade_7px.fnt` (+ `citrine_arcade_7px_0.png`) — Citrine SDK clean-room retro terminal BDF & AngelCode BMFont samples
+   License: Creative Commons Zero v1.0 Universal (`CC0-1.0`)
+7. Sibling Pan-Unicode Pixel Fonts referenced from `../10_cd_player/assets/fonts/`:
+   - `m3x6.ttf` (`CC0-1.0`, Daniel Linssen)
+   - `BoutiqueBitmap9x9.ttf` (`SIL OFL-1.1`, Luke Liu — Japanese Kana + Kanji + CJK)
+   - `VonwaonBitmap-16px.ttf` (`CC0-1.0` / Permissive Bitmap, Haoyu Qiu — Japanese Kana + Kanji + CJK)

@@ -296,11 +296,11 @@ module Citrine
             File.write(cached, snd.to_vag(File.basename(stem_rel)))
           end
           extra_file_paths["assets/#{stem_rel}.vag"] ||= cached unless extra_files.has_key?("assets/#{stem_rel}.vag")
-        when ".ttf", ".ttc", ".otf", ".fnt"
+        when ".ttf", ".ttc", ".otf", ".otc", ".woff", ".fnt", ".bdf", ".hex"
           cached = File.join(cache_root, "#{stem_rel}.cbf")
           if cache_stale?(full_file, cached)
             FileUtils.mkdir_p(File.dirname(cached))
-            fnt = ext == ".fnt" ? Importers::FontImporter.import_fnt_file(full_file, File.basename(stem_rel)) : Importers::FontImporter.import_ttf(File.read(full_file).to_slice, 16, File.basename(stem_rel))
+            fnt = Importers::FontImporter.import_font_file(full_file, point_size: 16, name: File.basename(stem_rel), unicode: false)
             File.write(cached, fnt.to_cbf)
           end
           extra_file_paths["assets/#{stem_rel}.cbf"] ||= cached unless extra_files.has_key?("assets/#{stem_rel}.cbf")

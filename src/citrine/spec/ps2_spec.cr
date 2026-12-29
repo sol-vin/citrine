@@ -539,6 +539,7 @@ module Citrine
         ISO::DiscManifest.current.data_files.each do |asset|
           tname = asset.target_name
           spath = asset.source_path
+          @pack_extra = true if tname.includes?('/') && asset.metadata["loose"]? != "true"
           if File.exists?(spath) && !extra_files.has_key?(tname)
             extra_file_paths[tname] ||= spath
           end

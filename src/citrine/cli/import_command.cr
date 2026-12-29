@@ -58,7 +58,7 @@ module Citrine
           cdda <file>     Transcode audio to Red Book CD-DA raw sector stream (.raw / 2352B)
           audio <file>    Transcode audio to Sony SPU2 4-bit ADPCM (.vag) or CD-DA (--cdda)
           texture <file>  Convert image to GS texture (.cbt: CLUT4, CLUT8, or RGBA32)
-          font <file>     Rasterize TTF/TTC/OTF/FNT font to Citrine Bitmap Font (.cbf)
+          font <file>     Rasterize TTF/TTC/OTF/WOFF/FNT/BDF/HEX/JSON/PNG font to .cbf
           model <file>    Convert GLB/GLTF/OBJ/FBX/DAE/STL 3D model to CBM2 (.cbm + .cbt)
           auto <dir>      Batch convert an entire folder of assets
           probe <file>    Display details of a media, 3D model, font, or Citrine binary file
@@ -470,15 +470,15 @@ module Citrine
         corpus_file = extract_opt(args, "--corpus")
         corpus_text = (corpus_file && File.exists?(corpus_file)) ? File.read(corpus_file) : ""
 
-        fnt = if input.downcase.ends_with?(".fnt")
-                Tools::FontImporter.import(input, out_path)
+        fnt = if Importers::FontImporter.bitmap_format?(input)
+                Tools::FontImporter.import(input, out_path, point_size: pt_size > 0 ? pt_size : 16)
               elsif unicode || !corpus_text.empty?
                 presets = Tools::FontImporter::DEFAULT_UNICODE_PRESETS.dup
                 presets << :jis_common if args.includes?("--cjk")
                 Tools::FontImporter.import_unicode(
                   input,
                   out_path,
-                  point_size: pt_size > 0 ? pt_size : 16,
+                  point_size: pt_size,
                   presets: presets,
                   corpus: corpus_text,
                   pixel_snap: pixel_snap
@@ -487,7 +487,7 @@ module Citrine
                 Tools::FontImporter.import(
                   input,
                   out_path,
-                  point_size: pt_size > 0 ? pt_size : 16,
+                  point_size: pt_size,
                   pixel_snap: pixel_snap
                 )
               end
@@ -567,6 +567,15 @@ module Citrine
           pg = magic == "CBF2" && bytes.size >= 18 ? IO::ByteFormat::LittleEndian.decode(UInt16, bytes[16, 2]) : 1_u16
           puts "Citrine #{magic} Font: #{input} -> size=#{sz}px, atlas=#{aw}x#{ah}x#{pg} page(s), glyphs=#{gc}, #{bytes.size // 1024} KB"
           return
+        elsif [".ttf", ".ttc", ".otf", ".otc", ".woff"].includes?(ext)
+          raw = File.read(input).to_slice
+          if meta = Importers::FontFormatsExt.probe_sfnt_metadata(raw)
+            npt = Importers::FontImporter.detect_native_pixel_size(raw)
+            outline_kind = meta[:is_cff] ? "PostScript CFF" : "TrueType glyf"
+            wrap_kind = meta[:is_woff] ? "WOFF 1.0 -> #{outline_kind}" : outline_kind
+            puts "Citrine SFNT Font Probe: #{input} -> '#{meta[:family]}' (#{meta[:subfamily]}), #{wrap_kind}, upm=#{meta[:upm]}, glyphs=#{meta[:num_glyphs]}, cmap_chars=#{meta[:char_count]}, native_px=#{npt || "vector"}"
+            return
+          end
         end
 
         res = Importers::FluoriteMedia.probe(input)
@@ -600,7 +609,7 @@ module Citrine
           run_texture([path] + args)
         when ".glb", ".gltf", ".obj", ".fbx", ".dae", ".stl"
           run_model([path] + args)
-        when ".ttf", ".ttc", ".otf", ".fnt"
+        when ".ttf", ".ttc", ".otf", ".otc", ".woff", ".fnt", ".bdf", ".hex"
           run_font([path] + args)
         else
           puts "Unsupported media format: #{ext}"

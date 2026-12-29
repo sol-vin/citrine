@@ -679,6 +679,26 @@ class Font
     @tex_handle > 0_u32 && @glyph_count > 0
   end
 
+  def page_texture_handle(page : Int32 = 0) : Int32
+    _ = page
+    @tex_handle.to_i32
+  end
+
+  def has_glyph?(code : Int32) : Bool
+    code >= 32 && code < 127
+  end
+
+  def glyph_metric(code : Int32, field : Int32) : Int32
+    _ = code
+    case field
+    when 0 then @tex_handle.to_i32
+    when 3 then ::Math.max(1, @size // 2)
+    when 4 then @size
+    when 7 then ::Math.max(1, @size // 2)
+    else        0
+    end
+  end
+
   def scaled_line_height(target_size : Int32 = @size) : Int32
     return target_size if @size <= 0
     ((@line_height.to_f32 * target_size.to_f32) / @size.to_f32 + 0.5_f32).to_i32
@@ -1243,21 +1263,21 @@ module Citrine
   end
 
   # Draws full texture at position `(x, y)` with color `tint`.
-  def self.draw_texture(texture : Texture | UInt32, x : Number, y : Number, tint : Color = Color::White)
+  def self.draw_texture(texture : Texture | UInt32 | Int32, x : Number, y : Number, tint : Color = Color::White)
   end
 
   # Draws a cropped region `(src_x, src_y, src_w, src_h)` of `texture` to destination `(dest_x, dest_y)`.
-  def self.draw_texture_rec(texture : Texture | UInt32, src_x : Number, src_y : Number, src_w : Number, src_h : Number, dest_x : Number, dest_y : Number, tint : Color = Color::White)
+  def self.draw_texture_rec(texture : Texture | UInt32 | Int32, src_x : Number, src_y : Number, src_w : Number, src_h : Number, dest_x : Number, dest_y : Number, tint : Color = Color::White)
   end
 
   # Draws a texture quad with destination rectangle, source UV rectangle, origin offset, rotation angle, tint, and flip flags.
   def self.draw_texture_pro(
-    texture : Texture | UInt32,
+    texture : Texture | UInt32 | Int32,
     sx : Number, sy : Number, sw : Number, sh : Number,
     dx : Number, dy : Number, dw : Number, dh : Number,
     rotation : Number, ox : Number, oy : Number,
     tint : Color = Color::White,
-    flip_flags : UInt8 = 0_u8,
+    flip_flags : UInt8 | Int32 = 0_u8,
   )
   end
 

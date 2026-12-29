@@ -11,9 +11,9 @@ module Citrine
       face_index : Int32 = 0
 
     # Compile-time Font Importer for Citrine Tools (`require "citrine/tools"`).
-    # Supports `.ttf`, `.ttc`, `.otf` (auto-selecting sibling `TTF(glyf)` when `.otf` is `CFF`-only),
-    # and AngelCode `.fnt` (+ `.png`/`.bmp` pages), including per-face native pixel-grid fallback chains,
-    # UTF-8 NFC corpus normalization, and multi-page `PSMT8` `CBF2` atlas generation.
+    # Supports `.ttf`, `.ttc`, `.otf`/`.otc` (`glyf` and PostScript `CFF ` v1 outlines), `.woff`,
+    # AngelCode `.fnt` (Text, XML, Binary v3 + `.png`/`.bmp` pages), `.bdf`, `.hex`,
+    # BitFontMaker2 / row-bitmask `.json`, and grid tile-sheet `.png`/`.bmp` bitmap fonts.
     module FontImporter
       DEFAULT_UNICODE_PRESETS = [
         :ascii,
@@ -25,11 +25,12 @@ module Citrine
         :cjk_symbols,
       ]
 
-      # Resolves an `.otf` (`CFF`-only) path to a sibling `TTF(glyf)` `.ttf` file when available in the font pack.
+      # Resolves an `.otf` (`CFF2`-only variable font) path to a sibling `TTF(glyf)` `.ttf` file when available.
+      # Standard `CFF ` v1 `.otf` and `.woff` fonts are rasterized directly in pure Crystal.
       def self.resolve_glyf_font_path(font_path : String, face_index : Int32 = 0) : String
         return font_path unless File.file?(font_path)
         bytes = File.read(font_path).to_slice
-        return font_path unless Importers::FontImporter.cff_only?(bytes, face_index)
+        return font_path unless Importers::FontImporter.cff2_only?(bytes, face_index)
 
         dir = File.dirname(File.expand_path(font_path))
         stem = File.basename(font_path, File.extname(font_path))
@@ -41,16 +42,16 @@ module Citrine
           File.expand_path(File.join("..", "TrueType (.ttf)", "#{stem}.ttf"), dir),
         ]
         if sib = candidates.find { |c| File.file?(c) }
-          Context.current.log("[FontImporter] Auto-selected sibling TrueType(glyf) '#{sib}' for CFF-only '#{font_path}'.") rescue nil
+          Context.current.log("[FontImporter] Auto-selected sibling TrueType(glyf) '#{sib}' for CFF2 '#{font_path}'.") rescue nil
           return sib
         end
 
-        Context.current.log("[FontImporter] Warning: '#{font_path}' uses PostScript CFF outlines without a TrueType 'glyf' table.") rescue nil
+        Context.current.log("[FontImporter] Warning: '#{font_path}' uses OpenType CFF2 variable outlines without 'glyf' or 'CFF '.") rescue nil
         font_path
       end
 
-      # Imports a Unicode-capable `.ttf` / `.ttc` / `.otf` font (with optional per-face `fallback_configs`,
-      # `fallback_font_paths`, and NFC-normalized corpus text) into a `.cbf` (`CBF1` / `CBF2`) asset on disk.
+      # Imports any supported Unicode or bitmap font (`.ttf`, `.ttc`, `.otf`, `.otc`, `.woff`, `.fnt`, `.bdf`, `.hex`, `.json`, `.png`/`.bmp`)
+      # into a `.cbf` (`CBF1` / `CBF2`) asset on disk.
       def self.import_unicode(
         primary_font_path : String,
         output_path : String,
@@ -67,6 +68,30 @@ module Citrine
         face_index : Int32 = 0,
         normalize_pixel_metrics : Bool = false,
       ) : Importers::BitmapFont
+        corpus_str = if corpus.is_a?(String)
+                       corpus
+                     else
+                       String.build do |io|
+                         corpus.each { |s| io << s << '\n' }
+                       end
+                     end
+        norm_corpus = corpus_str.empty? ? "" : (corpus_str.unicode_normalize(:nfc) rescue corpus_str)
+
+        if Importers::FontImporter.bitmap_format?(primary_font_path)
+          font = Importers::FontImporter.import_font_file(
+            primary_font_path,
+            point_size: point_size,
+            unicode: true,
+            presets: presets,
+            corpus: norm_corpus,
+            max_page_dim: max_page_dim,
+            max_pages: max_pages
+          )
+          Dir.mkdir_p(File.dirname(output_path))
+          File.write(output_path, font.to_cbf)
+          return font
+        end
+
         eff_primary = resolve_glyf_font_path(primary_font_path, face_index)
         primary_bytes = File.read(eff_primary).to_slice
 
@@ -87,15 +112,6 @@ module Citrine
           eff_fb = resolve_glyf_font_path(fp, 0)
           File.file?(eff_fb) ? File.read(eff_fb).to_slice : nil
         end
-
-        corpus_str = if corpus.is_a?(String)
-                       corpus
-                     else
-                       String.build do |io|
-                         corpus.each { |s| io << s << '\n' }
-                       end
-                     end
-        norm_corpus = corpus_str.empty? ? "" : (corpus_str.unicode_normalize(:nfc) rescue corpus_str)
 
         font = Importers::FontImporter.import_unicode_ttf(
           primary_bytes,
@@ -119,7 +135,7 @@ module Citrine
         font
       end
 
-      # Standard ASCII `.ttf` / `.otf` / `.fnt` -> `.cbf` importer.
+      # Standard ASCII / Bitmap `.ttf` / `.otf` / `.woff` / `.fnt` / `.bdf` / `.hex` / `.json` / `.png` -> `.cbf` importer.
       def self.import(
         font_path : String,
         output_path : String,
@@ -131,8 +147,13 @@ module Citrine
       ) : Importers::BitmapFont
         ext = File.extname(font_path).downcase
         stem = File.basename(font_path, ext)
-        font = if ext == ".fnt"
-                 Importers::FontImporter.import_fnt_file(font_path, stem)
+        font = if Importers::FontImporter.bitmap_format?(font_path)
+                 Importers::FontImporter.import_font_file(
+                   font_path,
+                   point_size: point_size,
+                   name: stem,
+                   unicode: true
+                 )
                else
                  eff_p = resolve_glyf_font_path(font_path, 0)
                  Importers::FontImporter.import_ttf(

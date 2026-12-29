@@ -1032,8 +1032,12 @@ module Citrine
 
           def initialize(raw_path : String, nearest : Bool = false)
             eff = raw_path
-            if eff.bytesize > 0 && !File.exists?(eff) && (eff.ends_with?(".ttf") || eff.ends_with?(".ttc") || eff.ends_with?(".otf") || eff.ends_with?(".fnt"))
-              eff = eff[0, eff.size - 4] + ".cbf"
+            if eff.bytesize > 0 && !File.exists?(eff)
+              if eff.ends_with?(".woff")
+                eff = eff[0, eff.size - 5] + ".cbf"
+              elsif eff.ends_with?(".ttf") || eff.ends_with?(".ttc") || eff.ends_with?(".otf") || eff.ends_with?(".otc") || eff.ends_with?(".fnt") || eff.ends_with?(".bdf") || eff.ends_with?(".hex")
+                eff = eff[0, eff.size - 4] + ".cbf"
+              end
             end
             @path = eff
             @size = 16
@@ -1223,6 +1227,22 @@ module Citrine
 
           def loaded? : Bool
             @tex_handle > 0 && @glyph_count > 0
+          end
+
+          def page_texture_handle(page : Int32 = 0) : Int32
+            return @tex_handle if !@allocated || page < 0 || page >= @page_count
+            h = @page_handles[page]
+            h > 0 ? h : @tex_handle
+          end
+
+          def has_glyph?(code : Int32) : Bool
+            lookup_exact_glyph_ptr(code).address != 0
+          end
+
+          def glyph_metric(code : Int32, field : Int32) : Int32
+            return 0 if field < 0 || field >= 8
+            ptr = lookup_exact_glyph_ptr(code)
+            ptr.address != 0 ? ptr[field] : 0
           end
 
           def scaled_line_height(target_size : Int32 = @size) : Int32

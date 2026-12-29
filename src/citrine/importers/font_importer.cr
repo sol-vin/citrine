@@ -1,5 +1,6 @@
 require "json"
 require "./image_importer"
+require "./font_formats_ext"
 require "../gs/gif_packet_builder"
 
 module Citrine
@@ -126,6 +127,108 @@ module Citrine
     end
 
     class FontImporter
+      SUPPORTED_EXTENSIONS = [".ttf", ".ttc", ".otf", ".otc", ".woff", ".fnt", ".bdf", ".hex", ".json", ".png", ".bmp"]
+
+      def self.bitmap_format?(path : String) : Bool
+        ext = File.extname(path).downcase
+        ext == ".fnt" || ext == ".bdf" || ext == ".hex" || ext == ".json" || ext == ".png" || ext == ".bmp"
+      end
+
+      def self.supported_font_file?(path : String) : Bool
+        return false unless File.file?(path)
+        ext = File.extname(path).downcase
+        case ext
+        when ".ttf", ".ttc", ".otf", ".otc", ".woff", ".fnt", ".bdf", ".hex"
+          true
+        when ".json"
+          FontFormatsExt.bitmap_font_json?(path)
+        when ".png", ".bmp"
+          FontFormatsExt.grid_font_image?(path)
+        else
+          false
+        end
+      end
+
+      # Unified multi-format font file importer supporting:
+      # - `.ttf`, `.ttc` (TrueType `glyf` outlines & collections)
+      # - `.otf`, `.otc` (OpenType `glyf` AND PostScript `CFF ` v1 Type 2 Charstring cubic Bézier outlines)
+      # - `.woff` (WOFF 1.0 zlib-compressed SFNT wrapping `glyf` or `CFF `)
+      # - `.fnt` (AngelCode BMFont Text, XML, and Binary v3 `"BMF\x03"` + `.png`/`.bmp` pages)
+      # - `.bdf` (Adobe / X11 Bitmap Distribution Format) & `.hex` (GNU Unifont)
+      # - `.json` (BitFontMaker2 decimal-codepoint & row-bitmask JSON bitmap fonts)
+      # - `.png`, `.bmp` (Grid tile-sheet bitmap fonts: GB Studio `16x14` + `#FF00FF` variable width, Monogram `16x8`, CP437 `16x16`)
+      def self.import_font_file(
+        font_path : String,
+        point_size : Int32 = 0,
+        name : String? = nil,
+        unicode : Bool = true,
+        presets : Array(Symbol) = [:ascii, :latin_ext, :punctuation, :symbols],
+        corpus : String = "",
+        fallback_fonts : Array(Bytes) = [] of Bytes,
+        fallback_specs : Array(FallbackFontSpec) = [] of FallbackFontSpec,
+        pixel_snap : Bool? = nil,
+        bold : Bool = false,
+        contrast_gamma : Float64 = 0.75,
+        max_page_dim : Int32 = 512,
+        max_pages : Int32 = 4,
+        face_index : Int32 = 0,
+        normalize_pixel_metrics : Bool? = nil,
+      ) : BitmapFont
+        ext = File.extname(font_path).downcase
+        stem = name || File.basename(font_path, ext)
+
+        case ext
+        when ".fnt"
+          return import_fnt_file(font_path, stem)
+        when ".bdf"
+          allowed = unicode ? Set.new(expand_unicode_codepoints(presets, corpus)) : Set.new((32..126).to_a)
+          return FontFormatsExt.import_bdf(File.read(font_path), stem, allowed, max_page_dim, max_pages)
+        when ".hex"
+          allowed = unicode ? Set.new(expand_unicode_codepoints(presets, corpus)) : Set.new((32..126).to_a)
+          return FontFormatsExt.import_unifont_hex(File.read(font_path), stem, allowed, max_page_dim, max_pages)
+        when ".json"
+          allowed = unicode ? Set.new(expand_unicode_codepoints(presets, corpus)) : nil
+          return FontFormatsExt.import_bitmap_json(File.read(font_path), stem, allowed, max_page_dim, max_pages)
+        when ".png", ".bmp"
+          return FontFormatsExt.import_grid_sheet_image(font_path, stem)
+        end
+
+        raw_bytes = File.read(font_path).to_slice
+        native_pt = detect_native_pixel_size(raw_bytes, face_index)
+        eff_pt = point_size > 0 ? point_size : (native_pt || 20)
+        eff_snap = pixel_snap.nil? ? (native_pt != nil && point_size <= 0) : pixel_snap.not_nil!
+        eff_norm = normalize_pixel_metrics.nil? ? eff_snap : normalize_pixel_metrics.not_nil!
+
+        if unicode
+          import_unicode_ttf(
+            raw_bytes,
+            point_size: eff_pt,
+            name: stem,
+            presets: presets,
+            corpus: corpus,
+            fallback_fonts: fallback_fonts,
+            fallback_specs: fallback_specs,
+            pixel_snap: eff_snap,
+            bold: bold,
+            contrast_gamma: contrast_gamma,
+            max_page_dim: max_page_dim,
+            max_pages: max_pages,
+            face_index: face_index,
+            normalize_pixel_metrics: eff_norm
+          )
+        else
+          import_ttf(
+            raw_bytes,
+            point_size: eff_pt,
+            name: stem,
+            pixel_snap: eff_snap,
+            bold: bold,
+            contrast_gamma: contrast_gamma,
+            normalize_pixel_metrics: eff_norm
+          )
+        end
+      end
+
       private record RasterizedGlyph,
         char_code : Int32,
         width : Int32,
@@ -151,9 +254,11 @@ module Citrine
         loca_off : Int32,
         loca_len : Int32,
         glyf_off : Int32,
-        glyf_len : Int32
+        glyf_len : Int32,
+        cff_table : FontFormatsExt::ParsedCffTable? = nil
 
-      private def self.parse_sfnt_face(bytes : Bytes, face_index : Int32 = 0) : ParsedTtfFace?
+      private def self.parse_sfnt_face(raw_bytes : Bytes, face_index : Int32 = 0) : ParsedTtfFace?
+        bytes = FontFormatsExt.unwrap_woff_if_needed(raw_bytes)
         return nil if bytes.size < 12
         sfnt_base = 0
         if bytes.size >= 16 && bytes[0] == 116_u8 && bytes[1] == 116_u8 && bytes[2] == 99_u8 && bytes[3] == 102_u8 # "ttcf"
@@ -185,16 +290,31 @@ module Citrine
         cmap_t = tables["cmap"]?
         loca_t = tables["loca"]?
         glyf_t = tables["glyf"]?
-        return nil unless head_t && hhea_t && maxp_t && hmtx_t && cmap_t && loca_t && glyf_t
+        cff_t = tables["CFF "]?
+        return nil unless head_t && hhea_t && maxp_t && hmtx_t && cmap_t
 
         head_off, head_len = head_t
         hhea_off, hhea_len = hhea_t
         maxp_off, maxp_len = maxp_t
         hmtx_off, hmtx_len = hmtx_t
         cmap_off, cmap_len = cmap_t
-        loca_off, loca_len = loca_t
-        glyf_off, glyf_len = glyf_t
         return nil if head_len < 54 || hhea_len < 36 || maxp_len < 6
+
+        loca_off = 0
+        loca_len = 0
+        glyf_off = 0
+        glyf_len = 0
+        parsed_cff : FontFormatsExt::ParsedCffTable? = nil
+
+        if loca_t && glyf_t
+          loca_off, loca_len = loca_t
+          glyf_off, glyf_len = glyf_t
+        elsif cff_t
+          parsed_cff = FontFormatsExt.parse_cff_table(bytes, cff_t[0], cff_t[1])
+          return nil unless parsed_cff && !parsed_cff.not_nil!.charstrings.empty?
+        else
+          return nil
+        end
 
         units_per_em = be_u16(bytes, head_off + 18).to_i
         units_per_em = 1000 if units_per_em <= 0
@@ -204,6 +324,9 @@ module Citrine
         line_gap_fu = be_i16(bytes, hhea_off + 8).to_i
         num_hmetrics = be_u16(bytes, hhea_off + 34).to_i
         num_glyphs = be_u16(bytes, maxp_off + 4).to_i
+        if cff = parsed_cff
+          num_glyphs = ::Math.max(num_glyphs, cff.charstrings.size)
+        end
         return nil if num_glyphs <= 0 || num_hmetrics <= 0
 
         best_sub = select_best_cmap_subtable(bytes, cmap_off, cmap_len)
@@ -225,8 +348,19 @@ module Citrine
           loca_off: loca_off,
           loca_len: loca_len,
           glyf_off: glyf_off,
-          glyf_len: glyf_len
+          glyf_len: glyf_len,
+          cff_table: parsed_cff
         )
+      end
+
+      private def self.extract_face_contours(fc : ParsedTtfFace, gid : Int32) : Array(Array(Tuple(Float64, Float64)))
+        if fc.glyf_len > 0
+          extract_glyph_contours(fc.bytes, fc.loca_off, fc.loca_len, fc.loca_fmt, fc.glyf_off, fc.glyf_len, fc.num_glyphs, gid, 0)
+        elsif cff = fc.cff_table
+          FontFormatsExt.extract_cff_contours(cff, gid)
+        else
+          [] of Array(Tuple(Float64, Float64))
+        end
       end
 
       private def self.select_best_cmap_subtable(b : Bytes, cmap_off : Int32, cmap_len : Int32) : Int32
@@ -260,8 +394,9 @@ module Citrine
         best_sub_off
       end
 
-      # Returns true if the SFNT binary contains PostScript `CFF ` / `CFF2` outlines without a TrueType `glyf` table.
-      def self.cff_only?(bytes : Bytes, face_index : Int32 = 0) : Bool
+      # Returns true if the SFNT / WOFF binary contains PostScript `CFF ` / `CFF2` outlines without a TrueType `glyf` table.
+      def self.cff_only?(raw_bytes : Bytes, face_index : Int32 = 0) : Bool
+        bytes = FontFormatsExt.unwrap_woff_if_needed(raw_bytes)
         return false if bytes.size < 16
         sfnt_base = 0
         if bytes[0, 4] == "ttcf".to_slice
@@ -285,13 +420,39 @@ module Citrine
         has_cff && !has_glyf
       end
 
-      # Detects the native `1x` SFNT `point_size` (`unitsPerEm / pixel_quantum_fu`) of a pixel-grid TrueType font,
+      # Returns true ONLY when an SFNT uses OpenType Variable `CFF2` without `glyf` or `CFF ` v1.
+      def self.cff2_only?(raw_bytes : Bytes, face_index : Int32 = 0) : Bool
+        bytes = FontFormatsExt.unwrap_woff_if_needed(raw_bytes)
+        return false if bytes.size < 16
+        sfnt_base = 0
+        if bytes[0, 4] == "ttcf".to_slice
+          num_fonts = be_u32(bytes, 8).to_i
+          return false if num_fonts <= 0 || 12 + num_fonts * 4 > bytes.size
+          f_idx = face_index.clamp(0, num_fonts - 1)
+          sfnt_base = be_u32(bytes, 12 + f_idx * 4).to_i
+          return false if sfnt_base < 0 || sfnt_base + 12 > bytes.size
+        end
+        num_tables = be_u16(bytes, sfnt_base + 4).to_i
+        return false if num_tables <= 0 || sfnt_base + 12 + num_tables * 16 > bytes.size
+
+        has_glyf_or_cff1 = false
+        has_cff2 = false
+        num_tables.times do |ti|
+          rec = sfnt_base + 12 + ti * 16
+          tag = String.new(bytes[rec, 4])
+          has_glyf_or_cff1 = true if tag == "glyf" || tag == "CFF "
+          has_cff2 = true if tag == "CFF2"
+        end
+        has_cff2 && !has_glyf_or_cff1
+      end
+
+      # Detects the native `1x` SFNT `point_size` (`unitsPerEm / pixel_quantum_fu`) of a pixel-grid TrueType/OpenType/WOFF font,
       # or returns `nil` for smooth scalable vector outline fonts.
       def self.detect_native_pixel_size(bytes : Bytes, face_index : Int32 = 0) : Int32?
         face = parse_sfnt_face(bytes, face_index)
         return nil unless face
         upm = face.units_per_em
-        return nil if upm <= 0 || face.glyf_len <= 0
+        return nil if upm <= 0
 
         on_curve_only = 0
         curved = 0
@@ -299,7 +460,77 @@ module Citrine
         b = face.bytes
         sample_lim = ::Math.min(face.num_glyphs, 180)
 
-        (1...sample_lim).each do |gid|
+        if face.glyf_len <= 0 && (cff = face.cff_table)
+          (1...sample_lim).each do |gid|
+            ctrs = FontFormatsExt.extract_cff_contours(cff, gid)
+            next if ctrs.empty?
+            is_rectilinear = true
+            ctrs.each do |ctr|
+              n = ctr.size
+              next if n < 3
+              run_dir = 0 # 1 = horiz, 2 = vert
+              run_len = 0.0
+              first_dir = 0
+              first_len = 0.0
+              n.times do |pi|
+                x0, y0 = ctr[pi]
+                x1, y1 = ctr[(pi + 1) % n]
+                dx = (x1 - x0).abs
+                dy = (y1 - y0).abs
+                next if dx < 0.05 && dy < 0.05
+                if dx >= 0.5 && dy >= 0.5
+                  is_rectilinear = false
+                  if run_len > 4.0
+                    il = run_len.round.to_i
+                    step_counts[il] = step_counts[il] + 1
+                  end
+                  run_dir = 0
+                  run_len = 0.0
+                else
+                  d = dx >= dy ? 1 : 2
+                  seg_l = dx + dy
+                  if d == run_dir
+                    run_len += seg_l
+                  else
+                    if run_dir != 0
+                      if first_dir == 0
+                        first_dir = run_dir
+                        first_len = run_len
+                      elsif run_len > 4.0
+                        il = run_len.round.to_i
+                        step_counts[il] = step_counts[il] + 1
+                      end
+                    end
+                    run_dir = d
+                    run_len = seg_l
+                  end
+                end
+              end
+              if run_dir != 0
+                if run_dir == first_dir && first_dir != 0
+                  tot_l = (run_len + first_len).round.to_i
+                  step_counts[tot_l] = step_counts[tot_l] + 1 if tot_l > 4
+                else
+                  if first_len > 4.0
+                    il0 = first_len.round.to_i
+                    step_counts[il0] = step_counts[il0] + 1
+                  end
+                  if run_len > 4.0
+                    il1 = run_len.round.to_i
+                    step_counts[il1] = step_counts[il1] + 1
+                  end
+                end
+              end
+            end
+            if is_rectilinear
+              on_curve_only += 1
+            else
+              curved += 1
+            end
+          end
+        end
+
+        (face.glyf_len > 0 ? (1...sample_lim) : (0...0)).each do |gid|
           o0, o1 = glyph_loca_span(b, face.loca_off, face.loca_len, face.loca_fmt, face.glyf_len, face.num_glyphs, gid)
           next if o1 - o0 < 12
           gpos = face.glyf_off + o0
@@ -530,7 +761,7 @@ module Citrine
         gid = lookup_face_glyph(fc, 'H'.ord)
         gid = lookup_face_glyph(fc, 'A'.ord) if gid <= 0
         return (pt * 7) // 10 if gid <= 0
-        ctrs = extract_glyph_contours(fc.bytes, fc.loca_off, fc.loca_len, fc.loca_fmt, fc.glyf_off, fc.glyf_len, fc.num_glyphs, gid, 0)
+        ctrs = extract_face_contours(fc, gid)
         return (pt * 7) // 10 if ctrs.empty?
         scale = pt.to_f64 / fc.units_per_em.to_f64
         min_y = Float64::MAX
@@ -695,7 +926,7 @@ module Citrine
           x_adv = (adv_fu.to_f64 * px_scale).round.to_i
           x_adv = (char_code >= 0x3000 ? ent.point_size : ::Math.max(1, ent.point_size // 2)) if x_adv <= 0
 
-          contours = extract_glyph_contours(fc.bytes, fc.loca_off, fc.loca_len, fc.loca_fmt, fc.glyf_off, fc.glyf_len, fc.num_glyphs, chosen_gid, 0)
+          contours = extract_face_contours(fc, chosen_gid)
           if contours.empty?
             raster_glyphs << RasterizedGlyph.new(char_code, 0, 0, 0, 0, x_adv, Bytes.empty)
             next
@@ -772,8 +1003,8 @@ module Citrine
         {shifted, vis_h, new_base, new_lh}
       end
 
-      # Parses TrueType (`.ttf`) SFNT outlines in pure Crystal (with built-in 5x7 bitmap fallback for
-      # outline-less SFNT stubs) and bakes an anti-aliased 8-bit `PSMT8` GS glyph atlas (`CBF1`).
+      # Parses TrueType/OpenType/WOFF (`.ttf` / `.otf` `glyf` or `CFF ` / `.woff`) outlines in pure Crystal
+      # (with built-in 5x7 bitmap fallback for outline-less SFNT stubs) and bakes an 8-bit `PSMT8` GS glyph atlas (`CBF1`).
       def self.import_ttf(
         bytes : Bytes,
         point_size : Int32 = 16,
@@ -784,75 +1015,20 @@ module Citrine
         normalize_pixel_metrics : Bool = false,
       ) : BitmapFont
         pt = point_size <= 0 ? (detect_native_pixel_size(bytes, 0) || 16).clamp(4, 96) : point_size.clamp(4, 96)
-        return bake_builtin_5x7(name, pt) if bytes.size < 12
+        face = parse_sfnt_face(bytes, 0)
+        return bake_builtin_5x7(name, pt) unless face
 
-        num_tables = be_u16(bytes, 4).to_i
-        return bake_builtin_5x7(name, pt) if num_tables <= 0 || 12 + num_tables * 16 > bytes.size
-
-        tables = {} of String => Tuple(Int32, Int32)
-        num_tables.times do |ti|
-          rec = 12 + ti * 16
-          tag = String.new(bytes[rec, 4])
-          off = be_u32(bytes, rec + 8).to_i
-          len = be_u32(bytes, rec + 12).to_i
-          if off >= 0 && len > 0 && off + len <= bytes.size
-            tables[tag] = {off, len}
-          end
-        end
-
-        head_t = tables["head"]?
-        hhea_t = tables["hhea"]?
-        maxp_t = tables["maxp"]?
-        hmtx_t = tables["hmtx"]?
-        cmap_t = tables["cmap"]?
-        loca_t = tables["loca"]?
-        glyf_t = tables["glyf"]?
-
-        unless head_t && hhea_t && maxp_t && hmtx_t && cmap_t && loca_t && glyf_t
-          return bake_builtin_5x7(name, pt)
-        end
-
-        head_off, head_len = head_t
-        hhea_off, hhea_len = hhea_t
-        maxp_off, maxp_len = maxp_t
-        hmtx_off, hmtx_len = hmtx_t
-        cmap_off, cmap_len = cmap_t
-        loca_off, loca_len = loca_t
-        glyf_off, glyf_len = glyf_t
-
-        return bake_builtin_5x7(name, pt) if head_len < 54 || hhea_len < 36 || maxp_len < 6
-
-        units_per_em = be_u16(bytes, head_off + 18).to_i
-        units_per_em = 1000 if units_per_em <= 0
-        loca_fmt = be_i16(bytes, head_off + 50).to_i
-
-        ascent_fu = be_i16(bytes, hhea_off + 4).to_i
-        descent_fu = be_i16(bytes, hhea_off + 6).to_i
-        line_gap_fu = be_i16(bytes, hhea_off + 8).to_i
-        num_hmetrics = be_u16(bytes, hhea_off + 34).to_i
-        num_glyphs = be_u16(bytes, maxp_off + 4).to_i
-        return bake_builtin_5x7(name, pt) if num_glyphs <= 0 || num_hmetrics <= 0
-
-        px_scale = pt.to_f64 / units_per_em.to_f64
-        ascent_fu = (units_per_em * 0.8).to_i if ascent_fu <= 0
-        baseline_px = (ascent_fu.to_f64 * px_scale).ceil.to_i
-        raw_line_h = ((ascent_fu - descent_fu + line_gap_fu).to_f64 * px_scale).ceil.to_i
+        px_scale = pt.to_f64 / face.units_per_em.to_f64
+        baseline_px = (face.ascent_fu.to_f64 * px_scale).ceil.to_i
+        raw_line_h = ((face.ascent_fu - face.descent_fu + face.line_gap_fu).to_f64 * px_scale).ceil.to_i
         line_height_px = ::Math.max(pt, raw_line_h)
 
         raster_glyphs = Array(RasterizedGlyph).new(95)
         sub_rows = pixel_snap ? 1 : 16
 
         (32..126).each do |char_code|
-          gid = lookup_cmap_glyph(bytes, cmap_off, cmap_len, char_code)
-          if gid <= 0 && char_code >= 97 && char_code <= 122
-            # All-caps display fonts sometimes map only uppercase A..Z
-            gid = lookup_cmap_glyph(bytes, cmap_off, cmap_len, char_code - 32)
-          elsif gid <= 0 && char_code >= 65 && char_code <= 90
-            gid = lookup_cmap_glyph(bytes, cmap_off, cmap_len, char_code + 32)
-          end
-          gid = 0 if gid < 0 || gid >= num_glyphs
-
-          adv_fu, _lsb_fu = read_hmtx(bytes, hmtx_off, hmtx_len, num_hmetrics, gid)
+          gid = lookup_face_glyph(face, char_code)
+          adv_fu, _lsb_fu = read_hmtx(face.bytes, face.hmtx_off, face.hmtx_len, face.num_hmetrics, gid)
           x_adv = (adv_fu.to_f64 * px_scale).round.to_i
           x_adv = ::Math.max(1, pt // 3) if x_adv <= 0
 
@@ -861,7 +1037,7 @@ module Citrine
             next
           end
 
-          contours = extract_glyph_contours(bytes, loca_off, loca_len, loca_fmt, glyf_off, glyf_len, num_glyphs, gid, 0)
+          contours = extract_face_contours(face, gid)
           if contours.empty?
             raster_glyphs << RasterizedGlyph.new(char_code, 0, 0, 0, 0, x_adv, Bytes.empty)
             next
@@ -904,12 +1080,16 @@ module Citrine
         pack_rasterized_glyphs(name, nominal_sz, baseline_px, line_height_px, raster_glyphs)
       end
 
-      # Loads an AngelCode `.fnt` (text or XML) bitmap font file from disk along with its `1..N`
+      # Loads an AngelCode `.fnt` (text, XML, or Binary v3 `"BMF\x03"`) bitmap font file from disk along with its `1..N`
       # companion `.png` / `.bmp` page images into a `BitmapFont` (`CBF1` or multi-page `CBF2`).
       def self.import_fnt_file(fnt_path : String, name : String? = nil) : BitmapFont
-        content = File.read(fnt_path)
         stem = name || File.basename(fnt_path, File.extname(fnt_path))
         base_dir = File.dirname(File.expand_path(fnt_path))
+        raw_bytes = File.read(fnt_path).to_slice
+        if FontFormatsExt.bmfont_binary?(raw_bytes)
+          return FontFormatsExt.import_fnt_binary(raw_bytes, base_dir, stem)
+        end
+        content = String.new(raw_bytes)
 
         page_files = Hash(Int32, String).new
         content.scan(/page\s+id=(\d+)\s+file="([^"]+)"/) do |m|
@@ -934,6 +1114,15 @@ module Citrine
         page_files.each do |pid, rel_f|
           img_abs = File.expand_path(rel_f.gsub('\\', '/'), base_dir)
           img_abs = File.join(base_dir, File.basename(rel_f)) unless File.file?(img_abs)
+          unless File.file?(img_abs)
+            ["#{stem}.png", "#{stem}_#{pid}.png", "#{stem}.bmp", "#{stem}_#{pid}.bmp"].each do |alt|
+              cand = File.join(base_dir, alt)
+              if File.file?(cand)
+                img_abs = cand
+                break
+              end
+            end
+          end
           next unless File.file?(img_abs)
           raw = File.read(img_abs).to_slice
           tex = if raw.size >= 8 && raw[0, 8] == Bytes[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
@@ -952,7 +1141,9 @@ module Citrine
 
         if decoded_pages.size <= 1 && !content.lstrip.starts_with?("<")
           p0 = decoded_pages[0]?
-          return import_fnt(content, stem, p0.try(&.pixels), p0 ? p0.width : 0, p0 ? p0.height : 0)
+          return FontFormatsExt.finalize_bitmap_font_defaults!(
+            import_fnt(content, stem, p0.try(&.pixels), p0 ? p0.width : 0, p0 ? p0.height : 0)
+          )
         end
 
         atlas_w = max_pw > 0 ? next_pow2(max_pw).clamp(64, 1024) : 256
@@ -970,23 +1161,7 @@ module Citrine
 
         decoded_pages.each do |pid, tex|
           next if pid < 0 || pid >= font.pages.size
-          pg_dst = font.pages[pid]
-          rgba = tex.pixels
-          cw = ::Math.min(tex.width, atlas_w)
-          ch = ::Math.min(tex.height, atlas_h)
-          ch.times do |py|
-            cw.times do |px|
-              si = (py * tex.width + px) << 2
-              next if si + 3 >= rgba.size
-              r = rgba[si].to_i
-              g = rgba[si + 1].to_i
-              b = rgba[si + 2].to_i
-              a = rgba[si + 3].to_i
-              lum = (r * 77 + g * 150 + b * 29) >> 8
-              eff_a = a < 255 ? ((a * ::Math.max(lum, a)) // 255) : lum
-              pg_dst[py * atlas_w + px] = eff_a.clamp(0, 255).to_u8
-            end
-          end
+          FontFormatsExt.extract_bitmap_sheet_coverage(tex.pixels, tex.width, tex.height, font.pages[pid], atlas_w)
         end
 
         fw = atlas_w.to_f32
@@ -1020,7 +1195,7 @@ module Citrine
           end
         end
 
-        font
+        FontFormatsExt.finalize_bitmap_font_defaults!(font)
       end
 
       # Parses AngelCode `.fnt` (text) bitmap font descriptor, optionally copying pixel alpha/luma
@@ -1056,23 +1231,7 @@ module Citrine
         font = BitmapFont.new(name, font_sz, atlas_w, atlas_h)
 
         if rgba = page_rgba
-          copy_w = ::Math.min(page_w, atlas_w)
-          copy_h = ::Math.min(page_h, atlas_h)
-          copy_h.times do |py|
-            copy_w.times do |px|
-              si = (py * page_w + px) * 4
-              if si + 3 < rgba.size
-                r = rgba[si].to_i
-                g = rgba[si + 1].to_i
-                b = rgba[si + 2].to_i
-                a = rgba[si + 3].to_i
-                lum = (r * 77 + g * 150 + b * 29) >> 8
-                # Support both white+alpha PNG pages and white-on-black opaque bitmap pages
-                eff_a = a < 255 ? ((a * ::Math.max(lum, a)) // 255) : lum
-                font.atlas_pixels[py * atlas_w + px] = eff_a.clamp(0, 255).to_u8
-              end
-            end
-          end
+          FontFormatsExt.extract_bitmap_sheet_coverage(rgba, page_w, page_h, font.atlas_pixels, atlas_w)
         end
 
         fw = atlas_w.to_f32
