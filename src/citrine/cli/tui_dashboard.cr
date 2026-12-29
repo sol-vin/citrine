@@ -50,7 +50,8 @@ module Citrine
       end
 
       private def render_screen
-        system("clear") || system("cls")
+        STDOUT.print "\e[2J\e[H"
+        STDOUT.flush
 
         # Header Banner
         banner = Opal::Style.new.bold.foreground(:yellow).render(

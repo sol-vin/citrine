@@ -6,6 +6,11 @@ module Citrine
   module CLI
     class TestCommand
       def self.run(args : Array(String))
+        {% if flag?(:wasm32) %}
+          puts "[Citrine Web Studio] Desktop crystal spec / headless PCSX2 test runner executes on desktop hosts."
+          puts "[Citrine Web Studio] Use `citrine inspect <file.cr|BOOT.ELF>` to run in-browser ELF, R5900 delay-slot, and GS GIFtag verification."
+          return
+        {% else %}
         if args.includes?("--headless") || args.includes?("--regression") || args.first? == "regression" || args.first? == "headless"
           run_headless_regression_battery(args)
           return
@@ -107,6 +112,7 @@ module Citrine
         if failed_count > 0
           exit(1)
         end
+        {% end %}
       end
 
       # Runs the automated headless PCSX2 regression suite with active watchdog monitoring

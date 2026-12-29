@@ -11,6 +11,7 @@ require "fluorite/dsl/builder"
 require "fluorite/runner/progress"
 require "fluorite/runner/process_runner"
 require "json"
+require "./embedded_media"
 require "./sound_importer"
 require "./image_importer"
 require "./cas_encoder"
@@ -25,64 +26,13 @@ require "./tscn_importer"
 module Fluorite
   module Probe
     def self.run(target : String) : ProbeResult
-      ffprobe = Fluorite.config.ffprobe_path
-      args = [
-        "-v", "quiet",
-        "-print_format", "json",
-        "-show_format",
-        "-show_streams",
-        "-show_chapters",
-        target,
-      ]
-
-      stdout = IO::Memory.new
-      stderr = IO::Memory.new
-
-      status = Process.run(ffprobe, args, input: Process::Redirect::Close, output: stdout, error: stderr)
-      unless status.success?
-        raise FFprobeError.new("ffprobe failed on '#{target}': #{stderr.to_s}")
+      json_str = Citrine::Importers::EmbeddedMedia.probe_json(target)
+      if json_str.nil? || json_str.strip.empty?
+        raise FFprobeError.new("Embedded media probe failed on '#{target}'")
       end
-
-      json_str = stdout.to_s.strip
-      if json_str.empty?
-        raise FFprobeError.new("ffprobe returned empty output for '#{target}'")
-      end
-
       ProbeResult.from_json(json_str)
     rescue ex : JSON::ParseException
-      raise FFprobeError.new("Failed to parse ffprobe JSON output: #{ex.message}")
-    end
-  end
-
-  module Runner
-    class ProcessRunner
-      def run_async : self
-        ffmpeg = Fluorite.config.ffmpeg_path
-        actual_args = ["-nostdin", "-progress", "pipe:1", "-nostats"] + @args
-        @on_start_handlers.each(&.call(command_string))
-
-        proc = Process.new(
-          ffmpeg,
-          actual_args,
-          input: Process::Redirect::Close,
-          output: Process::Redirect::Pipe,
-          error: Process::Redirect::Pipe
-        )
-        @process = proc
-        @running = true
-
-        spawn do
-          parse_progress_stream(proc.output)
-        rescue
-        end
-
-        spawn do
-          parse_stderr_stream(proc.error)
-        rescue
-        end
-
-        self
-      end
+      raise FFprobeError.new("Failed to parse media probe JSON output: #{ex.message}")
     end
   end
 
@@ -154,54 +104,44 @@ module Citrine
         estimated_lba_start : Int64 = 0_i64
 
       def self.ffmpeg_installed? : Bool
-        Process.find_executable("ffmpeg") != nil
+        EmbeddedMedia.available?
       end
 
       def self.probe(target_path : String) : Fluorite::Probe::ProbeResult
         Fluorite.probe(target_path)
       end
 
-      # Converts any media video input into PS2 IPU-compatible MPEG-2 Program Stream (.pss / .mpg)
-      # Defaults to 15 FPS downsampling to fit within PS2 4x DVD transfer limits (5.28 MB/s)
-      # and IOP DMA buffer limits.
+      # Converts any media video input into PS2 IPU-compatible MPEG-2 Video Stream (.pss / .mpg)
+      # using the statically embedded `libavcodec` MPEG-2 encoder (zero external CLI required).
       def self.convert_video(
         input_path : String,
         output_path : String,
         config : VideoConfig = VideoConfig.new,
         &progress_block : Fluorite::Runner::Progress -> Nil
       ) : Tuple(Process::Status, DvdTrackMetadata?)
-        raise "FFmpeg is not installed or not in PATH." unless ffmpeg_installed?
+        kbps = config.bitrate.downcase.rstrip('k').to_i? || 2000
+        ok = EmbeddedMedia.transcode_mpeg2_m2v(
+          input_path,
+          output_path,
+          config.width,
+          config.height,
+          config.fps,
+          1,
+          kbps
+        )
 
-        cmd = Fluorite.build do
-          overwrite!
-          input(input_path)
-
-          output(output_path) do |outp|
-            # Force MPEG-2 video stream for PS2 IPU
-            outp.video_codec("mpeg2video")
-            outp.video_bitrate(config.bitrate)
-            outp.fps(config.fps)
-            outp.scale(config.width, config.height)
-
-            # Standard GOP size for fast seek and IPU macroblock decoding
-            outp.option("-g", config.fps.to_s)
-            outp.option("-bf", "0") # Disable B-frames for low latency PS2 decoding
-
-            if config.dvd_track
-              # DVD Video Track Trick: sector-aligned MPEG-2 Program Stream (2048-byte sectors)
-              outp.format("dvd")
-              outp.option("-packetsize", "2048")
-              outp.option("-muxrate", config.bitrate)
-            else
-              outp.format("mpeg")
-            end
+        if ok && config.dvd_track && File.exists?(output_path)
+          cur_sz = File.size(output_path)
+          rem = (2048_i64 - (cur_sz % 2048_i64)) % 2048_i64
+          if rem > 0
+            File.open(output_path, "ab") { |f| f.write(Bytes.new(rem.to_i, 0_u8)) }
           end
         end
 
-        status = cmd.run(&progress_block)
+        status = Process::Status[ok ? 0 : 1]
 
         metadata : DvdTrackMetadata? = nil
-        if status.success? && config.dvd_track && File.exists?(output_path)
+        if ok && config.dvd_track && File.exists?(output_path)
           file_size = File.size(output_path)
           sector_count = (file_size + 2047) // 2048
           metadata = DvdTrackMetadata.new(
@@ -214,7 +154,6 @@ module Citrine
             bitrate: config.bitrate
           )
 
-          # Write sector layout track descriptor file (.track_info)
           track_file = "#{output_path}.track_info"
           File.open(track_file, "w") do |f|
             f.puts "# Citrine PS2 DVD Video Track Descriptor"
@@ -254,8 +193,6 @@ module Citrine
         target_max_bytes : UInt64 = 3_950_000_000_u64,
         quality : Symbol = :auto,
       ) : Bool
-        raise "FFmpeg is not installed or not in PATH." unless ffmpeg_installed?
-
         if cvf_version >= 2
           cfg = CvfEncoder::Cvf2EncodeConfig.new(
             width: CvfEncoder.align16_dim(width),
@@ -273,41 +210,35 @@ module Citrine
           return CvfEncoder.encode_cvf2_from_ffmpeg(input_path, output_path, cfg) != nil
         end
 
-        temp_raw = "#{output_path}.tmp_cvf_frames.rgba"
-        temp_wav = "#{output_path}.tmp_cvf_audio.wav"
         frame_bytes = width * height * 4
-
-        vf_filter = "fps=#{fps},scale=#{width}:#{height}:force_original_aspect_ratio=decrease,pad=#{width}:#{height}:(ow-iw)/2:(oh-ih)/2:color=0x000000FF"
-        v_args = ["-nostdin", "-y", "-i", input_path, "-vf", vf_filter, "-f", "rawvideo", "-pix_fmt", "rgba", temp_raw]
-        v_status = Process.run("ffmpeg", v_args, input: Process::Redirect::Close, output: Process::Redirect::Close, error: Process::Redirect::Close)
-        return false unless v_status.success? && File.exists?(temp_raw)
-
-        a_args = ["-nostdin", "-y", "-i", input_path, "-vn", "-acodec", "pcm_s16le", "-ar", audio_rate.to_s, "-ac", "1", temp_wav]
-        a_status = Process.run("ffmpeg", a_args, input: Process::Redirect::Close, output: Process::Redirect::Close, error: Process::Redirect::Close)
-
-        begin
-          raw_video = File.read(temp_raw).to_slice
-          num_frames = raw_video.size // frame_bytes
-          return false if num_frames <= 0
-
-          frames = Array(TextureAsset).new(num_frames)
-          num_frames.times do |fi|
-            slice = raw_video[fi * frame_bytes, frame_bytes]
-            frames << ImageImporter.to_psmt8(TextureAsset.new(width, height, GSColorFormat::PSMCT32, slice))
+        frames = [] of TextureAsset
+        EmbeddedMedia::VideoFrameStream.open(
+          input_path,
+          width: width,
+          height: height,
+          fps_num: ::Math.max(1, fps),
+          fps_den: 1,
+          rgba: true,
+          letterbox: true
+        ) do |vst|
+          frame_buf = Bytes.new(frame_bytes)
+          while vst.read_frame(frame_buf)
+            copy_buf = Bytes.new(frame_bytes)
+            copy_buf.copy_from(frame_buf)
+            frames << ImageImporter.to_psmt8(TextureAsset.new(width, height, GSColorFormat::PSMCT32, copy_buf))
           end
-
-          snd : SoundAsset? = nil
-          if a_status.success? && File.exists?(temp_wav) && File.size(temp_wav) > 44
-            snd = SoundImporter.import_wav(File.read(temp_wav).to_slice)
-          end
-
-          cvf_bytes = CvfEncoder.encode(frames, fps: fps, sound: snd, loop_video: loop_video)
-          File.write(output_path, cvf_bytes)
-          true
-        ensure
-          File.delete(temp_raw) if File.exists?(temp_raw)
-          File.delete(temp_wav) if File.exists?(temp_wav)
         end
+        return false if frames.empty?
+
+        snd : SoundAsset? = nil
+        if pcm_slice = EmbeddedMedia.decode_audio_samples(input_path, sample_rate: audio_rate, channels: 1)
+          snd = SoundAsset.new(audio_rate, 1, 16, pcm_slice.to_a)
+        end
+
+        Dir.mkdir_p(File.dirname(output_path))
+        cvf_bytes = CvfEncoder.encode(frames, fps: fps, sound: snd, loop_video: loop_video)
+        File.write(output_path, cvf_bytes)
+        true
       end
 
       # Converts any audio or video stream into PlayStation 2 Sony SPU2 4-bit ADPCM (.vag)
@@ -316,46 +247,25 @@ module Citrine
         output_path : String,
         config : AudioConfig = AudioConfig.new,
       ) : Bool
-        raise "FFmpeg is not installed or not in PATH." unless ffmpeg_installed?
+        pcm_slice = EmbeddedMedia.decode_audio_samples(
+          input_path,
+          sample_rate: config.sample_rate,
+          channels: config.channels,
+          duration_sec: config.duration_seconds
+        )
+        return false unless pcm_slice && pcm_slice.size > 0
 
-        temp_wav = "#{output_path}.tmp_pcm.wav"
+        sound_asset = SoundAsset.new(config.sample_rate, config.channels.clamp(1, 2), 16, pcm_slice.to_a)
+        vag_name = File.basename(output_path, File.extname(output_path))[0...::Math.min(16, File.basename(output_path, File.extname(output_path)).size)]
+        vag_bytes = SoundImporter.to_vag(sound_asset, vag_name, loop_audio: config.loop_audio)
 
-        # Step 1: Decode/resample source to 16-bit PCM WAV using Fluorite
-        cmd = Fluorite.build do
-          overwrite!
-          input(input_path)
-
-          output(temp_wav) do |outp|
-            outp.no_video
-            outp.audio_codec("pcm_s16le")
-            outp.sample_rate(config.sample_rate)
-            outp.channels(config.channels)
-            if dur = config.duration_seconds
-              outp.option("-t", dur.to_s)
-            end
-          end
-        end
-
-        status = cmd.run
-        return false unless status.success? && File.exists?(temp_wav)
-
-        begin
-          # Step 2: Read PCM WAV and encode into 4-bit SPU2 ADPCM blocks
-          wav_bytes = File.read(temp_wav).to_slice
-          sound_asset = SoundImporter.import_wav(wav_bytes)
-
-          vag_name = File.basename(output_path, File.extname(output_path))[0...16]
-          vag_bytes = SoundImporter.to_vag(sound_asset, vag_name, loop_audio: config.loop_audio)
-
-          File.write(output_path, vag_bytes)
-          true
-        ensure
-          File.delete(temp_wav) if File.exists?(temp_wav)
-        end
+        Dir.mkdir_p(File.dirname(output_path))
+        File.write(output_path, vag_bytes)
+        true
       end
 
       # Converts any audio or video stream into PlayStation 2 Citrine Audio Stream (.cas)
-      # using constant-memory chunked FFmpeg -> SPU2 ADPCM bank streaming.
+      # using constant-memory chunked EmbeddedMedia -> SPU2 ADPCM bank streaming.
       def self.convert_to_cas(
         input_path : String,
         output_path : String,
@@ -364,8 +274,6 @@ module Citrine
         loop_audio : Bool = true,
         sample_rate : Int32? = nil,
       ) : Bool
-        raise "FFmpeg is not installed or not in PATH." unless ffmpeg_installed?
-
         config = CasConfig.new(bitrate: bitrate, channels: channels, loop_audio: loop_audio, sample_rate: sample_rate)
         CasEncoder.encode_from_ffmpeg(
           input_path,
@@ -382,81 +290,55 @@ module Citrine
         output_path : String,
         config : CddaConfig = CddaConfig.new,
       ) : Bool
-        raise "FFmpeg is not installed or not in PATH." unless ffmpeg_installed?
-
-        temp_raw = "#{output_path}.tmp_cdda.raw"
-
-        cmd = Fluorite.build do
-          overwrite!
-          input(input_path)
-
-          output(temp_raw) do |outp|
-            outp.no_video
-            outp.audio_codec("pcm_s16le")
-            outp.sample_rate(config.sample_rate)
-            outp.channels(config.channels)
-            outp.format("s16le")
-            if dur = config.duration_seconds
-              outp.option("-t", dur.to_s)
-            end
-          end
-        end
-
-        status = cmd.run
-        return false unless status.success? && File.exists?(temp_raw)
-
-        begin
-          raw_size = File.size(temp_raw)
-          pad_bytes = (config.sector_size - (raw_size % config.sector_size)) % config.sector_size
+        Dir.mkdir_p(File.dirname(output_path))
+        wrote = false
+        EmbeddedMedia::PcmStreamIO.open(
+          input_path,
+          sample_rate: config.sample_rate,
+          channels: config.channels,
+          duration_sec: config.duration_seconds
+        ) do |pcm_io|
+          raw_size = 0_i64
+          buf = Bytes.new(32_768)
           File.open(output_path, "wb") do |out_f|
-            File.open(temp_raw, "rb") do |in_f|
-              IO.copy(in_f, out_f)
+            while (n = pcm_io.read(buf)) > 0
+              out_f.write(buf[0, n])
+              raw_size += n
             end
-            pad_bytes.times { out_f.write_byte(0_u8) }
+            if raw_size > 0
+              pad_bytes = (config.sector_size.to_i64 - (raw_size % config.sector_size.to_i64)) % config.sector_size.to_i64
+              out_f.write(Bytes.new(pad_bytes.to_i, 0_u8)) if pad_bytes > 0
+              wrote = true
+            end
           end
-          true
-        ensure
-          File.delete(temp_raw) if File.exists?(temp_raw)
         end
+        File.delete(output_path) if !wrote && File.exists?(output_path)
+        wrote
       end
 
-      # Converts any image format (PNG, JPG, BMP, etc.) into PS2 GS Paletted Texture (.cbt)
-      # CLUT8 (8-bit paletted, 256 colors) saves 75% GS VRAM.
-      # CLUT4 (4-bit paletted, 16 colors) saves 87.5% GS VRAM.
+      # Converts any image format (PNG, JPG, BMP, WebP, TGA, GIF) into PS2 GS Paletted Texture (.cbt)
       def self.convert_texture(
         input_path : String,
         output_path : String,
         config : TextureConfig = TextureConfig.new,
       ) : Bool
-        raise "FFmpeg is not installed or not in PATH." unless ffmpeg_installed?
-
-        temp_raw = "#{output_path}.tmp_conv.raw"
         w = config.width || 128
         h = config.height || 128
 
-        # Maintain aspect ratio and pad to exact target dimensions with transparent pixels
-        vf_filter = "scale=#{w}:#{h}:force_original_aspect_ratio=decrease,pad=#{w}:#{h}:(ow-iw)/2:(oh-ih)/2:color=0x00000000"
-        args = ["-nostdin", "-y", "-i", input_path, "-vf", vf_filter, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", temp_raw]
-        status = Process.run("ffmpeg", args, input: Process::Redirect::Close, output: Process::Redirect::Close, error: Process::Redirect::Close)
-        return false unless status.success? && File.exists?(temp_raw)
+        raw_bytes = EmbeddedMedia.decode_image_contain_pad_rgba(input_path, w, h)
+        return false unless raw_bytes && raw_bytes.size >= w * h * 4
 
-        begin
-          raw_bytes = File.read(temp_raw).to_slice
-          tex = TextureAsset.new(w, h, GSColorFormat::PSMCT32, raw_bytes)
+        tex = TextureAsset.new(w, h, GSColorFormat::PSMCT32, raw_bytes)
+        tex_asset = if config.clut_bits == 8
+                      ImageImporter.to_paletted_8bit(tex)
+                    else
+                      tex
+                    end
 
-          # Palettize if 8-bit or 4-bit requested
-          tex_asset = if config.clut_bits == 8
-                        ImageImporter.to_paletted_8bit(tex)
-                      else
-                        tex
-                      end
-
-          cbt_bytes = ImageImporter.export_cbt(tex_asset)
-          File.write(output_path, cbt_bytes)
-          true
-        ensure
-          File.delete(temp_raw) if File.exists?(temp_raw)
-        end
+        Dir.mkdir_p(File.dirname(output_path))
+        cbt_bytes = ImageImporter.export_cbt(tex_asset)
+        File.write(output_path, cbt_bytes)
+        true
       end
 
       # Automatically inspects and converts all assets in a media folder
@@ -550,12 +432,12 @@ module Citrine
         {converted_count, original_total_bytes, optimized_total_bytes}
       end
 
-      # Checks if ffprobe executable is installed and available in PATH
+      # Embedded libavformat probe is always available in-process
       def self.ffprobe_installed? : Bool
-        Process.find_executable("ffprobe") != nil
+        EmbeddedMedia.available?
       end
 
-      # Extracts audio track metadata (track number, title, artist, album, duration) using ffprobe
+      # Extracts audio track metadata (track number, title, artist, album, duration) via EmbeddedMedia
       def self.extract_audio_metadata(input_path : String) : AudioTrackMetadata
         filename = File.basename(input_path)
         default_title = File.basename(input_path, File.extname(input_path))
@@ -564,67 +446,46 @@ module Citrine
         default_album = "Unknown Album"
         default_duration = 0.0_f64
 
-        # Clean title heuristic if filename has track prefix like "01 Overture" or "Artist - Album - 01 Title"
         if md = filename.match(/(?:^|\b|[-_])0*(\d{1,2})\s*[-_.]?\s*(.*?)\.[^.]+$/i)
           default_track = md[1].to_i
           clean_title = md[2].strip
           default_title = clean_title unless clean_title.empty?
         end
 
-        if ffprobe_installed?
-          io = IO::Memory.new
-          err_io = IO::Memory.new
-          proc = Process.new(
-            "ffprobe",
-            ["-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", input_path],
-            input: Process::Redirect::Close,
-            output: io,
-            error: err_io
-          )
-          if proc.wait.success?
-            begin
-              parsed = JSON.parse(io.to_s)
-
-              # Duration
-              if dur_val = parsed.dig?("format", "duration")
-                default_duration = dur_val.as_s.to_f64 rescue 0.0_f64
-              elsif dur_val = parsed.dig?("streams", 0, "duration")
-                default_duration = dur_val.as_s.to_f64 rescue 0.0_f64
-              end
-
-              # Tags (case-insensitive search across format and audio streams)
-              tags_hash = Hash(String, String).new
-              if fmt_tags = parsed.dig?("format", "tags").try(&.as_h?)
-                fmt_tags.each { |k, v| tags_hash[k.to_s.downcase] = v.to_s }
-              end
-              if strm_tags = parsed.dig?("streams", 0, "tags").try(&.as_h?)
-                strm_tags.each { |k, v| tags_hash[k.to_s.downcase] = v.to_s }
-              end
-
-              # Track Number
-              if trk_str = tags_hash["track"]?
-                if md = trk_str.match(/^(\d+)/)
-                  default_track = md[1].to_i
-                end
-              end
-
-              # Title
-              if t = tags_hash["title"]?
-                default_title = t unless t.strip.empty?
-              end
-
-              # Artist
-              if a = tags_hash["artist"]? || tags_hash["album_artist"]?
-                default_artist = a unless a.strip.empty?
-              end
-
-              # Album
-              if alb = tags_hash["album"]?
-                default_album = alb unless alb.strip.empty?
-              end
-            rescue
-              # Ignore JSON parse errors and use filename defaults
+        if parsed = EmbeddedMedia.probe_doc(input_path)
+          begin
+            if dur_val = parsed.dig?("format", "duration")
+              default_duration = dur_val.as_s.to_f64 rescue 0.0_f64
+            elsif dur_val = parsed.dig?("streams", 0, "duration")
+              default_duration = dur_val.as_s.to_f64 rescue 0.0_f64
             end
+
+            tags_hash = Hash(String, String).new
+            if fmt_tags = parsed.dig?("format", "tags").try(&.as_h?)
+              fmt_tags.each { |k, v| tags_hash[k.to_s.downcase] = v.as_s? || v.to_s }
+            end
+            if strm_tags = parsed.dig?("streams", 0, "tags").try(&.as_h?)
+              strm_tags.each { |k, v| tags_hash[k.to_s.downcase] ||= (v.as_s? || v.to_s) }
+            end
+
+            if trk_str = tags_hash["track"]?
+              if md = trk_str.match(/^(\d+)/)
+                default_track = md[1].to_i
+              end
+            end
+
+            if t = tags_hash["title"]?
+              default_title = t unless t.strip.empty?
+            end
+
+            if a = tags_hash["artist"]? || tags_hash["album_artist"]?
+              default_artist = a unless a.strip.empty?
+            end
+
+            if alb = tags_hash["album"]?
+              default_album = alb unless alb.strip.empty?
+            end
+          rescue
           end
         end
 

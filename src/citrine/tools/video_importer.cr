@@ -196,129 +196,116 @@ module Citrine
         subs = [] of SubtitleStreamInfo
         chaps = [] of ChapterInfo
 
-        if Process.find_executable("ffprobe")
-          out_io = IO::Memory.new
-          st = Process.run(
-            "ffprobe",
-            ["-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", "-show_chapters", input_path],
-            input: Process::Redirect::Close,
-            output: out_io,
-            error: Process::Redirect::Close
-          ) rescue nil
-
-          if st && st.success?
-            begin
-              doc = JSON.parse(out_io.to_s)
-              if d_s = doc.dig?("format", "duration").try(&.as_s?)
-                dur = d_s.to_f64? || 0.0_f64
-              end
-              if ftags = doc.dig?("format", "tags").try(&.as_h?)
-                ftags.each do |k, v|
-                  if k.to_s.downcase == "title"
-                    t = (v.as_s? || v.to_s).strip
-                    clean_title = t unless t.empty?
-                  end
-                end
-              end
-
-              sub_ord = 0
-              got_vid = false
-              if streams = doc["streams"]?.try(&.as_a?)
-                streams.each do |s|
-                  ctype = s["codec_type"]?.try(&.as_s?) || ""
-                  sidx = s["index"]?.try(&.as_i?) || 0
-                  cname = (s["codec_name"]?.try(&.as_s?) || "").downcase
-
-                  case ctype
-                  when "video"
-                    disp_pic = s.dig?("disposition", "attached_pic").try(&.as_i?) || 0
-                    next if disp_pic != 0 || got_vid
-                    got_vid = true
-                    vcodec = cname
-                    w = s["width"]?.try(&.as_i?) || w
-                    h = s["height"]?.try(&.as_i?) || h
-
-                    if dur <= 0.0 && (sd = s["duration"]?.try(&.as_s?))
-                      dur = sd.to_f64? || 0.0_f64
-                    end
-
-                    rate_s = s["avg_frame_rate"]?.try(&.as_s?) || s["r_frame_rate"]?.try(&.as_s?) || "24/1"
-                    fnum, fden = parse_rational_fps(rate_s, fallback_num: 24, fallback_den: 1)
-
-                    dar_s = s["display_aspect_ratio"]?.try(&.as_s?) || ""
-                    anum, aden = parse_aspect_ratio(dar_s, w, h)
-                  when "audio"
-                    # Prefer default or first audio stream
-                    is_def = (s.dig?("disposition", "default").try(&.as_i?) || 0) != 0
-                    if !has_aud || is_def
-                      has_aud = true
-                      aud_idx = sidx
-                      aud_codec = cname
-                      if sr_s = s["sample_rate"]?.try(&.as_s?)
-                        aud_sr = sr_s.to_i? || aud_sr
-                      end
-                      aud_ch = s["channels"]?.try(&.as_i?) || aud_ch
-                      if stags = s["tags"]?.try(&.as_h?)
-                        stags.each do |tk, tv|
-                          k_low = tk.to_s.downcase
-                          val_s = (tv.as_s? || tv.to_s).strip
-                          aud_lang = val_s if k_low == "language" && !val_s.empty?
-                          aud_title = val_s if (k_low == "title" || k_low == "name") && !val_s.empty?
-                        end
-                      end
-                    end
-                  when "subtitle"
-                    if SUBTITLE_CODEC_TEXT.includes?(cname)
-                      slang = "und"
-                      stitle = ""
-                      fallback_handler = ""
-                      if stags = s["tags"]?.try(&.as_h?)
-                        stags.each do |tk, tv|
-                          k_low = tk.to_s.downcase
-                          val_s = (tv.as_s? || tv.to_s).strip
-                          next if val_s.empty?
-                          if k_low == "language"
-                            slang = val_s
-                          elsif k_low == "title" || k_low == "name" || k_low.starts_with?("title-")
-                            stitle = val_s if stitle.empty? || k_low == "title"
-                          elsif k_low == "handler_name" && !GENERIC_HANDLER_TITLES.includes?(val_s.downcase)
-                            fallback_handler = val_s
-                          end
-                        end
-                      end
-                      stitle = fallback_handler if stitle.empty? && !fallback_handler.empty?
-                      forced = (s.dig?("disposition", "forced").try(&.as_i?) || 0) != 0
-                      sdh = (s.dig?("disposition", "hearing_impaired").try(&.as_i?) || 0) != 0
-                      subs << SubtitleStreamInfo.new(sidx, sub_ord, cname, slang, stitle, forced, sdh)
-                    end
-                    sub_ord += 1
-                  end
-                end
-              end
-
-              if jchaps = doc["chapters"]?.try(&.as_a?)
-                jchaps.each_with_index do |ch, ci|
-                  st_s = (ch["start_time"]?.try(&.as_s?) || "0").to_f64? || 0.0
-                  en_s = (ch["end_time"]?.try(&.as_s?) || st_s.to_s).to_f64? || st_s
-                  ctitle = "Chapter #{ci + 1}"
-                  if ctags = ch["tags"]?.try(&.as_h?)
-                    ctags.each do |tk, tv|
-                      if tk.to_s.downcase == "title"
-                        ts = (tv.as_s? || tv.to_s).strip
-                        ctitle = ts unless ts.empty?
-                      end
-                    end
-                  end
-                  chaps << ChapterInfo.new(
-                    ci + 1,
-                    (st_s * 1000.0).round.clamp(0.0, UInt32::MAX.to_f64).to_u32,
-                    (en_s * 1000.0).round.clamp(0.0, UInt32::MAX.to_f64).to_u32,
-                    ctitle
-                  )
-                end
-              end
-            rescue
+        if doc = Importers::EmbeddedMedia.probe_doc(input_path)
+          begin
+            if d_s = doc.dig?("format", "duration").try(&.as_s?)
+              dur = d_s.to_f64? || 0.0_f64
             end
+            if ftags = doc.dig?("format", "tags").try(&.as_h?)
+              ftags.each do |k, v|
+                if k.to_s.downcase == "title"
+                  t = (v.as_s? || v.to_s).strip
+                  clean_title = t unless t.empty?
+                end
+              end
+            end
+
+            sub_ord = 0
+            got_vid = false
+            if streams = doc["streams"]?.try(&.as_a?)
+              streams.each do |s|
+                ctype = s["codec_type"]?.try(&.as_s?) || ""
+                sidx = s["index"]?.try(&.as_i?) || 0
+                cname = (s["codec_name"]?.try(&.as_s?) || "").downcase
+
+                case ctype
+                when "video"
+                  disp_pic = s.dig?("disposition", "attached_pic").try(&.as_i?) || 0
+                  next if disp_pic != 0 || got_vid
+                  got_vid = true
+                  vcodec = cname
+                  w = s["width"]?.try(&.as_i?) || w
+                  h = s["height"]?.try(&.as_i?) || h
+
+                  if dur <= 0.0 && (sd = s["duration"]?.try(&.as_s?))
+                    dur = sd.to_f64? || 0.0_f64
+                  end
+
+                  rate_s = s["avg_frame_rate"]?.try(&.as_s?) || s["r_frame_rate"]?.try(&.as_s?) || "24/1"
+                  fnum, fden = parse_rational_fps(rate_s, fallback_num: 24, fallback_den: 1)
+
+                  dar_s = s["display_aspect_ratio"]?.try(&.as_s?) || ""
+                  anum, aden = parse_aspect_ratio(dar_s, w, h)
+                when "audio"
+                  is_def = (s.dig?("disposition", "default").try(&.as_i?) || 0) != 0
+                  if !has_aud || is_def
+                    has_aud = true
+                    aud_idx = sidx
+                    aud_codec = cname
+                    if sr_s = s["sample_rate"]?.try(&.as_s?)
+                      aud_sr = sr_s.to_i? || aud_sr
+                    end
+                    aud_ch = s["channels"]?.try(&.as_i?) || aud_ch
+                    if stags = s["tags"]?.try(&.as_h?)
+                      stags.each do |tk, tv|
+                        k_low = tk.to_s.downcase
+                        val_s = (tv.as_s? || tv.to_s).strip
+                        aud_lang = val_s if k_low == "language" && !val_s.empty?
+                        aud_title = val_s if (k_low == "title" || k_low == "name") && !val_s.empty?
+                      end
+                    end
+                  end
+                when "subtitle"
+                  if SUBTITLE_CODEC_TEXT.includes?(cname)
+                    slang = "und"
+                    stitle = ""
+                    fallback_handler = ""
+                    if stags = s["tags"]?.try(&.as_h?)
+                      stags.each do |tk, tv|
+                        k_low = tk.to_s.downcase
+                        val_s = (tv.as_s? || tv.to_s).strip
+                        next if val_s.empty?
+                        if k_low == "language"
+                          slang = val_s
+                        elsif k_low == "title" || k_low == "name" || k_low.starts_with?("title-")
+                          stitle = val_s if stitle.empty? || k_low == "title"
+                        elsif k_low == "handler_name" && !GENERIC_HANDLER_TITLES.includes?(val_s.downcase)
+                          fallback_handler = val_s
+                        end
+                      end
+                    end
+                    stitle = fallback_handler if stitle.empty? && !fallback_handler.empty?
+                    forced = (s.dig?("disposition", "forced").try(&.as_i?) || 0) != 0
+                    sdh = (s.dig?("disposition", "hearing_impaired").try(&.as_i?) || 0) != 0
+                    subs << SubtitleStreamInfo.new(sidx, sub_ord, cname, slang, stitle, forced, sdh)
+                  end
+                  sub_ord += 1
+                end
+              end
+            end
+
+            if jchaps = doc["chapters"]?.try(&.as_a?)
+              jchaps.each_with_index do |ch, ci|
+                st_s = (ch["start_time"]?.try(&.as_s?) || "0").to_f64? || 0.0
+                en_s = (ch["end_time"]?.try(&.as_s?) || st_s.to_s).to_f64? || st_s
+                ctitle = "Chapter #{ci + 1}"
+                if ctags = ch["tags"]?.try(&.as_h?)
+                  ctags.each do |tk, tv|
+                    if tk.to_s.downcase == "title"
+                      ts = (tv.as_s? || tv.to_s).strip
+                      ctitle = ts unless ts.empty?
+                    end
+                  end
+                end
+                chaps << ChapterInfo.new(
+                  ci + 1,
+                  (st_s * 1000.0).round.clamp(0.0, UInt32::MAX.to_f64).to_u32,
+                  (en_s * 1000.0).round.clamp(0.0, UInt32::MAX.to_f64).to_u32,
+                  ctitle
+                )
+              end
+            end
+          rescue
           end
         end
 
@@ -446,17 +433,8 @@ module Citrine
       def self.extract_subtitles(input_path : String, stream_index : Int32 = -1) : Array(SubtitleCue)
         srt_text = if input_path.downcase.ends_with?(".srt") && File.exists?(input_path)
                      File.read(input_path)
-                   elsif Process.find_executable("ffmpeg")
-                     out_io = IO::Memory.new
-                     args = ["-nostdin", "-v", "error", "-i", input_path]
-                     if stream_index >= 0
-                       args << "-map" << "0:#{stream_index}"
-                     end
-                     args += ["-f", "srt", "pipe:1"]
-                     st = Process.run("ffmpeg", args, input: Process::Redirect::Close, output: out_io, error: Process::Redirect::Close) rescue nil
-                     (st && st.success?) ? out_io.to_s : ""
                    else
-                     ""
+                     Importers::EmbeddedMedia.extract_subtitles_srt(input_path, stream_index)
                    end
         parse_srt(srt_text)
       end
@@ -615,16 +593,11 @@ module Citrine
                      ::Math.min(duration_seconds * 0.35, ::Math.max(0.0, duration_seconds - 0.2))
                    end
 
-        tmp_png = "#{output_cbt_path}.poster_#{Process.pid}_#{Random::Secure.hex(3)}.png"
+        tmp_png = "#{output_cbt_path}.poster_#{Random::Secure.hex(4)}.png"
         begin
-          if Process.find_executable("ffmpeg")
-            Process.run(
-              "ffmpeg",
-              ["-nostdin", "-y", "-v", "error", "-ss", sprintf("%.3f", sample_t), "-i", video_path, "-frames:v", "1", tmp_png],
-              input: Process::Redirect::Close,
-              output: Process::Redirect::Close,
-              error: Process::Redirect::Close
-            ) rescue nil
+          if tup = Importers::EmbeddedMedia.decode_image_rgba(video_path, seek_sec: sample_t)
+            rgba, pw, ph = tup
+            Importers::EmbeddedMedia.encode_png_file(tmp_png, rgba, pw, ph)
           end
           src_img = (File.exists?(tmp_png) && File.size(tmp_png) > 64) ? tmp_png : nil
           TextureImporter.import_cbt(

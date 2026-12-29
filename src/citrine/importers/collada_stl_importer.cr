@@ -1,9 +1,288 @@
-require "xml"
 require "uri"
 require "./mesh_importer"
 
 module Citrine
   module Importers
+    # Pure-Crystal zero-dependency XML DOM node & parser for Collada 1.4 / 1.5 (`.dae`)
+    # so Citrine requires zero `libxml2` C bindings across Desktop and WebAssembly (`wasm32`).
+    class DaeXmlNode
+      getter name : String
+      getter attributes : Hash(String, String)
+      getter children : Array(DaeXmlNode)
+      property next_element : DaeXmlNode? = nil
+      property direct_text : String = ""
+
+      def initialize(@name : String, @attributes = Hash(String, String).new)
+        @children = [] of DaeXmlNode
+      end
+
+      def []?(attr : String) : String?
+        @attributes[attr]?
+      end
+
+      def first_element_child : DaeXmlNode?
+        @children.first?
+      end
+
+      def add_child(child : DaeXmlNode) : Nil
+        if prev = @children.last?
+          prev.next_element = child
+        end
+        @children << child
+      end
+
+      def content : String
+        return @direct_text if @children.empty?
+        String.build do |io|
+          append_content(io)
+        end
+      end
+
+      protected def append_content(io : IO) : Nil
+        io << @direct_text unless @direct_text.empty?
+        @children.each(&.append_content(io))
+      end
+    end
+
+    module DaeXmlParser
+      def self.parse(xml : String) : DaeXmlNode
+        doc = DaeXmlNode.new("#document")
+        stack = [doc]
+        text_bufs = [IO::Memory.new]
+        n = xml.bytesize
+        i = 0
+
+        # Skip UTF-8 BOM if present
+        if n >= 3 && xml.byte_at(0) == 0xEF_u8 && xml.byte_at(1) == 0xBB_u8 && xml.byte_at(2) == 0xBF_u8
+          i = 3
+        end
+
+        while i < n
+          lt = xml.byte_index('<'.ord.to_u8, i)
+          unless lt
+            if i < n
+              decode_entities_into(text_bufs.last, xml.byte_slice(i, n - i))
+            end
+            break
+          end
+
+          if lt > i
+            decode_entities_into(text_bufs.last, xml.byte_slice(i, lt - i))
+          end
+
+          i = lt + 1
+          break if i >= n
+          b0 = xml.byte_at(i)
+
+          if b0 == '!'.ord.to_u8
+            # Comment <!-- ... -->, CDATA <![CDATA[ ... ]]>, or DOCTYPE <!DOCTYPE ...>
+            if i + 3 <= n && xml.byte_slice(i, 3) == "!--"
+              end_c = find_bytes(xml, "-->", i + 3)
+              i = end_c ? (end_c + 3) : n
+            elsif i + 8 <= n && xml.byte_slice(i, 8) == "![CDATA["
+              end_cd = find_bytes(xml, "]]>", i + 8)
+              if end_cd
+                text_bufs.last << xml.byte_slice(i + 8, end_cd - (i + 8))
+                i = end_cd + 3
+              else
+                text_bufs.last << xml.byte_slice(i + 8, n - (i + 8))
+                i = n
+              end
+            else
+              # Skip <!DOCTYPE ...> (including optional internal `[...]` subset)
+              depth = 1
+              i += 1
+              while i < n && depth > 0
+                ch = xml.byte_at(i)
+                if ch == '<'.ord.to_u8
+                  depth += 1
+                elsif ch == '>'.ord.to_u8
+                  depth -= 1
+                end
+                i += 1
+              end
+            end
+          elsif b0 == '?'.ord.to_u8
+            # Processing instruction <?xml ... ?>
+            end_pi = find_bytes(xml, "?>", i + 1)
+            i = end_pi ? (end_pi + 2) : n
+          elsif b0 == '/'.ord.to_u8
+            # Closing tag </tag>
+            gt = xml.byte_index('>'.ord.to_u8, i + 1) || n
+            raw_close = strip_local_name(xml.byte_slice(i + 1, gt - (i + 1)).strip)
+            i = gt < n ? (gt + 1) : n
+
+            while stack.size > 1
+              closed = stack.pop
+              tbuf = text_bufs.pop
+              closed.direct_text = tbuf.to_s
+              break if closed.name == raw_close
+            end
+          else
+            # Opening or self-closing tag <tag attr="val" ...>
+            tag_end, self_closing, local_name, attrs = parse_open_tag(xml, i, n)
+            i = tag_end
+            unless local_name.empty?
+              elem = DaeXmlNode.new(local_name, attrs)
+              stack.last.add_child(elem)
+              unless self_closing
+                stack << elem
+                text_bufs << IO::Memory.new
+              end
+            end
+          end
+        end
+
+        while stack.size > 1
+          closed = stack.pop
+          tbuf = text_bufs.pop
+          closed.direct_text = tbuf.to_s
+        end
+        doc.direct_text = text_bufs.first.to_s
+        doc
+      end
+
+      private def self.find_bytes(haystack : String, needle : String, offset : Int32) : Int32?
+        haystack.byte_index(needle, offset)
+      end
+
+      private def self.strip_local_name(qname : String) : String
+        if colon = qname.rindex(':')
+          qname[(colon + 1)..]
+        else
+          qname
+        end
+      end
+
+      private def self.parse_open_tag(xml : String, start_idx : Int32, n : Int32) : Tuple(Int32, Bool, String, Hash(String, String))
+        i = start_idx
+        while i < n && xml.byte_at(i) <= 32_u8
+          i += 1
+        end
+        name_start = i
+        while i < n
+          b = xml.byte_at(i)
+          break if b <= 32_u8 || b == '/'.ord.to_u8 || b == '>'.ord.to_u8
+          i += 1
+        end
+        local_name = strip_local_name(xml.byte_slice(name_start, i - name_start))
+        attrs = Hash(String, String).new
+        self_closing = false
+
+        while i < n
+          while i < n && xml.byte_at(i) <= 32_u8
+            i += 1
+          end
+          break if i >= n
+          b = xml.byte_at(i)
+          if b == '>'.ord.to_u8
+            i += 1
+            break
+          elsif b == '/'.ord.to_u8
+            self_closing = true
+            i += 1
+            if i < n && xml.byte_at(i) == '>'.ord.to_u8
+              i += 1
+              break
+            end
+            next
+          end
+
+          # Attribute name
+          a_start = i
+          while i < n
+            ab = xml.byte_at(i)
+            break if ab <= 32_u8 || ab == '='.ord.to_u8 || ab == '/'.ord.to_u8 || ab == '>'.ord.to_u8
+            i += 1
+          end
+          attr_name = strip_local_name(xml.byte_slice(a_start, i - a_start))
+          while i < n && xml.byte_at(i) <= 32_u8
+            i += 1
+          end
+          if i < n && xml.byte_at(i) == '='.ord.to_u8
+            i += 1
+            while i < n && xml.byte_at(i) <= 32_u8
+              i += 1
+            end
+            if i < n && (xml.byte_at(i) == '"'.ord.to_u8 || xml.byte_at(i) == '\''.ord.to_u8)
+              q = xml.byte_at(i)
+              i += 1
+              v_start = i
+              q_end = xml.byte_index(q, i) || n
+              raw_val = xml.byte_slice(v_start, q_end - v_start)
+              attrs[attr_name] = decode_entities(raw_val) unless attr_name.empty?
+              i = q_end < n ? (q_end + 1) : n
+            else
+              v_start = i
+              while i < n
+                vb = xml.byte_at(i)
+                break if vb <= 32_u8 || vb == '/'.ord.to_u8 || vb == '>'.ord.to_u8
+                i += 1
+              end
+              attrs[attr_name] = decode_entities(xml.byte_slice(v_start, i - v_start)) unless attr_name.empty?
+            end
+          end
+        end
+
+        {i, self_closing, local_name, attrs}
+      end
+
+      private def self.decode_entities(s : String) : String
+        return s unless s.includes?('&')
+        io = IO::Memory.new(s.bytesize)
+        decode_entities_into(io, s)
+        io.to_s
+      end
+
+      private def self.decode_entities_into(io : IO, s : String) : Nil
+        unless s.includes?('&')
+          io << s
+          return
+        end
+        n = s.bytesize
+        i = 0
+        while i < n
+          amp = s.byte_index('&'.ord.to_u8, i)
+          unless amp
+            io << s.byte_slice(i, n - i)
+            break
+          end
+          io << s.byte_slice(i, amp - i) if amp > i
+          semi = s.byte_index(';'.ord.to_u8, amp + 1)
+          if semi && semi - amp <= 12
+            ent = s.byte_slice(amp + 1, semi - (amp + 1))
+            case ent
+            when "amp"  then io << '&'
+            when "lt"   then io << '<'
+            when "gt"   then io << '>'
+            when "quot" then io << '"'
+            when "apos" then io << '\''
+            else
+              if ent.starts_with?("#x") || ent.starts_with?("#X")
+                if cp = ent[2..].to_i?(16)
+                  io << cp.chr if cp > 0 && cp <= 0x10FFFF
+                else
+                  io << '&' << ent << ';'
+                end
+              elsif ent.starts_with?('#')
+                if cp = ent[1..].to_i?
+                  io << cp.chr if cp > 0 && cp <= 0x10FFFF
+                else
+                  io << '&' << ent << ';'
+                end
+              else
+                io << '&' << ent << ';'
+              end
+            end
+            i = semi + 1
+          else
+            io << '&'
+            i = amp + 1
+          end
+        end
+      end
+    end
+
     # Pure-Crystal Collada 1.4 / 1.5 (`.dae`) 3D Scene & Material Importer.
     module ColladaImporter
       private record DaeEffect,
@@ -23,7 +302,7 @@ module Citrine
         mesh : Mesh
 
       def self.import(xml_content : String, name : String = "dae_model") : Model
-        doc = XML.parse(xml_content)
+        doc = DaeXmlParser.parse(xml_content)
         model = Model.new(name)
         root = doc.first_element_child
         return model unless root
@@ -131,7 +410,7 @@ module Citrine
         end
 
         # 6. <library_nodes> (reusable named node definitions)
-        lib_nodes = Hash(String, XML::Node).new
+        lib_nodes = Hash(String, DaeXmlNode).new
         each_child_elem(root, "library_nodes") do |ln|
           each_child_elem(ln, "node") do |nd|
             if nid = nd["id"]?
@@ -167,7 +446,7 @@ module Citrine
         model
       end
 
-      private def self.each_child_elem(parent : XML::Node, local_name : String, &block : XML::Node -> Nil)
+      private def self.each_child_elem(parent : DaeXmlNode, local_name : String, &block : DaeXmlNode -> Nil)
         child = parent.first_element_child
         while child
           yield child if child.name == local_name
@@ -231,7 +510,7 @@ module Citrine
         out
       end
 
-      private def self.parse_effect(eff_el : XML::Node, images : Hash(String, String)) : DaeEffect
+      private def self.parse_effect(eff_el : DaeXmlNode, images : Hash(String, String)) : DaeEffect
         diffuse = StaticArray[255_u8, 255_u8, 255_u8, 255_u8]
         emissive = StaticArray[0_u8, 0_u8, 0_u8]
         image_id = ""
@@ -365,7 +644,7 @@ module Citrine
         mat
       end
 
-      private def self.parse_geometry_mesh(mesh_el : XML::Node, geo_name : String) : Array(DaePrimTemplate)
+      private def self.parse_geometry_mesh(mesh_el : DaeXmlNode, geo_name : String) : Array(DaePrimTemplate)
         sources = Hash(String, Tuple(Array(Float32), Int32)).new # src_id -> {floats, stride}
         each_child_elem(mesh_el, "source") do |src_el|
           sid = src_el["id"]? || next
@@ -599,11 +878,11 @@ module Citrine
       end
 
       private def self.traverse_dae_node(
-        node_el : XML::Node,
+        node_el : DaeXmlNode,
         parent_mat : StaticArray(Float32, 16),
         geometries : Hash(String, Array(DaePrimTemplate)),
         mat_id_to_idx : Hash(String, Int32),
-        lib_nodes : Hash(String, XML::Node),
+        lib_nodes : Hash(String, DaeXmlNode),
         model : Model,
         visited : Set(String),
         depth : Int32,

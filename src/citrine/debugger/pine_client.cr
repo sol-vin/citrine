@@ -190,15 +190,19 @@ module Citrine
       end
 
       private def transact(payload : Bytes) : Bytes?
-        sock = TCPSocket.new(@host, @slot, connect_timeout: @connect_timeout)
-        begin
-          sock.read_timeout = @io_timeout
-          sock.write_timeout = @io_timeout
-          sock.tcp_nodelay = true
-          transact_on(sock, payload)
-        ensure
-          sock.close rescue nil
-        end
+        {% if flag?(:wasm32) %}
+          nil
+        {% else %}
+          sock = TCPSocket.new(@host, @slot, connect_timeout: @connect_timeout)
+          begin
+            sock.read_timeout = @io_timeout
+            sock.write_timeout = @io_timeout
+            sock.tcp_nodelay = true
+            transact_on(sock, payload)
+          ensure
+            sock.close rescue nil
+          end
+        {% end %}
       rescue
         nil
       end
@@ -213,56 +217,59 @@ module Citrine
         use_read64 : Bool = true,
       ) : Bytes?
         return Bytes.empty if length <= 0
+        {% if flag?(:wasm32) %}
+          return nil
+        {% else %}
+          sock = TCPSocket.new(@host, @slot, connect_timeout: @connect_timeout)
+          begin
+            sock.read_timeout = 8.seconds
+            sock.write_timeout = 8.seconds
+            sock.tcp_nodelay = true
 
-        sock = TCPSocket.new(@host, @slot, connect_timeout: @connect_timeout)
-        begin
-          sock.read_timeout = 8.seconds
-          sock.write_timeout = 8.seconds
-          sock.tcp_nodelay = true
+            out = Bytes.new(length)
+            pos = 0
 
-          out = Bytes.new(length)
-          pos = 0
+            while pos < length
+              chunk_len = ::Math.min(length - pos, chunk_bytes)
+              cur_addr = address &+ pos.to_u32
+              step = (use_read64 && (cur_addr & 7_u32) == 0_u32 && (chunk_len & 7) == 0) ? 8 : 4
+              op = step == 8 ? OP_READ64 : OP_READ32
 
-          while pos < length
-            chunk_len = ::Math.min(length - pos, chunk_bytes)
-            cur_addr = address &+ pos.to_u32
-            step = (use_read64 && (cur_addr & 7_u32) == 0_u32 && (chunk_len & 7) == 0) ? 8 : 4
-            op = step == 8 ? OP_READ64 : OP_READ32
+              if (cur_addr & 3_u32) != 0_u32 || (chunk_len & 3) != 0
+                # Fallback for unaligned tail
+                sub = read_bytes(cur_addr, chunk_len)
+                return nil unless sub
+                out[pos, chunk_len].copy_from(sub)
+                pos += chunk_len
+                next
+              end
 
-            if (cur_addr & 3_u32) != 0_u32 || (chunk_len & 3) != 0
-              # Fallback for unaligned tail
-              sub = read_bytes(cur_addr, chunk_len)
-              return nil unless sub
-              out[pos, chunk_len].copy_from(sub)
+              cmd_count = chunk_len // step
+              req = Bytes.new(cmd_count * 5)
+              k = 0
+              while k < cmd_count
+                off = k * 5
+                req[off] = op
+                IO::ByteFormat::LittleEndian.encode(cur_addr &+ (k * step).to_u32, req[off + 1, 4])
+                k += 1
+              end
+
+              rep = transact_on(sock, req)
+              if rep.nil? && use_read64
+                # Retry this chunk with OP_READ32 if emulator rejects OP_READ64 on region
+                use_read64 = false
+                next
+              end
+              return nil unless rep && rep.size >= chunk_len
+              out[pos, chunk_len].copy_from(rep[0, chunk_len])
               pos += chunk_len
-              next
             end
 
-            cmd_count = chunk_len // step
-            req = Bytes.new(cmd_count * 5)
-            k = 0
-            while k < cmd_count
-              off = k * 5
-              req[off] = op
-              IO::ByteFormat::LittleEndian.encode(cur_addr &+ (k * step).to_u32, req[off + 1, 4])
-              k += 1
-            end
-
-            rep = transact_on(sock, req)
-            if rep.nil? && use_read64
-              # Retry this chunk with OP_READ32 if emulator rejects OP_READ64 on region
-              use_read64 = false
-              next
-            end
-            return nil unless rep && rep.size >= chunk_len
-            out[pos, chunk_len].copy_from(rep[0, chunk_len])
-            pos += chunk_len
+            out
+          ensure
+            sock.close rescue nil
           end
-
-          out
-        ensure
-          sock.close rescue nil
-        end
+        {% end %}
       rescue
         nil
       end
@@ -583,23 +590,28 @@ module Citrine
 
       def start : Bool
         return true if @running
-        srv = TCPServer.new("127.0.0.1", @gdb_port)
-        @server = srv
-        @running = true
-        spawn do
-          while @running
-            begin
-              if accepted = srv.accept?
-                spawn handle_client(accepted)
-              else
-                break
+        {% if flag?(:wasm32) %}
+          false
+        {% else %}
+          srv = TCPServer.new("127.0.0.1", @gdb_port)
+          @server = srv
+          @running = true
+          spawn do
+            while @running
+              begin
+                if accepted = srv.accept?
+                  sock = accepted
+                  spawn { handle_client(sock) }
+                else
+                  break
+                end
+              rescue
+                break unless @running
               end
-            rescue
-              break unless @running
             end
           end
-        end
-        true
+          true
+        {% end %}
       rescue
         false
       end

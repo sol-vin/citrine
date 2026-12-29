@@ -81,78 +81,66 @@ module Citrine
         has_art = false
         alb_artist = ""
 
-        if Process.find_executable("ffprobe")
-          out_io = IO::Memory.new
-          status = Process.run(
-            "ffprobe",
-            ["-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", input_path],
-            input: Process::Redirect::Close,
-            output: out_io,
-            error: Process::Redirect::Close
-          ) rescue nil
-
-          if status && status.success?
-            begin
-              doc = JSON.parse(out_io.to_s)
-              if d_s = doc.dig?("format", "duration").try(&.as_s?)
-                dur = d_s.to_f64? || 0.0_f64
-              end
-
-              tags = Hash(String, String).new
-              if ftags = doc.dig?("format", "tags").try(&.as_h?)
-                ftags.each { |k, v| tags[k.to_s.downcase] = v.as_s? || v.to_s }
-              end
-
-              if streams = doc["streams"]?.try(&.as_a?)
-                streams.each do |st|
-                  ctype = st["codec_type"]?.try(&.as_s?) || ""
-                  if ctype == "audio"
-                    if dur <= 0.0 && (sd = st["duration"]?.try(&.as_s?))
-                      dur = sd.to_f64? || 0.0_f64
-                    end
-                    if s_sr = st["sample_rate"]?.try(&.as_s?)
-                      sr = s_sr.to_i? || sr
-                    end
-                    if s_ch = st["channels"]?.try(&.as_i?)
-                      ch = s_ch
-                    end
-                    if stags = st["tags"]?.try(&.as_h?)
-                      stags.each { |k, v| tags[k.to_s.downcase] ||= (v.as_s? || v.to_s) }
-                    end
-                  elsif ctype == "video"
-                    has_art = true
-                  end
-                end
-              end
-
-              if t = tags["title"]?.try(&.strip)
-                def_title = t unless t.empty?
-              end
-              if aa = (tags["album_artist"]? || tags["albumartist"]?).try(&.strip)
-                alb_artist = aa unless aa.empty?
-              end
-              if a = tags["artist"]?.try(&.strip)
-                def_artist = a unless a.empty?
-              elsif !alb_artist.empty?
-                def_artist = alb_artist
-              end
-              if alb = tags["album"]?.try(&.strip)
-                def_album = alb unless alb.empty?
-              end
-              if trk = (tags["track"]? || tags["tracknumber"]?).try(&.strip)
-                if md = trk.match(/\A0*(\d+)/)
-                  parsed_t = md[1].to_i? || def_track
-                  def_track = parsed_t if parsed_t > 0
-                end
-              end
-              if dsc = (tags["disc"]? || tags["discnumber"]?).try(&.strip)
-                if md = dsc.match(/\A0*(\d+)/)
-                  parsed_d = md[1].to_i? || def_disc
-                  def_disc = parsed_d if parsed_d > 0
-                end
-              end
-            rescue
+        if doc = Importers::EmbeddedMedia.probe_doc(input_path)
+          begin
+            if d_s = doc.dig?("format", "duration").try(&.as_s?)
+              dur = d_s.to_f64? || 0.0_f64
             end
+
+            tags = Hash(String, String).new
+            if ftags = doc.dig?("format", "tags").try(&.as_h?)
+              ftags.each { |k, v| tags[k.to_s.downcase] = v.as_s? || v.to_s }
+            end
+
+            if streams = doc["streams"]?.try(&.as_a?)
+              streams.each do |st|
+                ctype = st["codec_type"]?.try(&.as_s?) || ""
+                if ctype == "audio"
+                  if dur <= 0.0 && (sd = st["duration"]?.try(&.as_s?))
+                    dur = sd.to_f64? || 0.0_f64
+                  end
+                  if s_sr = st["sample_rate"]?.try(&.as_s?)
+                    sr = s_sr.to_i? || sr
+                  end
+                  if s_ch = st["channels"]?.try(&.as_i?)
+                    ch = s_ch
+                  end
+                  if stags = st["tags"]?.try(&.as_h?)
+                    stags.each { |k, v| tags[k.to_s.downcase] ||= (v.as_s? || v.to_s) }
+                  end
+                elsif ctype == "video"
+                  has_art = true
+                end
+              end
+            end
+
+            if t = tags["title"]?.try(&.strip)
+              def_title = t unless t.empty?
+            end
+            if aa = (tags["album_artist"]? || tags["albumartist"]?).try(&.strip)
+              alb_artist = aa unless aa.empty?
+            end
+            if a = tags["artist"]?.try(&.strip)
+              def_artist = a unless a.empty?
+            elsif !alb_artist.empty?
+              def_artist = alb_artist
+            end
+            if alb = tags["album"]?.try(&.strip)
+              def_album = alb unless alb.empty?
+            end
+            if trk = (tags["track"]? || tags["tracknumber"]?).try(&.strip)
+              if md = trk.match(/\A0*(\d+)/)
+                parsed_t = md[1].to_i? || def_track
+                def_track = parsed_t if parsed_t > 0
+              end
+            end
+            if dsc = (tags["disc"]? || tags["discnumber"]?).try(&.strip)
+              if md = dsc.match(/\A0*(\d+)/)
+                parsed_d = md[1].to_i? || def_disc
+                def_disc = parsed_d if parsed_d > 0
+              end
+            end
+          rescue
           end
         end
 
@@ -175,16 +163,8 @@ module Citrine
 
       # Extracts embedded cover art (ID3 APIC / FLAC picture / Vorbis METADATA_BLOCK_PICTURE) to `output_image_path`.
       def self.extract_embedded_cover(audio_path : String, output_image_path : String) : Bool
-        return false unless Process.find_executable("ffmpeg")
-        Dir.mkdir_p(File.dirname(output_image_path))
-        status = Process.run(
-          "ffmpeg",
-          ["-nostdin", "-y", "-v", "error", "-i", audio_path, "-an", "-vcodec", "png", "-frames:v", "1", output_image_path],
-          input: Process::Redirect::Close,
-          output: Process::Redirect::Close,
-          error: Process::Redirect::Close
-        ) rescue nil
-        (status.try(&.success?) == true) && File.exists?(output_image_path) && File.size(output_image_path) > 64
+        Importers::EmbeddedMedia.extract_embedded_cover_png(audio_path, output_image_path) &&
+          File.exists?(output_image_path) && File.size(output_image_path) > 64
       end
 
       # Streams audio directly from `ffmpeg` into a constant-memory PlayStation 2 `.cas` SPU2 ADPCM stream file.

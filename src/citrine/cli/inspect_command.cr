@@ -89,30 +89,11 @@ module Citrine
 
         if sym = disasm_target
           puts "\n=== MIPS R5900 Disassembly (#{sym}, #{disasm_count} instructions) ==="
-          unless Debugger::Radare2Bridge.available?
-            STDERR.puts "  [WARN] radare2 not found in PATH; install radare2 or run 'pwsh scripts/setup-dev.ps1'."
-          else
-            temp_path : String? = nil
-            elf_file_for_r2 = if temp_elf_needed
-                                tp = File.join(Dir.tempdir, "citrine_inspect_#{Process.pid}_#{Random.rand(1000..9999)}.elf")
-                                File.write(tp, elf_bytes)
-                                temp_path = tp
-                                tp
-                              else
-                                target
-                              end
-            begin
-              lines = Debugger::Radare2Bridge.disassemble(elf_file_for_r2, sym, disasm_count)
-              lines.each { |l| puts "  #{l}" }
-              audit = Debugger::Radare2Bridge.audit_delay_slots(elf_file_for_r2, sym, ::Math.max(disasm_count, 40))
-              puts sprintf("\n  Branch Delay Slot Audit: %d branches (%d filled, %d nop)",
-                audit[:branches], audit[:delay_slots_filled], audit[:delay_slots_nop])
-            ensure
-              if tp = temp_path
-                File.delete(tp) rescue nil
-              end
-            end
-          end
+          lines = Debugger::Radare2Bridge.disassemble_bytes(elf_bytes, sym, disasm_count)
+          lines.each { |l| puts "  #{l}" }
+          audit = Debugger::Radare2Bridge.audit_delay_slots_bytes(elf_bytes, sym, ::Math.max(disasm_count, 40))
+          puts sprintf("\n  Branch Delay Slot Audit: %d branches (%d filled, %d nop)",
+            audit[:branches], audit[:delay_slots_filled], audit[:delay_slots_nop])
         end
 
         if report.any?(&.includes?("[FAIL]"))

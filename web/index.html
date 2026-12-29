@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CITRINE STUDIO // SOL.VIN — In-Browser PlayStation 2 Web IDE, Asset Workbench &amp; ISO Builder</title>
+  <meta name="description" content="Write PlayStation 2 games in Crystal, convert 3D models, pan-Unicode fonts, textures, SPU2 audio, and CVF2 video via statically embedded FFmpeg WebAssembly, inspect MIPS R5900 + GS GIFtags, and export bootable PS2 .ISO discs 100% client-side." />
+  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
+  <link rel="icon" type="image/png" sizes="32x32" href="./favicon-32x32.png" />
+  <link rel="icon" type="image/png" sizes="16x16" href="./favicon-16x16.png" />
+  <script src="./coi-serviceworker.js"></script>
+  <script src="./js/palettes_catalog.js"></script>
+  <script src="./js/palette_engine.js"></script>
+  <script>
+    if (window.PaletteEngine) {
+      window.PaletteEngine.initHead(window.SITE_PALETTES);
+    }
+  </script>
+  <link rel="stylesheet" href="./vendor/xterm.css" />
+  <link rel="stylesheet" href="./styles/wavellite.css" />
+  <link rel="stylesheet" href="./styles/studio.css" />
+</head>
+<body>
+  <div class="terminal-container" id="top">
+    <!-- Canonical SOL.VIN Terminal Header -->
+    <header class="terminal-header">
+      <div class="terminal-header-top">
+        <div class="header-left-container">
+          <div id="header-cube-app" title="Spinning 3D Isometric Cube (Left-click: Fast Spin | Right-click: Center)"></div>
+        </div>
+
+        <div class="header-center-brand">
+          <a href="https://sol.vin" class="terminal-logo-link" title="[ SOL.VIN HOME ]" aria-label="[ SOL.VIN HOME ]">
+            <div class="terminal-logo" role="img" aria-label="SOL.VIN Logo"></div>
+          </a>
+          <div class="wavellite-brand-line">
+            <svg class="project-icon-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><path fill="currentColor" d="M116.7 33.8c4.5-6.1 11.7-9.8 19.3-9.8l240 0c7.6 0 14.8 3.6 19.3 9.8l112 152c6.8 9.2 6.1 21.9-1.5 30.4l-232 256c-4.5 5-11 7.9-17.8 7.9s-13.2-2.9-17.8-7.9l-232-256c-7.7-8.5-8.3-21.2-1.5-30.4l112-152z"/></svg>
+            <span>[ CITRINE STUDIO // PLAYSTATION 2 WEBASSEMBLY IDE &amp; ISO MASTERING ]</span>
+          </div>
+        </div>
+
+        <div class="header-right-controls">
+          <div id="header-menu-content" class="header-menu-content">
+            <button
+              id="palette-swap-btn"
+              class="palette-swap-btn"
+              type="button"
+              aria-label="Swap Color Palette"
+              title="Left-click: Next | Right-click: Prev | Left Hold: Palette Selection Menu | Right Hold: Reset Default"
+            >
+              [ PALETTE: <span id="palette-color-preview" class="palette-color-preview">●</span><span id="palette-name-label">Warm Paper (Default)</span> ]
+            </button>
+
+            <div class="header-download-links">
+              <button type="button" id="btn-palette-catalog" class="export-btn" title="Open SOL.VIN 102-Palette Catalog">
+                <span>[ PALETTES ]</span>
+              </button>
+              <button type="button" id="btn-header-docs" class="export-btn" title="Open Unified Citrine SDK &amp; Current Game Documentation Viewer">
+                <span>[ DOCS ]</span>
+              </button>
+              <a href="https://github.com/sol-vin/citrine" target="_blank" rel="noopener" class="export-btn" title="Citrine GitHub Repository">
+                <span>[ GITHUB ]</span>
+              </a>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="terminal-subtitle">
+        <span id="header-terminal-cmd" class="terminal-prompt">citrine iso main.cr -o game.iso --target=mips64r5900el-ps2-elf</span>
+        <span class="header-build-info">
+          <span id="studio-version-label">Citrine PS2 SDK • Embedded FFmpeg 7.1.1 • In-Browser WebAssembly</span>
+          <span id="status-pill" class="header-status-badge status-booting">
+            [ <span class="status-dot"></span><span id="status-text">Booting Citrine WASM…</span> ]
+          </span>
+        </span>
+      </div>
+    </header>
+
+    <!-- Primary Studio Command Bar -->
+    <nav class="nav-bar-container command-bar-container" aria-label="Citrine Studio Controls">
+      <div class="command-toolbar studio-toolbar-wrap">
+        <div class="command-toolbar-group">
+          <div class="solvin-select-wrap" title="Switch Persistent Browser Project (IndexedDB + OPFS)">
+            <select id="sel-projects" class="select-control" aria-label="Select Project"></select>
+          </div>
+          <button id="btn-new-project" class="export-btn" type="button" title="Create a clean PlayStation 2 project">[ + NEW ]</button>
+
+          <button id="btn-compile" class="export-btn export-btn-primary" type="button" title="Compile .cr → .cbc → MIPS R5900 BOOT.ELF &amp; Inspect (Ctrl+Enter)">
+            <span id="btn-compile-label">[ COMPILE .ELF ]</span>
+          </button>
+
+          <button id="btn-build-iso" class="export-btn export-btn-primary" type="button" title="Master &amp; Download Bootable PlayStation 2 .ISO Disc (Ctrl+Shift+B)">
+            <span id="btn-iso-label">[ BUILD &amp; EXPORT PS2 .ISO ]</span>
+          </button>
+
+          <button id="btn-format" class="export-btn" type="button" title="Format current Crystal file (Ctrl+Shift+F)">
+            <span>[ FORMAT ]</span>
+          </button>
+
+          <button id="btn-save-local" class="export-btn hidden" type="button" title="Write workspace files back to the local directory mounted by citrine editor">
+            <span id="btn-save-local-label">[ SAVE TO DISK ]</span>
+          </button>
+        </div>
+
+        <div class="command-toolbar-group">
+          <button id="btn-examples-modal" class="export-btn" type="button" title="Browse All 24 Self-Contained Citrine PS2 SDK Examples">
+            <span id="btn-examples-label">[ EXAMPLES (24) ]</span>
+          </button>
+
+          <button id="btn-mount-extras" class="export-btn hidden" type="button" title="Fetch &amp; Mount Full Album / Extra Showcase Assets into Project">
+            <span id="btn-mount-extras-label">[ + MOUNT FULL PACK ]</span>
+          </button>
+
+          <button id="btn-cc0-modal" class="export-btn" type="button" title="Import Verified CC0-1.0 Public Domain 3D Models, Fonts, Textures, SFX &amp; Music (with Auto-Credits)">
+            <span>[ + CC0 ASSET LIBRARY ]</span>
+          </button>
+
+          <button id="btn-export-zip" class="export-btn" type="button" title="Export entire project (source, assets &amp; CREDITS.txt) as .zip">
+            <span>[ .ZIP ]</span>
+          </button>
+
+          <button id="btn-share" class="export-btn" type="button" title="Encode source workspace into shareable #v1= URL">
+            <span id="btn-share-label">[ SHARE ]</span>
+          </button>
+        </div>
+      </div>
+    </nav>
+
+    <!-- Dual Retro Terminal-Window Split Workspace -->
+    <main id="workspace-split" class="workspace-split">
+      <!-- Left Window: Workspace Tree Explorer + Multi-File CodeMirror 6 Editor -->
+      <section id="editor-window" class="terminal-window pane editor-pane" aria-label="Citrine Workspace &amp; Crystal Editor">
+        <div class="window-header">
+          <h1 class="window-title">
+            WORKSPACE // <span id="project-title-banner">01_hello_world</span> // Crystal Source &amp; PS2 Assets
+          </h1>
+          <div class="window-controls">
+            <button type="button" id="btn-toggle-explorer" class="export-btn mini-btn" title="Toggle Project File Tree">[ TREE ]</button>
+            <button type="button" id="btn-max-editor" class="export-btn mini-btn" title="Maximize Editor Pane">[ MAX ]</button>
+          </div>
+        </div>
+
+        <div class="pane-header">
+          <div id="file-tabs" class="file-tabs" role="tablist"></div>
+          <div class="pane-tools">
+            <button id="btn-add-file" class="export-btn tab-add-btn" type="button" title="Create new .cr / .txt file in workspace">[ + FILE ]</button>
+            <label class="export-btn tab-add-btn wb-file-btn" title="Upload images, 3D models, fonts, audio, video, or .zip into workspace">
+              [ + UPLOAD ]
+              <input id="inp-upload-files" type="file" multiple class="hidden" />
+            </label>
+          </div>
+        </div>
+
+        <div id="editor-body-split" class="editor-body-split">
+          <aside class="explorer-sidebar" aria-label="Project File Explorer">
+            <div class="explorer-header">
+              <span>FILES &amp; ASSETS</span>
+              <div class="explorer-actions">
+                <button type="button" id="btn-tree-cc0" class="export-btn mini-btn" title="Add CC0 Public Domain Asset">+CC0</button>
+              </div>
+            </div>
+            <div id="explorer-tree" class="explorer-tree"></div>
+            <div class="explorer-drop-hint">Drop files / .zip anywhere</div>
+          </aside>
+
+          <div class="editor-code-col">
+            <div id="editor-mount" class="editor-mount"></div>
+          </div>
+        </div>
+
+        <footer class="pane-footer">
+          <span id="cursor-pos">Ln 1, Col 1</span>
+          <span id="entry-indicator">Entry: main.cr</span>
+          <span class="shortcut-hint">[ CTRL+ENTER: COMPILE .ELF | CTRL+SHIFT+B: BUILD .ISO | CTRL+SHIFT+F: FORMAT ]</span>
+        </footer>
+      </section>
+
+      <div id="split-gutter" class="split-gutter" role="separator" aria-orientation="vertical" tabindex="0" title="Drag to resize editor and workbench windows"></div>
+
+      <!-- Right Window: 5 Dedicated PlayStation 2 Production Tabs -->
+      <section id="output-window" class="terminal-window pane output-pane" aria-label="PS2 Asset Workbench, ISO Studio, Docs Viewer, R5900 Inspector and Terminal">
+        <div class="window-header">
+          <h1 class="window-title">
+            EMOTION ENGINE // Inspector, Asset Workbench, Optical Disc, Docs &amp; PTY
+          </h1>
+          <div class="window-controls">
+            <button type="button" id="btn-max-output" class="export-btn mini-btn" title="Maximize Workbench Pane">[ MAX ]</button>
+          </div>
+        </div>
+
+        <div class="pane-header">
+          <div id="studio-panel-tabs" class="panel-tabs" role="tablist">
+            <button class="panel-tab active" data-panel="inspector" role="tab" type="button" title="ELF32, MIPS R5900 + MMI Disassembly, 16 KB SPRAM &amp; GS GIFtags">[ INSPECTOR · R5900 ]</button>
+            <button class="panel-tab" data-panel="workbench" role="tab" type="button" title="Visual PlayStation 2 Asset Workbench (.cbt / .cbm / .cbf / .vag / .cas / .cvf)">[ WORKBENCH ]</button>
+            <button class="panel-tab" data-panel="iso" role="tab" type="button" title="ISO9660 / UDF 1.02 Optical Disc Mastering &amp; LBA Sector Map">[ DISC &amp; ISO ]</button>
+            <button class="panel-tab" data-panel="docs" role="tab" type="button" title="Unified Citrine SDK &amp; Current Game Documentation Viewer">[ DOCS ]</button>
+            <button class="panel-tab" data-panel="terminal" role="tab" type="button" title="Interactive Citrine CLI &amp; Opal TUI Virtual PTY">[ TERMINAL ]</button>
+          </div>
+        </div>
+
+        <div id="progress-strip" class="progress-strip hidden">
+          <div class="progress-info">
+            <span id="progress-stage-label">Working…</span>
+            <span id="progress-detail-label">WebAssembly</span>
+          </div>
+          <div class="progress-track">
+            <div id="progress-bar-fill" class="progress-bar-fill" style="width: 0%"></div>
+          </div>
+        </div>
+
+        <!-- Tab 1: Hardware Inspector (SPRAM / RDRAM / R5900 / .cbc / ELF32 / GIFtag) -->
+        <div id="panel-inspector" class="panel-body active"></div>
+
+        <!-- Tab 2: Visual PS2 Asset Workbench (.cbt / .cbm / .cbf / .vag+.cas / .cvf) -->
+        <div id="panel-workbench" class="panel-body hidden"></div>
+
+        <!-- Tab 3: Disc & ISO9660 / UDF 1.02 Studio -->
+        <div id="panel-iso" class="panel-body hidden"></div>
+
+        <!-- Tab 4: Unified Citrine SDK & Live Current Game Docs Viewer -->
+        <div id="panel-docs" class="panel-body hidden"></div>
+
+        <!-- Tab 5: Interactive xterm.js Citrine CLI & Opal TUI Virtual PTY -->
+        <div id="panel-terminal" class="panel-body panel-terminal-body hidden">
+          <div class="pty-quick-bar">
+            <span>QUICK CLI:</span>
+            <button type="button" class="export-btn mini-btn" data-cli-cmd="help">[ citrine help ]</button>
+            <button type="button" class="export-btn mini-btn" data-cli-cmd="ui">[ citrine ui (Opal TUI) ]</button>
+            <button type="button" class="export-btn mini-btn" data-cli-cmd="compile main.cr">[ compile ]</button>
+            <button type="button" class="export-btn mini-btn" data-cli-cmd="inspect main.cr --gif --disasm main --count 24">[ inspect --disasm ]</button>
+            <button type="button" class="export-btn mini-btn" data-cli-cmd="iso main.cr -o game.iso --map">[ iso --map ]</button>
+            <button type="button" id="btn-clear-term" class="export-btn mini-btn">[ CLEAR ]</button>
+          </div>
+          <div id="terminal-output" class="xterm-host" aria-label="Citrine Virtual PTY Terminal"></div>
+          <form id="pty-cmd-form" class="pty-cmd-input-row">
+            <span>citrine&gt;</span>
+            <input id="pty-cmd-input" type="text" class="pty-cmd-input" placeholder="Run any citrine CLI subcommand (e.g. inspect main.cr --gif, import texture assets/logo.png, ui)…" autocomplete="off" spellcheck="false" />
+            <button type="submit" class="export-btn mini-btn mini-btn-accent">[ RUN CLI ]</button>
+          </form>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Modal 1: All 24 SDK Examples Catalog -->
+  <div id="examples-modal-overlay" class="skill-modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="examples-modal-title">
+    <div class="terminal-window skill-modal-window examples-catalog-window">
+      <div class="window-header window-header-flex">
+        <h1 id="examples-modal-title" class="window-title palette-modal-title">
+          EXAMPLES // All 24 PlayStation 2 SDK Examples // Fundamentals, 3D/VU1, Concurrency, Streaming &amp; Viewers
+        </h1>
+        <div class="window-controls">
+          <button type="button" id="examples-modal-close" class="export-btn mini-btn">[ ✕ CLOSE ]</button>
+        </div>
+      </div>
+      <div class="window-body examples-modal-body">
+        <div class="examples-top-controls">
+          <div id="examples-tier-bar" class="examples-tier-bar" role="tablist"></div>
+          <div class="examples-search-row">
+            <div class="examples-search-wrap">
+              <input id="examples-search-input" type="text" class="examples-search-input" placeholder="Search 24 PlayStation 2 examples by title, subsystem, format, or number…" autocomplete="off" />
+            </div>
+          </div>
+        </div>
+        <div id="examples-catalog-grid" class="cc0-grid"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 2: Curated CC0-1.0 Public Domain Starter Asset Library (with Author Credits) -->
+  <div id="cc0-modal-overlay" class="skill-modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="cc0-modal-title">
+    <div class="terminal-window skill-modal-window examples-catalog-window">
+      <div class="window-header window-header-flex">
+        <h1 id="cc0-modal-title" class="window-title palette-modal-title">
+          CC0-1.0 STARTER ASSET LIBRARY // Public Domain 3D Models, Pan-Unicode Fonts, Textures, Audio &amp; Video
+        </h1>
+        <div class="window-controls">
+          <button type="button" id="cc0-modal-close" class="export-btn mini-btn">[ ✕ CLOSE ]</button>
+        </div>
+      </div>
+      <div class="window-body examples-modal-body">
+        <div class="examples-top-controls">
+          <div id="cc0-cat-bar" class="examples-tier-bar" role="tablist"></div>
+          <div class="examples-search-row">
+            <div class="examples-search-wrap">
+              <input id="cc0-search-input" type="text" class="examples-search-input" placeholder="Filter CC0-1.0 assets by format (.glb, .obj, .fbx, .dae, .stl, .ttf, .otf, .woff, .fnt, .bdf, .png, .ogg, .wav, .webm), author, or pack…" autocomplete="off" />
+            </div>
+          </div>
+        </div>
+        <p class="wb-meta">Adding any asset imports it into your workspace <code>assets/</code> folder and automatically appends the original creator's attribution to <code>CREDITS.txt</code>.</p>
+        <div id="cc0-catalog-grid" class="cc0-grid"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 3: Canonical SOL.VIN 102-Palette Picker -->
+  <div id="palette-picker-modal-overlay" class="skill-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="palette-picker-modal-title">
+    <div class="terminal-window skill-modal-window palette-picker-window">
+      <div class="window-header window-header-flex">
+        <h1 id="palette-picker-modal-title" class="window-title palette-modal-title">
+          THEME // SOL.VIN Palette Selector // 102 Color Palettes
+        </h1>
+        <div class="window-controls">
+          <button type="button" id="palette-picker-modal-close" class="export-btn mini-btn">[ ✕ CLOSE ]</button>
+        </div>
+      </div>
+      <div class="window-body palette-modal-body">
+        <div class="palette-modal-top-bar">
+          <p class="palette-modal-text">Select a theme palette from the SOL.VIN catalog to customize editor, workbench, and terminal chrome:</p>
+          <button id="palette-picker-random-btn" type="button" class="export-btn export-btn-bold-sm">[ RANDOM // Palette ]</button>
+        </div>
+        <div id="palette-picker-grid"></div>
+      </div>
+    </div>
+  </div>
+
+  <svg id="duotone-svg-container" aria-hidden="true">
+    <filter id="palette-duotone-filter" color-interpolation-filters="sRGB">
+      <feColorMatrix id="palette-duotone-matrix" type="matrix" values="0.2126 0.7152 0.0722 0 0  0.2126 0.7152 0.0722 0 0  0.2126 0.7152 0.0722 0 0  0 0 0 1 0"/>
+    </filter>
+  </svg>
+  <div id="palette-hold-spinner" class="palette-hold-spinner hold-click-spinner"><svg width="32" height="32" viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg"><circle cx="16" cy="16" r="14" class="spinner-base" /><circle cx="16" cy="16" r="11.0" class="spinner-track" /><circle cx="16" cy="16" r="11.0" class="spinner-progress" /><circle cx="16" cy="16" r="3.5" class="spinner-dot" /></svg></div>
+
+  <script src="./js/hold_click.js"></script>
+  <script src="./js/cube.js"></script>
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

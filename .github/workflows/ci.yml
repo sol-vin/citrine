@@ -36,29 +36,6 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
 
     steps:
-      - name: Install System Dependencies (Ubuntu)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg
-
-      - name: Install System Dependencies (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          if ! command -v ffmpeg >/dev/null 2>&1; then
-            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install ffmpeg
-          fi
-          ffmpeg -version | head -n 1
-
-      - name: Install System Dependencies (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
-            choco install ffmpeg -y --no-progress
-          }
-          ffmpeg -version | Select-Object -First 1
-
       - name: Checkout Code
         uses: actions/checkout@v4
         with:
@@ -69,6 +46,37 @@ jobs:
         uses: crystal-lang/install-crystal@v1
         with:
           crystal: latest
+
+      - name: Cache Static Embedded FFmpeg Media Archive (libcitrine_media)
+        uses: actions/cache@v4
+        with:
+          path: |
+            c_src/lib
+            ~/.cache/citrine-ffmpeg
+          key: ${{ runner.os }}-citrine-media-ffmpeg711-${{ hashFiles('c_src/citrine_media_bridge.c', 'c_src/citrine_media_bridge.h', 'scripts/build_ffmpeg_static.sh', 'scripts/build_ffmpeg_static.ps1') }}
+          restore-keys: |
+            ${{ runner.os }}-citrine-media-ffmpeg711-
+
+      - name: Build Static Embedded FFmpeg Media Archive (Linux / macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CITRINE_FFMPEG_CACHE="$HOME/.cache/citrine-ffmpeg"
+          if [ "${{ runner.os }}" = "Linux" ] && [ ! -f "c_src/lib/linux-x86_64/libcitrine_media.a" ]; then
+            bash scripts/build_ffmpeg_static.sh linux-x86_64
+          elif [ "${{ runner.os }}" = "macOS" ] && [ ! -f "c_src/lib/macos/libcitrine_media.a" ]; then
+            bash scripts/build_ffmpeg_static.sh macos
+          fi
+
+      - name: Build Static Embedded FFmpeg Media Archive (Windows MSVC)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:CITRINE_FFMPEG_CACHE = "$HOME/.cache/citrine-ffmpeg"
+          if (-not (Test-Path "c_src/lib/windows-x86_64/citrine_media.lib")) {
+            pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build_ffmpeg_static.ps1 -Target windows-x86_64
+          }
 
       - name: Cache Shards
         uses: actions/cache@v4
@@ -276,9 +284,160 @@ jobs:
           path: package/*
           if-no-files-found: error
 
+  build-web:
+    name: Build Citrine Web Studio (WASM + V8 + Browser E2E)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout Code (with Git LFS Media)
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+          fetch-depth: 0
+
+      - name: Resolve WebAssembly Toolchain Manifest
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          CR_REPO=$(awk -F'"' '/repo:/ {print $2; exit}' crystal-toolchain.yml)
+          CR_REF=$(awk -F'"' '/ref:/ {print $2; exit}' crystal-toolchain.yml)
+          BOOT_CR=$(awk -F'"' '/bootstrap_version:/ {print $2; exit}' crystal-toolchain.yml)
+          EMSDK_VER=$(awk -F'"' '/emsdk_version:/ {print $2; exit}' crystal-toolchain.yml)
+          SDK_REPO=$(awk -F'"' '/sdk_release_repo:/ {print $2; exit}' crystal-toolchain.yml)
+          SDK_TAG=$(awk -F'"' '/sdk_release_tag:/ {print $2; exit}' crystal-toolchain.yml)
+          SDK_ASSET=$(awk -F'"' '/sdk_asset_name:/ {print $2; exit}' crystal-toolchain.yml)
+          CR_SHA=$(git ls-remote "https://github.com/${CR_REPO}.git" "refs/heads/${CR_REF}" | awk '{print $1}' | head -n 1)
+          [ -z "$CR_SHA" ] && CR_SHA=$(git ls-remote "https://github.com/${CR_REPO}.git" "${CR_REF}" | awk '{print $1}' | head -n 1)
+          echo "crystal_repo=${CR_REPO}" >> "$GITHUB_OUTPUT"
+          echo "crystal_ref=${CR_REF}" >> "$GITHUB_OUTPUT"
+          echo "crystal_sha=${CR_SHA}" >> "$GITHUB_OUTPUT"
+          echo "bootstrap_version=${BOOT_CR}" >> "$GITHUB_OUTPUT"
+          echo "emsdk_version=${EMSDK_VER}" >> "$GITHUB_OUTPUT"
+          echo "sdk_repo=${SDK_REPO}" >> "$GITHUB_OUTPUT"
+          echo "sdk_tag=${SDK_TAG}" >> "$GITHUB_OUTPUT"
+          echo "sdk_asset=${SDK_ASSET}" >> "$GITHUB_OUTPUT"
+
+      - name: Install Host LLVM 24 & System Build Dependencies
+        id: llvm
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list* 2>/dev/null || true
+          sudo sed -i 's|mirror+file:/etc/apt/apt-mirrors.txt|http://archive.ubuntu.com/ubuntu/|g' /etc/apt/sources.list.d/ubuntu.sources /etc/apt/sources.list 2>/dev/null || true
+          CODENAME=$(lsb_release -cs 2>/dev/null || echo "noble")
+          if ! command -v llvm-config-24 >/dev/null 2>&1; then
+            curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null
+            echo "deb [signed-by=/etc/apt/trusted.gpg.d/apt.llvm.org.asc] http://apt.llvm.org/${CODENAME}/ llvm-toolchain-${CODENAME} main" | sudo tee /etc/apt/sources.list.d/llvm-24.list >/dev/null
+          fi
+          sudo apt-get update -qq
+          sudo apt-get install -qy llvm-24-dev libgc-dev libpcre2-dev libevent-dev libssl-dev libxml2-dev libyaml-dev zlib1g-dev build-essential cmake ninja-build zstd zip unzip
+          echo "llvm_ver=$(llvm-config-24 --version | tr -d '\r\n[:space:]')" >> "$GITHUB_OUTPUT"
+
+      - name: Install Bootstrap Crystal
+        uses: crystal-lang/install-crystal@v1
+        with:
+          crystal: ${{ steps.meta.outputs.bootstrap_version }}
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup & Cache Emscripten SDK
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: ${{ steps.meta.outputs.emsdk_version }}
+          actions-cache-folder: emsdk-cache
+
+      - name: Install Shards
+        run: shards install --ignore-crystal-version
+
+      - name: Cache sol-vin/crystal + Emscripten LLVM 24 + Static FFmpeg WASM
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/citrine/crystal-wasm
+            ~/.cache/citrine/llvm-24-emscripten
+            ~/.cache/citrine/wasm-deps
+            ~/.cache/citrine-ffmpeg-wasm
+            c_src/lib/wasm32-emscripten
+          key: citrine-web-wasm-${{ runner.os }}-${{ steps.meta.outputs.emsdk_version }}-${{ steps.meta.outputs.crystal_sha }}-${{ hashFiles('c_src/citrine_media_bridge.c', 'scripts/build_ffmpeg_static.sh') }}
+          restore-keys: |
+            citrine-web-wasm-${{ runner.os }}-${{ steps.meta.outputs.emsdk_version }}-${{ steps.meta.outputs.crystal_sha }}-
+            citrine-web-wasm-${{ runner.os }}-${{ steps.meta.outputs.emsdk_version }}-
+
+      - name: Restore or Build sol-vin/crystal & LLVM 24 Emscripten SDK
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          CR_CACHE="$HOME/.cache/citrine/crystal-wasm"
+          mkdir -p "$CR_CACHE" "$HOME/.cache/citrine"
+          CR_ASSET="crystal-wasm-linux-x86_64-${{ steps.meta.outputs.crystal_sha }}.tar.zst"
+
+          if [ ! -x "$CR_CACHE/crystal" ] || [ ! -d "$CR_CACHE/src" ]; then
+            if gh release download "${{ steps.meta.outputs.sdk_tag }}" --repo "${{ steps.meta.outputs.sdk_repo }}" --pattern "$CR_ASSET" --dir "$RUNNER_TEMP" --clobber 2>/dev/null; then
+              tar -C "$CR_CACHE" -I zstd -xf "$RUNNER_TEMP/$CR_ASSET"
+              chmod +x "$CR_CACHE/crystal"
+            else
+              git clone --depth 1 --branch "${{ steps.meta.outputs.crystal_ref }}" "https://github.com/${{ steps.meta.outputs.crystal_repo }}.git" "$RUNNER_TEMP/crystal-src"
+              make -C "$RUNNER_TEMP/crystal-src" crystal release=1 LLVM_CONFIG=llvm-config-24 -j"$(nproc)"
+              cp "$RUNNER_TEMP/crystal-src/.build/crystal" "$CR_CACHE/crystal"
+              chmod +x "$CR_CACHE/crystal"
+              cp -r "$RUNNER_TEMP/crystal-src/src" "$CR_CACHE/src"
+              rm -rf "$RUNNER_TEMP/crystal-src"
+            fi
+          fi
+
+          if [ ! -f "$HOME/.cache/citrine/llvm-24-emscripten/lib/libLLVMCore.a" ]; then
+            gh release download "${{ steps.meta.outputs.sdk_tag }}" \
+              --repo "${{ steps.meta.outputs.sdk_repo }}" \
+              --pattern "${{ steps.meta.outputs.sdk_asset }}" \
+              --dir "$RUNNER_TEMP" --clobber
+            tar -C "$HOME/.cache/citrine" -I zstd -xf "$RUNNER_TEMP/${{ steps.meta.outputs.sdk_asset }}"
+          fi
+
+          echo "CRYSTAL_WASM_BIN=$CR_CACHE/crystal" >> "$GITHUB_ENV"
+          echo "CRYSTAL_WASM_PATH=$CR_CACHE/src" >> "$GITHUB_ENV"
+
+      - name: Build Citrine Web Studio (dist/studio & dist/citrine-web.zip)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -n "${EMSDK:-}" ] && [ -d "$EMSDK/upstream/bin" ]; then
+            export PATH="$EMSDK/upstream/bin:$PATH"
+          fi
+          export CITRINE_FFMPEG_CACHE="$HOME/.cache/citrine-ffmpeg-wasm"
+          export CITRINE_LLVM_EMSCRIPTEN_BUILD="$HOME/.cache/citrine/llvm-24-emscripten"
+          export CITRINE_WASM_DEPS="$HOME/.cache/citrine/wasm-deps/nothreads"
+          bash ./scripts/build_web.sh
+
+      - name: Run Zero-CLI Headless V8 WebAssembly Pipeline Spec
+        run: node --expose-gc ./spec/web/wasm_studio_pipeline_spec.mjs
+
+      - name: Run Real Headless Chrome Browser E2E Studio Spec
+        run: node ./spec/web/e2e_browser_spec.mjs
+
+      - name: Upload Citrine Web Release Zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: citrine-web-release
+          path: dist/citrine-web.zip
+          if-no-files-found: error
+
+      - name: Upload Citrine Web Studio Static Site
+        uses: actions/upload-artifact@v4
+        with:
+          name: citrine-web-studio-site
+          path: dist/studio
+          include-hidden-files: true
+          if-no-files-found: error
+
   pages:
-    name: Generate & Deploy Documentation to GitHub Pages
-    needs: test
+    name: Generate & Deploy Documentation + Web Studio to GitHub Pages
+    needs: [test, build-web]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
@@ -292,8 +451,10 @@ jobs:
       - name: Update Apt Repositories
         run: sudo apt-get update
 
-      - name: Checkout Code
+      - name: Checkout Code (with Git LFS)
         uses: actions/checkout@v4
+        with:
+          lfs: true
 
       - name: Install Crystal
         uses: crystal-lang/install-crystal@v1
@@ -308,6 +469,20 @@ jobs:
 
       - name: Generate API Documentation
         run: crystal docs
+
+      - name: Download Citrine Web Studio Static Site into docs/studio/
+        uses: actions/download-artifact@v4
+        with:
+          name: citrine-web-studio-site
+          path: docs/studio
+
+      - name: Inject Launch Web Studio Banner Link into API Docs Index
+        shell: bash
+        run: |
+          touch docs/.nojekyll
+          if [ -f docs/index.html ]; then
+            sed -i 's|<body|<div style="background:#181a22;color:#f5f5f5;padding:8px 16px;font-family:monospace;font-size:13px;display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #333;"><span><strong>CITRINE PS2 SDK</strong> // Documentation &amp; In-Browser WebAssembly IDE</span><a href="./studio/" style="background:#00d084;color:#111;padding:4px 12px;text-decoration:none;font-weight:700;border-radius:3px;">[ LAUNCH CITRINE WEB STUDIO &rarr; ]</a></div><body|' docs/index.html || true
+          fi
 
       - name: Setup GitHub Pages
         uses: actions/configure-pages@v5
@@ -325,7 +500,7 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    needs: test
+    needs: [test, build-web]
     if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main' || github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.publish_release != false)
     runs-on: ubuntu-latest
     permissions:
@@ -338,7 +513,11 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           path: artifacts
+          pattern: citrine-*
           merge-multiple: true
+
+      - name: Remove Site Folder Artifact from Release Binaries
+        run: rm -rf artifacts/index.html artifacts/js artifacts/styles artifacts/vendor artifacts/wasm artifacts/media artifacts/images artifacts/coi-serviceworker.js artifacts/*.png 2>/dev/null || true
 
       - name: Determine Release Tag & Title
         id: release_info

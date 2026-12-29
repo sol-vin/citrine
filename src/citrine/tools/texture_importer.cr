@@ -172,26 +172,27 @@ module Citrine
         seed : UInt32,
       ) : Bytes
         expected = w * h * 4
-        if (ip = input_path) && File.file?(ip) && Process.find_executable("ffmpeg")
-          sflag = nearest ? "neighbor" : "lanczos"
-          vf = if crop_square
-                 "format=rgba,scale=#{w}:#{h}:force_original_aspect_ratio=increase:flags=#{sflag},crop=#{w}:#{h}"
-               else
-                 "format=rgba,scale=#{w}:#{h}:force_original_aspect_ratio=decrease:flags=#{sflag},pad=#{w}:#{h}:(ow-iw)/2:(oh-ih)/2:color=0x121216FF"
-               end
-          out_io = IO::Memory.new(expected)
-          status = Process.run(
-            "ffmpeg",
-            ["-nostdin", "-v", "error", "-i", ip, "-vf", vf, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"],
-            input: Process::Redirect::Close,
-            output: out_io,
-            error: Process::Redirect::Close
-          ) rescue nil
-          raw = out_io.to_slice
-          if status && status.success? && raw.size >= expected
-            res_buf = Bytes.new(expected)
-            res_buf.copy_from(raw[0, expected])
-            return res_buf
+        if (ip = input_path) && File.file?(ip)
+          scale_algo = nearest ? Importers::EmbeddedMedia::ScaleAlgo::Point : Importers::EmbeddedMedia::ScaleAlgo::Lanczos
+          decoded = if crop_square
+                      Importers::EmbeddedMedia.decode_image_rgba(
+                        ip,
+                        target_w: w,
+                        target_h: h,
+                        scale: scale_algo,
+                        crop_square: true
+                      ).try(&.[0])
+                    else
+                      Importers::EmbeddedMedia.decode_image_contain_pad_rgba(
+                        ip,
+                        w,
+                        h,
+                        scale: scale_algo,
+                        pad_rgba: StaticArray[0x12_u8, 0x12_u8, 0x16_u8, 0xFF_u8]
+                      )
+                    end
+          if decoded && decoded.size >= expected
+            return decoded[0, expected]
           end
         end
 

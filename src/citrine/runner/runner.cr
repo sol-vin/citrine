@@ -27,7 +27,9 @@ module Citrine
     end
 
     def kill_running_pcsx2
-      {% if flag?(:windows) %}
+      {% if flag?(:wasm32) %}
+        return
+      {% elsif flag?(:windows) %}
         Process.run("taskkill", ["/F", "/IM", "pcsx2-qt.exe", "/T"], output: Process::Redirect::Close, error: Process::Redirect::Close) rescue nil
         Process.run("taskkill", ["/F", "/IM", "pcsx2.exe", "/T"], output: Process::Redirect::Close, error: Process::Redirect::Close) rescue nil
       {% else %}
@@ -43,26 +45,30 @@ module Citrine
     end
 
     def find_pcsx2 : String?
-      if found = Debugger::Pcsx2Bridge.new.find_pcsx2_executable
-        return found
-      end
+      {% if flag?(:wasm32) %}
+        return nil
+      {% else %}
+        if found = Debugger::Pcsx2Bridge.new.find_pcsx2_executable
+          return found
+        end
 
-      # Fallback search paths on Windows, Linux, and macOS
-      candidates = [
-        "C:\\SolVinCache\\tools\\pcsx2\\pcsx2-qt.exe",
-        "C:\\Program Files\\PCSX2\\pcsx2-qt.exe",
-        "C:\\Program Files (x86)\\PCSX2\\pcsx2.exe",
-        "#{ENV["LOCALAPPDATA"]? || ""}\\Programs\\PCSX2\\pcsx2-qt.exe",
-        "/usr/bin/pcsx2",
-        "/usr/bin/pcsx2-qt",
-        "/Applications/PCSX2.app/Contents/MacOS/PCSX2",
-      ]
+        # Fallback search paths on Windows, Linux, and macOS
+        candidates = [
+          "C:\\SolVinCache\\tools\\pcsx2\\pcsx2-qt.exe",
+          "C:\\Program Files\\PCSX2\\pcsx2-qt.exe",
+          "C:\\Program Files (x86)\\PCSX2\\pcsx2.exe",
+          "#{ENV["LOCALAPPDATA"]? || ""}\\Programs\\PCSX2\\pcsx2-qt.exe",
+          "/usr/bin/pcsx2",
+          "/usr/bin/pcsx2-qt",
+          "/Applications/PCSX2.app/Contents/MacOS/PCSX2",
+        ]
 
-      candidates.each do |c|
-        return c if File.exists?(c)
-      end
+        candidates.each do |c|
+          return c if File.exists?(c)
+        end
 
-      nil
+        nil
+      {% end %}
     end
 
     def compile_game(source_path : String, output_cbc_path : String, release : Bool = false) : BytecodeCompiler
@@ -373,36 +379,41 @@ module Citrine
         puts "[Citrine] Success: #{output_iso} generated (#{File.size(output_iso)} bytes)."
       end
 
-      pcsx2 = @pcsx2_path
-      if pcsx2
-        Debugger::Pcsx2Bridge.new.ensure_logging_configured rescue nil
-        abs_iso = File.expand_path(output_iso).gsub('/', '\\')
-        launch_target = abs_iso
+      {% if flag?(:wasm32) %}
+        puts "[Citrine Web Studio] Bootable PlayStation 2 disc image ready at #{output_iso} (#{File.size(output_iso)} bytes)."
+        puts "[Citrine Web Studio] Export via [ DISC & ISO STUDIO ] to boot in PCSX2 or on PS2 hardware."
+      {% else %}
+        pcsx2 = @pcsx2_path
+        if pcsx2
+          Debugger::Pcsx2Bridge.new.ensure_logging_configured rescue nil
+          abs_iso = File.expand_path(output_iso).gsub('/', '\\')
+          launch_target = abs_iso
 
-        puts "[Citrine] Launching PCSX2 with #{launch_target}..."
-        args = [] of String
-        if File.exists?(File.join(File.dirname(pcsx2), "portable.ini"))
-          args << "-portable"
-        end
-        args << "-fastboot"
-        args << "-earlyconsolelog"
-        args << "-batch" if batch_mode
-        args << "--"
-        args << launch_target
-        if batch_mode
-          proc = Process.new(pcsx2, args)
-          proc.wait
-        else
-          proc = Process.new(pcsx2, args, input: Process::Redirect::Inherit)
-          puts "[Citrine] PCSX2 process running. (Close PCSX2 or press Ctrl+C to exit)..."
-          while !proc.terminated?
-            sleep 0.1.seconds
+          puts "[Citrine] Launching PCSX2 with #{launch_target}..."
+          args = [] of String
+          if File.exists?(File.join(File.dirname(pcsx2), "portable.ini"))
+            args << "-portable"
           end
+          args << "-fastboot"
+          args << "-earlyconsolelog"
+          args << "-batch" if batch_mode
+          args << "--"
+          args << launch_target
+          if batch_mode
+            proc = Process.new(pcsx2, args)
+            proc.wait
+          else
+            proc = Process.new(pcsx2, args, input: Process::Redirect::Inherit)
+            puts "[Citrine] PCSX2 process running. (Close PCSX2 or press Ctrl+C to exit)..."
+            while !proc.terminated?
+              sleep 0.1.seconds
+            end
+          end
+        else
+          puts "[Citrine] PCSX2 not found in standard paths. Disc image ready at #{output_iso}."
+          puts "[Citrine] Set PCSX2_PATH or open #{output_iso} manually in PCSX2."
         end
-      else
-        puts "[Citrine] PCSX2 not found in standard paths. Disc image ready at #{output_iso}."
-        puts "[Citrine] Set PCSX2_PATH or open #{output_iso} manually in PCSX2."
-      end
+      {% end %}
     end
 
     def run_host_simulator(source_path : String, host_dir : String = ".")
@@ -411,12 +422,16 @@ module Citrine
         compile_game(source_path, output_cbc)
       end
 
-      if File.exists?(@host_runner_path)
-        puts "[Citrine] Starting Citrine Host Simulator (#{@host_runner_path})..."
-        Process.run(@host_runner_path, [output_cbc])
-      else
-        puts "[Citrine] Host runner binary not found at #{@host_runner_path}."
-      end
+      {% if flag?(:wasm32) %}
+        puts "[Citrine Web Studio] Host simulator requires a desktop native binary."
+      {% else %}
+        if File.exists?(@host_runner_path)
+          puts "[Citrine] Starting Citrine Host Simulator (#{@host_runner_path})..."
+          Process.run(@host_runner_path, [output_cbc])
+        else
+          puts "[Citrine] Host runner binary not found at #{@host_runner_path}."
+        end
+      {% end %}
     end
 
     def watch_and_reload(source_path : String, host_dir : String = ".")

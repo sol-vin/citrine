@@ -1,5 +1,6 @@
 require "io/memory"
 require "json"
+require "./embedded_media"
 require "./image_importer"
 require "./sound_importer"
 require "./cas_encoder"
@@ -865,7 +866,7 @@ module Citrine
         config : Cvf2EncodeConfig = Cvf2EncodeConfig.new,
         &progress : (Int32, Int32) -> Nil
       ) : Cvf2Header?
-        return nil unless Process.find_executable("ffmpeg")
+        return nil unless File.exists?(input_path)
         w = align16_dim(config.width)
         h = align16_dim(config.height)
         fnum = ::Math.max(1, config.fps_num)
@@ -924,92 +925,98 @@ module Citrine
           index_sectors = ((max_keyframes * 16 + SECTOR_SIZE - 1) // SECTOR_SIZE).clamp(1, 65535)
           data_start_sec = 1_u32 + index_sectors.to_u32
 
-          use_parallel = config.workers > 1 && total_dur_sec >= 30.0 && config.worker_exe != nil && File.exists?(config.worker_exe.not_nil!)
+          use_parallel = {% if flag?(:wasm32) %}
+                           false
+                         {% else %}
+                           config.workers > 1 && total_dur_sec >= 30.0 && config.worker_exe != nil && File.exists?(config.worker_exe.not_nil!)
+                         {% end %}
 
           if use_parallel
-            # Parallel GOP-aligned segment encoding across multiple `--release` worker processes!
-            wexe = config.worker_exe.not_nil!
-            gops_per_seg = ::Math.max(8, ((est_total_frames // gop) + config.workers * 2 - 1) // (config.workers * 2))
-            frames_per_seg = gops_per_seg * gop
-            num_segs = (est_total_frames + frames_per_seg - 1) // frames_per_seg
+            {% unless flag?(:wasm32) %}
+              # Parallel GOP-aligned segment encoding across multiple `--release` worker processes!
+              wexe = config.worker_exe.not_nil!
+              gops_per_seg = ::Math.max(8, ((est_total_frames // gop) + config.workers * 2 - 1) // (config.workers * 2))
+              frames_per_seg = gops_per_seg * gop
+              num_segs = (est_total_frames + frames_per_seg - 1) // frames_per_seg
 
-            seg_specs = Array(Tuple(Int32, Float64, Int32, UInt64, String)).new(num_segs)
-            num_segs.times do |si|
-              sf_start = si * frames_per_seg
-              sf_count = (si == num_segs - 1) ? (est_total_frames + 120 - sf_start) : frames_per_seg
-              s_time = config.start_sec + (sf_start.to_f64 * fden.to_f64 / fnum.to_f64)
-              seg_budget = ((target_vid_bytes.to_f64 * sf_count.to_f64) / ::Math.max(1, est_total_frames).to_f64).round.to_u64
-              s_file = "#{output_path}.vseg#{sprintf("%03d", si)}_#{uid}.bin"
-              seg_files << s_file
-              seg_specs << {si, s_time, sf_count, seg_budget, s_file}
-            end
-
-            jobs = ::Math.min(config.workers, seg_specs.size)
-            cursor = 0
-            done_segs = 0
-            active = [] of Tuple(Int32, Process)
-
-            while cursor < seg_specs.size || !active.empty?
-              while cursor < seg_specs.size && active.size < jobs
-                si, stime, scnt, sbud, sfile = seg_specs[cursor]
-                cursor += 1
-                max_t = config.duration_sec ? ::Math.max(0.1, (config.start_sec + config.duration_sec.not_nil!) - stime) : 0.0
-                w_args = [
-                  "cvf2_seg_worker",
-                  input_path,
-                  sfile,
-                  w.to_s,
-                  h.to_s,
-                  fnum.to_s,
-                  fden.to_s,
-                  gop.to_s,
-                  base_q.to_s,
-                  (config.dither ? "1" : "0"),
-                  sprintf("%.6f", stime),
-                  scnt.to_s,
-                  sbud.to_s,
-                  sprintf("%.6f", max_t),
-                ]
-                proc = Process.new(
-                  wexe,
-                  w_args,
-                  input: Process::Redirect::Close,
-                  output: Process::Redirect::Close,
-                  error: Process::Redirect::Close
-                )
-                active << {si, proc}
+              seg_specs = Array(Tuple(Int32, Float64, Int32, UInt64, String)).new(num_segs)
+              num_segs.times do |si|
+                sf_start = si * frames_per_seg
+                sf_count = (si == num_segs - 1) ? (est_total_frames + 120 - sf_start) : frames_per_seg
+                s_time = config.start_sec + (sf_start.to_f64 * fden.to_f64 / fnum.to_f64)
+                seg_budget = ((target_vid_bytes.to_f64 * sf_count.to_f64) / ::Math.max(1, est_total_frames).to_f64).round.to_u64
+                s_file = "#{output_path}.vseg#{sprintf("%03d", si)}_#{uid}.bin"
+                seg_files << s_file
+                seg_specs << {si, s_time, sf_count, seg_budget, s_file}
               end
 
-              unless active.empty?
-                si, proc = active.shift
-                st = proc.wait
-                _, stime, scnt, sbud, sfile = seg_specs[si]
-                unless st.success? && File.exists?(sfile) && File.size(sfile) >= 4
+              jobs = ::Math.min(config.workers, seg_specs.size)
+              cursor = 0
+              done_segs = 0
+              active = [] of Tuple(Int32, Process)
+
+              while cursor < seg_specs.size || !active.empty?
+                while cursor < seg_specs.size && active.size < jobs
+                  si, stime, scnt, sbud, sfile = seg_specs[cursor]
+                  cursor += 1
                   max_t = config.duration_sec ? ::Math.max(0.1, (config.start_sec + config.duration_sec.not_nil!) - stime) : 0.0
-                  ok_retry = encode_segment_to_vseg(
-                    input_path, sfile, w, h, fnum, fden, gop, base_q, config.dither, stime, scnt, sbud, max_t
+                  w_args = [
+                    "cvf2_seg_worker",
+                    input_path,
+                    sfile,
+                    w.to_s,
+                    h.to_s,
+                    fnum.to_s,
+                    fden.to_s,
+                    gop.to_s,
+                    base_q.to_s,
+                    (config.dither ? "1" : "0"),
+                    sprintf("%.6f", stime),
+                    scnt.to_s,
+                    sbud.to_s,
+                    sprintf("%.6f", max_t),
+                  ]
+                  proc = Process.new(
+                    wexe,
+                    w_args,
+                    input: Process::Redirect::Close,
+                    output: Process::Redirect::Close,
+                    error: Process::Redirect::Close
                   )
-                  return nil unless ok_retry
+                  active << {si, proc}
                 end
-                done_segs += 1
-                progress.call(::Math.min(est_total_frames, done_segs * frames_per_seg), est_total_frames)
-              end
-            end
 
-            # Count exact total encoded frames across all `.vseg` segment headers
-            actual_total_frames = 0
-            seg_files.each do |sf|
-              File.open(sf, "rb") do |f|
-                actual_total_frames += f.read_bytes(UInt32, IO::ByteFormat::LittleEndian).to_i
+                unless active.empty?
+                  si, proc = active.shift
+                  st = proc.wait
+                  _, stime, scnt, sbud, sfile = seg_specs[si]
+                  unless st.success? && File.exists?(sfile) && File.size(sfile) >= 4
+                    max_t = config.duration_sec ? ::Math.max(0.1, (config.start_sec + config.duration_sec.not_nil!) - stime) : 0.0
+                    ok_retry = encode_segment_to_vseg(
+                      input_path, sfile, w, h, fnum, fden, gop, base_q, config.dither, stime, scnt, sbud, max_t
+                    )
+                    return nil unless ok_retry
+                  end
+                  done_segs += 1
+                  progress.call(::Math.min(est_total_frames, done_segs * frames_per_seg), est_total_frames)
+                end
               end
-            end
-            return nil if actual_total_frames <= 0
 
-            final_hdr = mux_vseg_files_to_cvf2(
-              tmp_out, seg_files, tmp_aud_l, tmp_aud_r,
-              w, h, fnum, fden, gop, aud_sr, aud_ch, total_quads,
-              actual_total_frames, data_start_sec, config
-            )
+              # Count exact total encoded frames across all `.vseg` segment headers
+              actual_total_frames = 0
+              seg_files.each do |sf|
+                File.open(sf, "rb") do |f|
+                  actual_total_frames += f.read_bytes(UInt32, IO::ByteFormat::LittleEndian).to_i
+                end
+              end
+              return nil if actual_total_frames <= 0
+
+              final_hdr = mux_vseg_files_to_cvf2(
+                tmp_out, seg_files, tmp_aud_l, tmp_aud_r,
+                w, h, fnum, fden, gop, aud_sr, aud_ch, total_quads,
+                actual_total_frames, data_start_sec, config
+              )
+            {% end %}
           else
             # Single-process constant-memory streaming FFmpeg -> `.vseg` -> mux
             single_vseg = "#{output_path}.vseg_all_#{uid}.bin"
@@ -1075,7 +1082,7 @@ module Citrine
         encode_segment_to_vseg(input_p, out_vseg, w, h, fnum, fden, gop, base_q, dither, start_sec, max_frames, budget, max_dur)
       end
 
-      # Streams raw `rgb24` frames from `ffmpeg` into a compact `.vseg` segment file (`u32 frame_count`, then `[u8 is_kf, u32 len, payload]...`).
+      # Streams raw `rgb24` frames directly from `EmbeddedMedia::VideoFrameStream` into a compact `.vseg` segment file.
       def self.encode_segment_to_vseg(
         input_path : String,
         out_vseg_path : String,
@@ -1093,20 +1100,6 @@ module Citrine
         est_frames_hint : Int32 = 0,
         &on_frame : Int32 -> Nil
       ) : Bool
-        vf = "fps=#{fnum}/#{fden},scale=#{w}:#{h}:force_original_aspect_ratio=decrease:flags=bicubic,pad=#{w}:#{h}:(ow-iw)/2:(oh-ih)/2:color=0x000000"
-        args = ["-nostdin", "-v", "error"]
-        if start_sec > 0.001
-          args << "-ss" << sprintf("%.6f", start_sec)
-        end
-        args << "-i" << input_path
-        if max_dur_sec > 0.001
-          args << "-t" << sprintf("%.6f", max_dur_sec)
-        end
-        if max_frames > 0
-          args << "-frames:v" << max_frames.to_s
-        end
-        args += ["-an", "-sn", "-vf", vf, "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]
-
         rgb_buf = Bytes.new(w * h * 3)
         src_u16 = Slice(UInt16).new(w * h, 0x8000_u16)
         recon_u16 = Slice(UInt16).new(w * h, 0x8000_u16)
@@ -1124,53 +1117,60 @@ module Citrine
         written_vid_bytes = 0_u64
         encoded_frames = 0
 
-        proc = Process.new(
-          "ffmpeg",
-          args,
-          input: Process::Redirect::Close,
-          output: Process::Redirect::Pipe,
-          error: Process::Redirect::Close
+        vst = EmbeddedMedia::VideoFrameStream.open(
+          input_path,
+          width: w,
+          height: h,
+          fps_num: fnum,
+          fps_den: fden,
+          rgba: false,
+          letterbox: true,
+          scale: EmbeddedMedia::ScaleAlgo::Bicubic,
+          start_sec: start_sec,
+          duration_sec: max_dur_sec
         )
+        return false unless vst
 
-        File.open(out_vseg_path, "wb+") do |out_f|
-          out_f.write_bytes(0_u32, IO::ByteFormat::LittleEndian) # placeholder frame_count
+        begin
+          File.open(out_vseg_path, "wb+") do |out_f|
+            out_f.write_bytes(0_u32, IO::ByteFormat::LittleEndian) # placeholder frame_count
 
-          loop do
-            break if max_frames > 0 && encoded_frames >= max_frames
-            got = read_exact_or_eof(proc.output, rgb_buf)
-            break if got < rgb_buf.size
+            loop do
+              break if max_frames > 0 && encoded_frames >= max_frames
+              break unless vst.read_frame(rgb_buf)
 
-            is_kf = (encoded_frames % gop) == 0
-            # Adjust GOP quality dial at every keyframe after the first GOP to track target_bytes smoothly
-            if is_kf && encoded_frames > 0 && target_bytes > 0_u64 && est_frames > 0
-              expected_so_far = (target_bytes.to_f64 * encoded_frames.to_f64) / est_frames.to_f64
-              if written_vid_bytes.to_f64 > expected_so_far * 1.12
-                cur_q = (cur_q + 2).clamp(0, 7)
-              elsif written_vid_bytes.to_f64 > expected_so_far * 1.03
-                cur_q = (cur_q + 1).clamp(0, 7)
-              elsif written_vid_bytes.to_f64 < expected_so_far * 0.82
-                cur_q = (cur_q - 1).clamp(min_q, 7)
+              is_kf = (encoded_frames % gop) == 0
+              if is_kf && encoded_frames > 0 && target_bytes > 0_u64 && est_frames > 0
+                expected_so_far = (target_bytes.to_f64 * encoded_frames.to_f64) / est_frames.to_f64
+                if written_vid_bytes.to_f64 > expected_so_far * 1.12
+                  cur_q = (cur_q + 2).clamp(0, 7)
+                elsif written_vid_bytes.to_f64 > expected_so_far * 1.03
+                  cur_q = (cur_q + 1).clamp(0, 7)
+                elsif written_vid_bytes.to_f64 < expected_so_far * 0.82
+                  cur_q = (cur_q - 1).clamp(min_q, 7)
+                end
               end
+
+              quantize_rgb24_to_psmct16!(rgb_buf, src_u16, w, h, dither)
+              vlen = encode_cvf2_frame_into(src_u16, recon_u16, w, h, is_kf, cur_q, work_buf)
+
+              out_f.write_byte(is_kf ? 1_u8 : 0_u8)
+              out_f.write_bytes(vlen.to_u32, IO::ByteFormat::LittleEndian)
+              out_f.write(work_buf[0, vlen])
+
+              written_vid_bytes &+= vlen.to_u64
+              encoded_frames += 1
+              on_frame.call(encoded_frames) if (encoded_frames & 63) == 0
             end
 
-            quantize_rgb24_to_psmct16!(rgb_buf, src_u16, w, h, dither)
-            vlen = encode_cvf2_frame_into(src_u16, recon_u16, w, h, is_kf, cur_q, work_buf)
-
-            out_f.write_byte(is_kf ? 1_u8 : 0_u8)
-            out_f.write_bytes(vlen.to_u32, IO::ByteFormat::LittleEndian)
-            out_f.write(work_buf[0, vlen])
-
-            written_vid_bytes &+= vlen.to_u64
-            encoded_frames += 1
-            on_frame.call(encoded_frames) if (encoded_frames & 63) == 0
+            out_f.seek(0)
+            out_f.write_bytes(encoded_frames.to_u32, IO::ByteFormat::LittleEndian)
           end
-
-          out_f.seek(0)
-          out_f.write_bytes(encoded_frames.to_u32, IO::ByteFormat::LittleEndian)
+        ensure
+          vst.close
         end
 
-        st = proc.wait
-        (st.success? || encoded_frames > 0) && encoded_frames > 0
+        encoded_frames > 0
       end
 
       def self.encode_segment_to_vseg(
@@ -1368,26 +1368,26 @@ module Citrine
               next
             end
 
-            if (src_p = source_video_path) && File.exists?(src_p) && Process.find_executable("ffmpeg")
+            if (src_p = source_video_path) && File.exists?(src_p)
               t_sec = (kf.frame_index.to_f64 * hdr.fps_den.to_f64) / ::Math.max(1_u32, hdr.fps_num).to_f64
-              coarse_ss = ::Math.max(0.0, t_sec - 1.5)
-              fine_ss = t_sec - coarse_ss
-              ref_io = IO::Memory.new(w * h * 3)
-              ff_args = ["-nostdin", "-v", "error"]
-              ff_args << "-ss" << sprintf("%.6f", coarse_ss) if coarse_ss > 0.001
-              ff_args << "-i" << src_p
-              ff_args << "-ss" << sprintf("%.6f", fine_ss) if fine_ss > 0.0005
-              ff_args += ["-vf", vf, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]
-              st = Process.run(
-                "ffmpeg",
-                ff_args,
-                input: Process::Redirect::Close,
-                output: ref_io,
-                error: Process::Redirect::Close
-              ) rescue nil
-              ref_slice = ref_io.to_slice
-              if st && st.success? && ref_slice.size >= w * h * 3
-                psnrs << compute_psnr_rgb24_vs_psmct16(ref_slice[0, w * h * 3], canvas, w, h)
+              ref_buf = Bytes.new(w * h * 3)
+              got_ref = false
+              EmbeddedMedia::VideoFrameStream.open(
+                src_p,
+                width: w,
+                height: h,
+                fps_num: ::Math.max(1, hdr.fps_num.to_i),
+                fps_den: ::Math.max(1, hdr.fps_den.to_i),
+                rgba: false,
+                letterbox: true,
+                scale: EmbeddedMedia::ScaleAlgo::Bicubic,
+                start_sec: t_sec,
+                duration_sec: 0.5
+              ) do |vst|
+                got_ref = vst.read_frame(ref_buf)
+              end
+              if got_ref
+                psnrs << compute_psnr_rgb24_vs_psmct16(ref_buf, canvas, w, h)
               end
             end
           end
@@ -1621,17 +1621,7 @@ module Citrine
       end
 
       private def self.probe_duration_seconds(input_path : String) : Float64
-        return 0.0 unless Process.find_executable("ffprobe")
-        out_io = IO::Memory.new
-        st = Process.run(
-          "ffprobe",
-          ["-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", input_path],
-          input: Process::Redirect::Close,
-          output: out_io,
-          error: Process::Redirect::Close
-        ) rescue nil
-        return 0.0 unless st && st.success?
-        doc = JSON.parse(out_io.to_s) rescue nil
+        doc = EmbeddedMedia.probe_doc(input_path)
         return 0.0 unless doc
         if d_s = doc.dig?("format", "duration").try(&.as_s?)
           if (v = d_s.to_f64?) && v > 0.0
@@ -1760,7 +1750,7 @@ module Citrine
         {left_out, right_out}
       end
 
-      # Streams `s16le` PCM directly from `ffmpeg` into continuous 4-block (64B) aligned ADPCM files (`left_path`, `right_path`),
+      # Streams `s16le` PCM directly from `EmbeddedMedia::PcmStreamIO` into continuous 4-block (64B) aligned ADPCM files (`left_path`, `right_path`),
       # returning `total_quads` (`total_blocks_per_ch // 4`), or `0` if input has no audio track.
       private def self.stream_ffmpeg_audio_to_adpcm_files(
         input_path : String,
@@ -1773,22 +1763,8 @@ module Citrine
         duration_sec : Float64? = nil,
       ) : UInt64
         ch = channels.clamp(1, 2)
-        args = ["-nostdin", "-v", "error"]
-        if start_sec > 0.001
-          args << "-ss" << sprintf("%.6f", start_sec)
-        end
-        args << "-i" << input_path
-        if dur = duration_sec
-          args << "-t" << sprintf("%.6f", dur) if dur > 0.001
-        end
-        if audio_stream_index >= 0
-          args << "-map" << "0:#{audio_stream_index}"
-        end
-        args += ["-vn", "-sn", "-ac", ch.to_s, "-ar", sample_rate.to_s, "-f", "s16le", "-acodec", "pcm_s16le", "pipe:1"]
-
-        # Read in chunks of 256 quads = 1,024 blocks = 28,672 frames (`28,672 * ch * 2` PCM bytes)
         quad_batch = 256
-        frames_per_quad = 112 # 4 blocks * 28 samples
+        frames_per_quad = 112
         frame_bytes = ch * 2
         pcm_buf = Bytes.new(quad_batch * frames_per_quad * frame_bytes)
         adpcm_l = Bytes.new(quad_batch * 64)
@@ -1800,58 +1776,63 @@ module Citrine
         r_s1 = 0; r_s2 = 0
         total_quads = 0_u64
 
-        proc = Process.new(
-          "ffmpeg",
-          args,
-          input: Process::Redirect::Close,
-          output: Process::Redirect::Pipe,
-          error: Process::Redirect::Close
+        pcm_io = EmbeddedMedia::PcmStreamIO.open(
+          input_path,
+          sample_rate: sample_rate,
+          channels: ch,
+          stream_index: audio_stream_index,
+          start_sec: start_sec,
+          duration_sec: duration_sec
         )
+        return 0_u64 unless pcm_io
 
-        File.open(left_path, "wb") do |fl|
-          File.open(right_path, "wb") do |fr|
-            loop do
-              got = read_exact_or_eof(proc.output, pcm_buf)
-              got -= (got % frame_bytes)
-              break if got <= 0
+        begin
+          File.open(left_path, "wb") do |fl|
+            File.open(right_path, "wb") do |fr|
+              loop do
+                got = read_exact_or_eof(pcm_io, pcm_buf)
+                got -= (got % frame_bytes)
+                break if got <= 0
 
-              pcm_frames = got // frame_bytes
-              quads_here = (pcm_frames + frames_per_quad - 1) // frames_per_quad
-              blocks_here = quads_here * 4
+                pcm_frames = got // frame_bytes
+                quads_here = (pcm_frames + frames_per_quad - 1) // frames_per_quad
+                blocks_here = quads_here * 4
 
-              blocks_here.times do |bi|
-                base_f = bi * 28
-                28.times do |si|
-                  fi = base_f + si
-                  if fi < pcm_frames
-                    if ch == 2
-                      off = fi * 4
-                      blk_l.to_unsafe[si] = IO::ByteFormat::LittleEndian.decode(Int16, pcm_buf[off, 2]).to_i32
-                      blk_r.to_unsafe[si] = IO::ByteFormat::LittleEndian.decode(Int16, pcm_buf[off + 2, 2]).to_i32
+                blocks_here.times do |bi|
+                  base_f = bi * 28
+                  28.times do |si|
+                    fi = base_f + si
+                    if fi < pcm_frames
+                      if ch == 2
+                        off = fi * 4
+                        blk_l.to_unsafe[si] = IO::ByteFormat::LittleEndian.decode(Int16, pcm_buf[off, 2]).to_i32
+                        blk_r.to_unsafe[si] = IO::ByteFormat::LittleEndian.decode(Int16, pcm_buf[off + 2, 2]).to_i32
+                      else
+                        blk_l.to_unsafe[si] = IO::ByteFormat::LittleEndian.decode(Int16, pcm_buf[fi * 2, 2]).to_i32
+                      end
                     else
-                      blk_l.to_unsafe[si] = IO::ByteFormat::LittleEndian.decode(Int16, pcm_buf[fi * 2, 2]).to_i32
+                      blk_l.to_unsafe[si] = 0
+                      blk_r.to_unsafe[si] = 0 if ch == 2
                     end
-                  else
-                    blk_l.to_unsafe[si] = 0
-                    blk_r.to_unsafe[si] = 0 if ch == 2
+                  end
+                  l_s1, l_s2 = CasEncoder.encode_adpcm_block_into(blk_l, adpcm_l[bi * 16, 16], 0x02_u8, l_s1, l_s2)
+                  if ch == 2
+                    r_s1, r_s2 = CasEncoder.encode_adpcm_block_into(blk_r, adpcm_r[bi * 16, 16], 0x02_u8, r_s1, r_s2)
                   end
                 end
-                l_s1, l_s2 = CasEncoder.encode_adpcm_block_into(blk_l, adpcm_l[bi * 16, 16], 0x02_u8, l_s1, l_s2)
-                if ch == 2
-                  r_s1, r_s2 = CasEncoder.encode_adpcm_block_into(blk_r, adpcm_r[bi * 16, 16], 0x02_u8, r_s1, r_s2)
-                end
+
+                fl.write(adpcm_l[0, blocks_here * 16])
+                fr.write(adpcm_r[0, blocks_here * 16]) if ch == 2
+                total_quads &+= quads_here.to_u64
+
+                break if got < pcm_buf.size
               end
-
-              fl.write(adpcm_l[0, blocks_here * 16])
-              fr.write(adpcm_r[0, blocks_here * 16]) if ch == 2
-              total_quads &+= quads_here.to_u64
-
-              break if got < pcm_buf.size
             end
           end
+        ensure
+          pcm_io.close
         end
 
-        proc.wait
         total_quads
       rescue
         0_u64

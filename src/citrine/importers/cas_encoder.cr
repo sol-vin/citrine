@@ -1,5 +1,7 @@
 require "./sound_importer"
 
+require "./embedded_media"
+
 module Citrine
   module Importers
     class CasConfig
@@ -275,7 +277,7 @@ module Citrine
         mem_out.to_slice
       end
 
-      # Streams decoded `s16le` PCM directly from `ffmpeg` into `output_path` in 16 KB (8-sector) ADPCM banks.
+      # Streams decoded `s16le` PCM directly from `EmbeddedMedia::PcmStreamIO` into `output_path` in 16 KB (8-sector) ADPCM banks.
       # Uses < 1 MB host RAM regardless of track length (tested on 6-hour+ tracks and multi-GB collections).
       def self.encode_from_ffmpeg(
         input_path : String,
@@ -285,40 +287,29 @@ module Citrine
         loop_audio : Bool = false,
         gain : Float32 = 1.0_f32,
       ) : Bool
-        return false unless Process.find_executable("ffmpeg")
         target_sr = sample_rate.clamp(4_000, 48_000)
         target_ch = channels.clamp(1, 2)
 
         Dir.mkdir_p(File.dirname(output_path))
-        tmp_out = "#{output_path}.tmp_#{Process.pid}_#{Random::Secure.hex(4)}"
-
-        args = ["-nostdin", "-v", "error", "-i", input_path, "-vn"]
-        if (gain - 1.0_f32).abs > 0.001_f32
-          args << "-af"
-          args << sprintf("volume=%.4f", gain)
-        end
-        args += ["-ac", target_ch.to_s, "-ar", target_sr.to_s, "-f", "s16le", "-acodec", "pcm_s16le", "pipe:1"]
-
-        err_io = IO::Memory.new
+        tmp_out = "#{output_path}.tmp_#{Random::Secure.hex(4)}"
         success = false
 
         begin
-          proc = Process.new(
-            "ffmpeg",
-            args,
-            input: Process::Redirect::Close,
-            output: Process::Redirect::Pipe,
-            error: err_io
-          )
-
-          File.open(tmp_out, "wb+") do |out_f|
-            encode_pcm_stream(proc.output, out_f, target_sr, target_ch, loop_audio, 8_u16)
+          EmbeddedMedia::PcmStreamIO.open(
+            input_path,
+            sample_rate: target_sr,
+            channels: target_ch,
+            gain: gain
+          ) do |pcm_io|
+            File.open(tmp_out, "wb+") do |out_f|
+              encode_pcm_stream(pcm_io, out_f, target_sr, target_ch, loop_audio, 8_u16)
+            end
           end
 
-          status = proc.wait
-          success = status.success? && File.exists?(tmp_out) && File.size(tmp_out) >= 2048 + 16384
+          success = File.exists?(tmp_out) && File.size(tmp_out) >= 2048 + 16384
         ensure
           if success
+            File.delete(output_path) if File.exists?(output_path)
             File.rename(tmp_out, output_path)
           else
             File.delete(tmp_out) if File.exists?(tmp_out)

@@ -10,10 +10,29 @@
 
 <p align="center">
   <a href="https://github.com/sol-vin/citrine/actions/workflows/ci.yml"><img src="https://github.com/sol-vin/citrine/actions/workflows/ci.yml/badge.svg" alt="Citrine CI" /></a>
+  <a href="https://sol-vin.github.io/citrine/studio/"><img src="https://img.shields.io/badge/Launch-Citrine%20Web%20Studio-00d084?logo=webassembly" alt="Launch Citrine Web Studio" /></a>
   <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT" /></a>
   <a href="https://crystal-lang.org/"><img src="https://img.shields.io/badge/Crystal-%3E%3D1.10.0-black?logo=crystal" alt="Crystal" /></a>
   <a href="https://github.com/sol-vin/citrine"><img src="https://img.shields.io/badge/Target-PS2%20EE%20R5900-blue?logo=playstation" alt="Target: PS2 EE R5900" /></a>
 </p>
+
+---
+
+## Citrine Web Studio (100% Client-Side PlayStation 2 Web IDE)
+
+**[Launch Citrine Web Studio (`sol-vin.github.io/citrine/studio/`)](https://sol-vin.github.io/citrine/studio/)** — write PlayStation 2 games in Crystal, convert 3D models (`.glb`/`.gltf`/`.obj`/`.fbx`/`.dae`/`.stl`), pan-Unicode & bitmap fonts (`.ttf`/`.otf`/`.woff`/`.fnt`/`.bdf`/`.json`), `PSMT8` textures (`.cbt`), SPU2 ADPCM audio (`.vag`/`.cas`), and `CVF2` video (`.cvf`) via **statically embedded FFmpeg 7.1.1 WebAssembly**, inspect MIPS R5900 + 128-bit MMI disassembly and Graphic Synthesizer `GIFtag` packets, run the interactive `citrine ui` (`Opal` TUI) inside `xterm.js`, and master bootable PlayStation 2 `.ISO` discs entirely in your browser with **zero backend servers**.
+
+- Includes all **24 PlayStation 2 SDK examples (`01`..`24`)** with on-demand lazy media hydration and persistent IndexedDB + Origin Private File System (`OPFS`) project storage.
+- Ships a curated **[`CC0-1.0` Public Domain Starter Asset Library](CREDITS.md)** (`assets/cc0_library/`) that automatically records creator attributions in your project's `CREDITS.txt`.
+- Features an integrated **`[ DOCS ]` Viewer** covering both **Citrine SDK Guides (25) + PlayStation 2 API Reference (232 types)** and **live AST documentation for the game currently being worked on** (with 1-click jump to `file:line` in CodeMirror 6).
+- Launch locally against any game project with **`citrine editor`**:
+  ```bash
+  # Launch Citrine Web Studio locally on http://127.0.0.1:7900 (Cross-Origin Isolated)
+  citrine editor
+
+  # Mount a local PlayStation 2 game directory directly into Web Studio & live Game Docs
+  citrine editor ./my_ps2_game --port 7900
+  ```
 
 ---
 

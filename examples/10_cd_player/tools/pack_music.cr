@@ -844,11 +844,6 @@ module MusicPackTool
     vonwaon_ttf = File.join(fonts_dir, "VonwaonBitmap-16px.ttf")
     seven_fifteen_ttf = File.join(fonts_dir, "SevenFifteenMonoRounded-Regular.ttf")
 
-    win_sys_fallbacks = [] of String
-    ["C:/Windows/Fonts/msgothic.ttc", "C:/Windows/Fonts/meiryo.ttc", "C:/Windows/Fonts/malgun.ttf"].each do |wfp|
-      win_sys_fallbacks << wfp if File.file?(wfp)
-    end
-
     corpus_hash = Digest::SHA1.hexdigest(corpus_text)[0, 16]
 
     # Tier A: `ui_micro.cbf` — `m3x6.ttf` (native 1x @ pt=16 -> 3x5 caps, 4px adv) + `ark-pixel-10px-latin` symbol fallback
@@ -906,7 +901,6 @@ module MusicPackTool
         body_primary,
         out_cbf,
         point_size: body_pt,
-        fallback_font_paths: win_sys_fallbacks,
         fallback_configs: body_fb_configs,
         presets: [:ascii, :latin_ext, :punctuation, :symbols, :hiragana, :katakana, :cjk_symbols],
         corpus: corpus_text,
@@ -939,7 +933,6 @@ module MusicPackTool
         title_primary,
         out_cbf,
         point_size: 16,
-        fallback_font_paths: win_sys_fallbacks,
         fallback_configs: title_fb_configs,
         presets: [:ascii, :latin_ext, :punctuation, :symbols, :hiragana, :katakana, :cjk_symbols],
         corpus: corpus_text,

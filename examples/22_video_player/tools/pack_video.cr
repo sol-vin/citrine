@@ -412,16 +412,12 @@ module VideoPackTool
       File.expand_path("../10_cd_player/assets/fonts/BoutiqueBitmap9x9.ttf", ctx.project_dir),
       File.join(ctx.project_dir, "assets", "fonts", "VonwaonBitmap-16px.ttf"),
       File.expand_path("../10_cd_player/assets/fonts/VonwaonBitmap-16px.ttf", ctx.project_dir),
-      "C:/Windows/Fonts/segoeui.ttf",
-      "C:/Windows/Fonts/arial.ttf",
     ]
     primary_ttf = font_candidates.find { |fp| File.file?(fp) } || raise "pack_video: No TTF font found!"
     fallbacks = [] of String
     [
+      File.join(ctx.project_dir, "assets", "fonts", "VonwaonBitmap-16px.ttf"),
       File.expand_path("../10_cd_player/assets/fonts/VonwaonBitmap-16px.ttf", ctx.project_dir),
-      "C:/Windows/Fonts/segoeui.ttf",
-      "C:/Windows/Fonts/msgothic.ttc",
-      "C:/Windows/Fonts/meiryo.ttc",
     ].each do |fb|
       fallbacks << fb if File.file?(fb) && fb != primary_ttf && !fallbacks.includes?(fb)
     end

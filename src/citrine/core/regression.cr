@@ -339,227 +339,240 @@ module Citrine
           watchdog_callback : Proc(Time::Span, Nil)? = nil,
           early_exit : Bool = true,
         ) : TestResult
-          start_time = Time.instant
-          parser = LogStreamParser.new(start_time)
-
-          unless available?
+          {% if flag?(:wasm32) %}
             return TestResult.new(
               name: File.basename(iso_path),
               status: ExecutionStatus::Unavailable,
               duration: Time::Span.zero,
-              raw_logs: ["PCSX2 executable not found in host environment"]
+              raw_logs: ["PCSX2 headless execution is only available on desktop hosts"]
             )
-          end
+          {% else %}
+            start_time = Time.instant
+            parser = LogStreamParser.new(start_time)
 
-          pcsx2 = @pcsx2_path.not_nil!
-          args = build_args(iso_path)
+            unless available?
+              return TestResult.new(
+                name: File.basename(iso_path),
+                status: ExecutionStatus::Unavailable,
+                duration: Time::Span.zero,
+                raw_logs: ["PCSX2 executable not found in host environment"]
+              )
+            end
 
-          # Ensure PCSX2 logging is configured
-          Citrine::Debugger::Pcsx2Bridge.new.ensure_logging_configured rescue nil
+            pcsx2 = @pcsx2_path.not_nil!
+            args = build_args(iso_path)
 
-          home = Path.home
-          log_candidates = [
-            File.join(File.dirname(pcsx2), "logs", "emulog.txt"),
-            "C:\\SolVinCache\\tools\\pcsx2\\logs\\emulog.txt",
-            home.join("Documents", "PCSX2", "logs", "emulog.txt").to_s,
-            "C:\\Program Files\\PCSX2\\logs\\emulog.txt",
-            home.join("AppData", "Roaming", "PCSX2", "logs", "emulog.txt").to_s,
-            home.join("AppData", "Local", "PCSX2", "logs", "emulog.txt").to_s,
-            File.expand_path("logs/emulog.txt"),
-          ].compact.uniq
+            # Ensure PCSX2 logging is configured
+            Citrine::Debugger::Pcsx2Bridge.new.ensure_logging_configured rescue nil
 
-          # Delete previous logs so test starts clean
-          log_candidates.each do |cand|
-            if File.exists?(cand)
-              5.times do
-                begin
-                  File.delete(cand)
-                  break
-                rescue
-                  sleep 0.05.seconds
+            home = Path.home
+            log_candidates = [
+              File.join(File.dirname(pcsx2), "logs", "emulog.txt"),
+              "C:\\SolVinCache\\tools\\pcsx2\\logs\\emulog.txt",
+              home.join("Documents", "PCSX2", "logs", "emulog.txt").to_s,
+              "C:\\Program Files\\PCSX2\\logs\\emulog.txt",
+              home.join("AppData", "Roaming", "PCSX2", "logs", "emulog.txt").to_s,
+              home.join("AppData", "Local", "PCSX2", "logs", "emulog.txt").to_s,
+              File.expand_path("logs/emulog.txt"),
+            ].compact.uniq
+
+            # Delete previous logs so test starts clean
+            log_candidates.each do |cand|
+              if File.exists?(cand)
+                5.times do
+                  begin
+                    File.delete(cand)
+                    break
+                  rescue
+                    sleep 0.05.seconds
+                  end
                 end
               end
             end
-          end
 
-          # Spawn PCSX2 process with pipes
-          process = Process.new(
-            pcsx2,
-            args,
-            output: Process::Redirect::Pipe,
-            error: Process::Redirect::Pipe
-          )
+            # Spawn PCSX2 process with pipes
+            process = Process.new(
+              pcsx2,
+              args,
+              output: Process::Redirect::Pipe,
+              error: Process::Redirect::Pipe
+            )
 
-          stop_tailing = false
+            stop_tailing = false
 
-          # Stdout reader fiber
-          spawn do
-            if out = process.output?
-              out.each_line do |line|
-                parser.feed(line)
-              end
-            end
-          rescue
-          end
-
-          # Stderr reader fiber
-          spawn do
-            if err = process.error?
-              err.each_line do |line|
-                parser.feed(line)
-              end
-            end
-          rescue
-          end
-
-          # Emulog.txt tailing fiber with partial line buffering (captures EE console output on Windows Qt build)
-          current_offset = 0_i64
-          partial_line = ""
-          spawn do
-            while !stop_tailing
-              active_log = log_candidates.find { |cand| File.exists?(cand) }
-              if active_log
-                begin
-                  fsize = File.size(active_log)
-                  if fsize < current_offset
-                    current_offset = 0_i64
-                    partial_line = ""
-                  end
-                  if fsize > current_offset
-                    File.open(active_log, "r") do |f|
-                      f.seek(current_offset)
-                      chunk = f.read_string(fsize - current_offset)
-                      current_offset = fsize
-                      combined = partial_line + chunk
-                      lines = combined.split('\n')
-                      if combined.ends_with?('\n')
-                        partial_line = ""
-                      else
-                        partial_line = lines.pop? || ""
-                      end
-                      lines.each do |l|
-                        parser.feed(l)
-                      end
-                    end
-                  end
-                rescue
-                end
-              end
-              sleep 0.05.seconds
-            end
-            unless partial_line.empty?
-              parser.feed(partial_line)
-            end
-          end
-
-          # Active Watchdog Monitoring Loop (<60s heartbeat compliance)
-          last_watchdog_ping = Time.instant
-          timed_out = false
-
-          while true
-            sleep 0.05.seconds
-            now = Time.instant
-            elapsed = now - start_time
-
-            # 1. Check early exit
-            if early_exit && parser.early_exit?
-              break
-            end
-
-            # 2. Check process termination
-            if process.terminated?
-              break
-            end
-
-            # 3. Check timeout
-            if elapsed >= timeout
-              timed_out = true
-              break
-            end
-
-            # 4. Watchdog ping emission
-            if (now - last_watchdog_ping) >= watchdog_interval
-              last_watchdog_ping = now
-              watchdog_callback.call(elapsed) if watchdog_callback
-            end
-          end
-
-          # Teardown process tree cleanly
-          stop_tailing = true
-          exit_code = kill_process_tree(process)
-
-          # Final log drain
-          if active_log = log_candidates.find { |cand| File.exists?(cand) }
-            begin
-              fsize = File.size(active_log)
-              if fsize > current_offset
-                File.open(active_log, "r") do |f|
-                  f.seek(current_offset)
-                  chunk = f.read_string(fsize - current_offset)
-                  chunk.split('\n').each do |l|
-                    parser.feed(l)
-                  end
+            # Stdout reader fiber
+            spawn do
+              if out = process.output?
+                out.each_line do |line|
+                  parser.feed(line)
                 end
               end
             rescue
             end
-          end
 
-          duration = Time.instant - start_time
+            # Stderr reader fiber
+            spawn do
+              if err = process.error?
+                err.each_line do |line|
+                  parser.feed(line)
+                end
+              end
+            rescue
+            end
 
-          # Determine outcome
-          status = if timed_out
-                     ExecutionStatus::TimedOut
-                   elsif parser.panic_message
-                     ExecutionStatus::Panicked
-                   elsif !parser.spram_canary_valid
-                     ExecutionStatus::Failed
-                   elsif parser.close_status == :failed || parser.failed_assertions.size > 0
-                     ExecutionStatus::Failed
-                   elsif parser.close_status == :passed && parser.passed_assertions.size > 0
-                     ExecutionStatus::Passed
-                   elsif parser.milestones.any? { |m| m.milestone == Milestone::GsCrtcConfigured }
-                     ExecutionStatus::Passed
-                   else
-                     ExecutionStatus::Failed
-                   end
+            # Emulog.txt tailing fiber with partial line buffering (captures EE console output on Windows Qt build)
+            current_offset = 0_i64
+            partial_line = ""
+            spawn do
+              while !stop_tailing
+                active_log = log_candidates.find { |cand| File.exists?(cand) }
+                if active_log
+                  begin
+                    fsize = File.size(active_log)
+                    if fsize < current_offset
+                      current_offset = 0_i64
+                      partial_line = ""
+                    end
+                    if fsize > current_offset
+                      File.open(active_log, "r") do |f|
+                        f.seek(current_offset)
+                        chunk = f.read_string(fsize - current_offset)
+                        current_offset = fsize
+                        combined = partial_line + chunk
+                        lines = combined.split('\n')
+                        if combined.ends_with?('\n')
+                          partial_line = ""
+                        else
+                          partial_line = lines.pop? || ""
+                        end
+                        lines.each do |l|
+                          parser.feed(l)
+                        end
+                      end
+                    end
+                  rescue
+                  end
+                end
+                sleep 0.05.seconds
+              end
+              unless partial_line.empty?
+                parser.feed(partial_line)
+              end
+            end
 
-          TestResult.new(
-            name: File.basename(iso_path),
-            status: status,
-            duration: duration,
-            exit_code: exit_code,
-            panic_message: parser.panic_message,
-            crash_report: parser.crash_report,
-            spram_canary_valid: parser.spram_canary_valid,
-            milestones: parser.milestones,
-            passed_assertions: parser.passed_assertions,
-            failed_assertions: parser.failed_assertions,
-            memory_leaks: parser.memory_leaks,
-            memory_faults: parser.memory_faults,
-            raw_logs: parser.raw_lines
-          )
+            # Active Watchdog Monitoring Loop (<60s heartbeat compliance)
+            last_watchdog_ping = Time.instant
+            timed_out = false
+
+            while true
+              sleep 0.05.seconds
+              now = Time.instant
+              elapsed = now - start_time
+
+              # 1. Check early exit
+              if early_exit && parser.early_exit?
+                break
+              end
+
+              # 2. Check process termination
+              if process.terminated?
+                break
+              end
+
+              # 3. Check timeout
+              if elapsed >= timeout
+                timed_out = true
+                break
+              end
+
+              # 4. Watchdog ping emission
+              if (now - last_watchdog_ping) >= watchdog_interval
+                last_watchdog_ping = now
+                watchdog_callback.call(elapsed) if watchdog_callback
+              end
+            end
+
+            # Teardown process tree cleanly
+            stop_tailing = true
+            exit_code = kill_process_tree(process)
+
+            # Final log drain
+            if active_log = log_candidates.find { |cand| File.exists?(cand) }
+              begin
+                fsize = File.size(active_log)
+                if fsize > current_offset
+                  File.open(active_log, "r") do |f|
+                    f.seek(current_offset)
+                    chunk = f.read_string(fsize - current_offset)
+                    chunk.split('\n').each do |l|
+                      parser.feed(l)
+                    end
+                  end
+                end
+              rescue
+              end
+            end
+
+            duration = Time.instant - start_time
+
+            # Determine outcome
+            status = if timed_out
+                       ExecutionStatus::TimedOut
+                     elsif parser.panic_message
+                       ExecutionStatus::Panicked
+                     elsif !parser.spram_canary_valid
+                       ExecutionStatus::Failed
+                     elsif parser.close_status == :failed || parser.failed_assertions.size > 0
+                       ExecutionStatus::Failed
+                     elsif parser.close_status == :passed && parser.passed_assertions.size > 0
+                       ExecutionStatus::Passed
+                     elsif parser.milestones.any? { |m| m.milestone == Milestone::GsCrtcConfigured }
+                       ExecutionStatus::Passed
+                     else
+                       ExecutionStatus::Failed
+                     end
+
+            TestResult.new(
+              name: File.basename(iso_path),
+              status: status,
+              duration: duration,
+              exit_code: exit_code,
+              panic_message: parser.panic_message,
+              crash_report: parser.crash_report,
+              spram_canary_valid: parser.spram_canary_valid,
+              milestones: parser.milestones,
+              passed_assertions: parser.passed_assertions,
+              failed_assertions: parser.failed_assertions,
+              memory_leaks: parser.memory_leaks,
+              memory_faults: parser.memory_faults,
+              raw_logs: parser.raw_lines
+            )
+          {% end %}
         end
 
         # Tears down the entire process tree to prevent orphaned child processes and ISO locks.
         def kill_process_tree(process : Process) : Int32?
-          return process.wait.exit_code if process.terminated?
-
-          pid = process.pid
-          {% if flag?(:windows) %}
-            Process.run("taskkill", ["/F", "/T", "/PID", pid.to_s], output: Process::Redirect::Close, error: Process::Redirect::Close) rescue nil
+          {% if flag?(:wasm32) %}
+            nil
           {% else %}
-            Process.run("pkill", ["-P", pid.to_s], output: Process::Redirect::Close, error: Process::Redirect::Close) rescue nil
-            process.terminate rescue nil
+            return process.wait.exit_code if process.terminated?
+
+            pid = process.pid
+            {% if flag?(:windows) %}
+              Process.run("taskkill", ["/F", "/T", "/PID", pid.to_s], output: Process::Redirect::Close, error: Process::Redirect::Close) rescue nil
+            {% else %}
+              Process.run("pkill", ["-P", pid.to_s], output: Process::Redirect::Close, error: Process::Redirect::Close) rescue nil
+              process.terminate rescue nil
+            {% end %}
+
+            # Grace wait for termination
+            10.times do
+              break if process.terminated?
+              sleep 0.05.seconds
+            end
+
+            process.wait.exit_code rescue nil
           {% end %}
-
-          # Grace wait for termination
-          10.times do
-            break if process.terminated?
-            sleep 0.05.seconds
-          end
-
-          process.wait.exit_code rescue nil
         end
       end
 

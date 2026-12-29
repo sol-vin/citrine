@@ -1,0 +1,17 @@
+# Canonical Crystal + LLVM 24 + Emscripten + Embedded FFmpeg 7.1.1 toolchain manifest for Citrine.
+# Single source of truth consumed by scripts/build_web.ps1, scripts/build_web.sh, and GitHub Actions CI.
+active_provider: "fork"
+
+providers:
+  fork:
+    repo: "sol-vin/crystal"
+    ref: "wasm32-emscripten"
+    bootstrap_version: "1.22.3"
+    llvm_major: 24
+    emsdk_version: "6.0.12"
+    ffmpeg_version: "7.1.1"
+    bdwgc_version: "v8.2.8"
+    pcre2_version: "pcre2-10.49"
+    sdk_release_repo: "sol-vin/wavellite"
+    sdk_release_tag: "toolchain-sdk"
+    sdk_asset_name: "llvm-24-emscripten-sdk-emsdk-6.0.12.tar.zst"

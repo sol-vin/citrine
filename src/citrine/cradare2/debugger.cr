@@ -17,18 +17,22 @@ module Citrine
       end
 
       def connect : Bool
-        begin
-          sock = TCPSocket.new(@host, @port, connect_timeout: 1.0.seconds)
-          sock.read_timeout = 1.5.seconds
-          sock.write_timeout = 1.5.seconds
-          sock.sync = true
-          sock.tcp_nodelay = true
-          sock.write_byte('+'.ord.to_u8)
-          @socket = sock
-          true
-        rescue
+        {% if flag?(:wasm32) %}
           false
-        end
+        {% else %}
+          begin
+            sock = TCPSocket.new(@host, @port, connect_timeout: 1.0.seconds)
+            sock.read_timeout = 1.5.seconds
+            sock.write_timeout = 1.5.seconds
+            sock.sync = true
+            sock.tcp_nodelay = true
+            sock.write_byte('+'.ord.to_u8)
+            @socket = sock
+            true
+          rescue
+            false
+          end
+        {% end %}
       end
 
       def close

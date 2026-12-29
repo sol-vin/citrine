@@ -1,4 +1,5 @@
 require "./image_importer"
+require "./embedded_media"
 
 module Citrine
   module Importers
@@ -153,6 +154,17 @@ module Citrine
                 break
               else
                 f.skip(seg_len - 2) rescue break
+              end
+            end
+          end
+        end
+        if doc = EmbeddedMedia.probe_doc(path)
+          if streams = doc["streams"]?.try(&.as_a?)
+            streams.each do |st|
+              if st["codec_type"]?.try(&.as_s?) == "video"
+                pw = st["width"]?.try(&.as_i?) || 0
+                ph = st["height"]?.try(&.as_i?) || 0
+                return {pw.clamp(1, 16384), ph.clamp(1, 16384)} if pw > 0 && ph > 0
               end
             end
           end
@@ -323,37 +335,13 @@ module Citrine
         {TextureAsset.new(width, height, GSColorFormat::PSMT8, indices, palette), has_translucency}
       end
 
-      # Scans decoded RGBA pixels to compute the tight non-transparent (`alpha > alpha_threshold`) crop rectangle.
+      # Scans decoded RGBA pixels in-process to compute the tight non-transparent (`alpha > alpha_threshold`) crop rectangle.
       def self.detect_opaque_crop(path : String, alpha_threshold : UInt8 = 16_u8) : CropRect?
         return nil unless File.exists?(path)
-        w, h = probe_image_size(path)
-        return nil if w <= 0 || h <= 0
-        mem = IO::Memory.new(w * h * 4)
-        status = Process.run(
-          "ffmpeg",
-          ["-nostdin", "-v", "error", "-i", path, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"],
-          input: Process::Redirect::Close, output: mem, error: Process::Redirect::Close
-        )
-        raw = mem.to_slice
-        return nil unless status.success? && raw.size >= w * h * 4
-
-        min_x = w
-        max_x = -1
-        min_y = h
-        max_y = -1
-        h.times do |y|
-          row_base = y * w * 4
-          w.times do |x|
-            if raw[row_base + x * 4 + 3] > alpha_threshold
-              min_x = x if x < min_x
-              max_x = x if x > max_x
-              min_y = y if y < min_y
-              max_y = y if y > max_y
-            end
-          end
+        if res = EmbeddedMedia.detect_opaque_crop(path, alpha_threshold)
+          return CropRect.new(res[:x], res[:y], res[:width], res[:height])
         end
-        return nil if max_x < min_x || max_y < min_y
-        CropRect.new(min_x, min_y, max_x - min_x + 1, max_y - min_y + 1)
+        nil
       end
 
       # Converts any image file into a POT-budgeted, adaptive-paletted `CBT1` texture on disk.
@@ -383,45 +371,29 @@ module Citrine
                          choose_pot_size(eff_src_w, eff_src_h, max_dim: max_dim, min_dim: min_dim)
                        end
 
-        scale_flag = nearest_scale ? "neighbor" : "lanczos"
-        filters = ["format=rgba"]
-        if cr = eff_crop
-          filters << "crop=#{cr.width}:#{cr.height}:#{cr.x}:#{cr.y}"
-        end
-        case fit_mode
-        when FitMode::Stretch
-          filters << "scale=#{pot_w}:#{pot_h}:flags=#{scale_flag}"
+        scale_algo = nearest_scale ? EmbeddedMedia::ScaleAlgo::Point : EmbeddedMedia::ScaleAlgo::Lanczos
+        cx = eff_crop ? eff_crop.x : 0
+        cy = eff_crop ? eff_crop.y : 0
+        cw_crop = eff_crop ? eff_crop.width : 0
+        ch_crop = eff_crop ? eff_crop.height : 0
+
+        decoded_rgba : Bytes? = case fit_mode
         when FitMode::ContainPad
-          filters << "scale=#{pot_w}:#{pot_h}:force_original_aspect_ratio=decrease:flags=#{scale_flag}"
-          filters << "pad=#{pot_w}:#{pot_h}:(ow-iw)/2:(oh-ih)/2:color=0x00000000"
+          EmbeddedMedia.decode_image_contain_pad_rgba(
+            input_path, pot_w, pot_h,
+            scale: scale_algo,
+            crop_x: cx, crop_y: cy, crop_w: cw_crop, crop_h: ch_crop
+          )
+        else
+          EmbeddedMedia.decode_image_rgba(
+            input_path,
+            target_w: pot_w, target_h: pot_h,
+            scale: scale_algo,
+            crop_x: cx, crop_y: cy, crop_w: cw_crop, crop_h: ch_crop
+          ).try(&.[0])
         end
 
-        out_rgba = IO::Memory.new(pot_w * pot_h * 4)
-        args = [
-          "-nostdin", "-v", "error",
-          "-i", input_path,
-          "-vf", filters.join(","),
-          "-frames:v", "1",
-          "-f", "rawvideo",
-          "-pix_fmt", "rgba",
-          "pipe:1",
-        ]
-        expected = pot_w * pot_h * 4
-        ffmpeg_ok = false
-        if Process.find_executable("ffmpeg")
-          begin
-            status = Process.run("ffmpeg", args, input: Process::Redirect::Close, output: out_rgba, error: Process::Redirect::Close)
-            ffmpeg_ok = status.success? && out_rgba.size >= expected
-          rescue
-            ffmpeg_ok = false
-          end
-        end
-
-        pixels = if ffmpeg_ok
-                   out_rgba.to_slice[0, expected]
-                 else
-                   decode_and_resample_pure_crystal(input_path, pot_w, pot_h, fit_mode, eff_crop, nearest_scale)
-                 end
+        pixels = decoded_rgba || decode_and_resample_pure_crystal(input_path, pot_w, pot_h, fit_mode, eff_crop, nearest_scale)
 
         tex, translucent = quantize_psmt8_adaptive(pixels, pot_w, pot_h, alpha_cutout: alpha_cutout)
         Dir.mkdir_p(File.dirname(output_path))
@@ -584,37 +556,38 @@ module Citrine
           cx = (idx % cols) * cw
           cy = (idx // cols) * ch
 
-          vf_parts = ["format=rgba"]
-          if trim_transparent
-            if tcrop = detect_opaque_crop(fpath)
-              vf_parts << "crop=#{tcrop.width}:#{tcrop.height}:#{tcrop.x}:#{tcrop.y}"
-            end
-            inner_w = ::Math.max(4, cw - 8)
-            inner_h = ::Math.max(4, ch - 8)
-            vf_parts << "scale=#{inner_w}:#{inner_h}:force_original_aspect_ratio=decrease:flags=lanczos"
-            vf_parts << "pad=#{cw}:#{ch}:(ow-iw)/2:(oh-ih)/2:color=0x00000000"
-          else
-            vf_parts << "scale=#{cw}:#{ch}:flags=lanczos"
-          end
-
-          out_rgba = IO::Memory.new(cw * ch * 4)
-          args = [
-            "-nostdin", "-v", "error",
-            "-i", fpath,
-            "-vf", vf_parts.join(","),
-            "-frames:v", "1",
-            "-f", "rawvideo",
-            "-pix_fmt", "rgba",
-            "pipe:1",
-          ]
-          status = Process.run("ffmpeg", args, input: Process::Redirect::Close, output: out_rgba, error: Process::Redirect::Close)
-          raw = out_rgba.to_slice
+          raw_cell = if trim_transparent
+                       tcrop = detect_opaque_crop(fpath)
+                       inner_w = ::Math.max(4, cw - 8)
+                       inner_h = ::Math.max(4, ch - 8)
+                       padded_inner = EmbeddedMedia.decode_image_contain_pad_rgba(
+                         fpath, inner_w, inner_h,
+                         scale: EmbeddedMedia::ScaleAlgo::Lanczos,
+                         crop_x: tcrop ? tcrop.x : 0,
+                         crop_y: tcrop ? tcrop.y : 0,
+                         crop_w: tcrop ? tcrop.width : 0,
+                         crop_h: tcrop ? tcrop.height : 0
+                       )
+                       if padded_inner
+                         cell_buf = Bytes.new(cw * ch * 4, 0_u8)
+                         ox = (cw - inner_w) // 2
+                         oy = (ch - inner_h) // 2
+                         inner_h.times do |iy|
+                           cell_buf[((oy + iy) * cw + ox) * 4, inner_w * 4].copy_from(padded_inner[iy * inner_w * 4, inner_w * 4])
+                         end
+                         cell_buf
+                       else
+                         nil
+                       end
+                     else
+                       EmbeddedMedia.decode_image_rgba(fpath, target_w: cw, target_h: ch, scale: EmbeddedMedia::ScaleAlgo::Lanczos).try(&.[0])
+                     end
           expected = cw * ch * 4
-          if status.success? && raw.size >= expected
+          if raw_cell && raw_cell.size >= expected
             ch.times do |ry|
               src_off = ry * cw * 4
               dst_off = ((cy + ry) * sw + cx) * 4
-              sheet_rgba[dst_off, cw * 4].copy_from(raw[src_off, cw * 4])
+              sheet_rgba[dst_off, cw * 4].copy_from(raw_cell[src_off, cw * 4])
             end
           end
         end
@@ -644,21 +617,10 @@ module Citrine
                          {::Math.min(1024, ::Math.max(256, src_w)), ::Math.min(512, ::Math.max(128, src_h))}
                        end
 
-        out_rgba = IO::Memory.new(dec_w * dec_h * 4)
-        sflag = nearest_sample ? "neighbor" : "lanczos"
-        args = [
-          "-nostdin", "-v", "error",
-          "-i", input_path,
-          "-vf", "format=rgba,scale=#{dec_w}:#{dec_h}:flags=#{sflag}",
-          "-frames:v", "1",
-          "-f", "rawvideo",
-          "-pix_fmt", "rgba",
-          "pipe:1",
-        ]
-        status = Process.run("ffmpeg", args, input: Process::Redirect::Close, output: out_rgba, error: Process::Redirect::Close)
-        raw = out_rgba.to_slice
+        scale_algo = nearest_sample ? EmbeddedMedia::ScaleAlgo::Point : EmbeddedMedia::ScaleAlgo::Lanczos
         expected = dec_w * dec_h * 4
-        pano = (status.success? && raw.size >= expected) ? raw[0, expected] : Bytes.new(expected, 128_u8)
+        decoded_pano = EmbeddedMedia.decode_image_rgba(input_path, target_w: dec_w, target_h: dec_h, scale: scale_algo).try(&.[0])
+        pano = (decoded_pano && decoded_pano.size >= expected) ? decoded_pano[0, expected] : Bytes.new(expected, 128_u8)
 
         cos_y = ::Math.cos(yaw_rad.to_f64).to_f32
         sin_y = ::Math.sin(yaw_rad.to_f64).to_f32

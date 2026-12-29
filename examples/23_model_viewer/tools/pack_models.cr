@@ -1292,9 +1292,6 @@ module ModelPackTool
     seven_fifteen_ttf = resolve_font.call("SevenFifteenMonoRounded-Regular.ttf")
 
     win_sys_fallbacks = [] of String
-    ["C:/Windows/Fonts/msgothic.ttc", "C:/Windows/Fonts/meiryo.ttc", "C:/Windows/Fonts/malgun.ttf"].each do |wfp|
-      win_sys_fallbacks << wfp if File.file?(wfp)
-    end
 
     corpus_hash = Digest::SHA1.hexdigest(corpus_text)[0, 16]
     boot_zone = use_sharded_paks ? "mdl_boot" : nil

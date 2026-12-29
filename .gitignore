@@ -15,7 +15,17 @@
 *.iso
 *.o
 *.a
+*.lib
 *.exe
+*.wasm
+*.wasm.gz
+/c_src/build/
+/c_src/lib/
+/dist/
+/web/wasm/
+/web/media/
+/web/js/examples_catalog.generated.js
+/web/js/citrine_docs_catalog.generated.js
 
 # Testing / Scratch
 /docs/*

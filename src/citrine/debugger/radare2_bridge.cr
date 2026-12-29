@@ -1,5 +1,6 @@
 require "json"
 require "../runtime/memory_map"
+require "../cradare2/r5900_disassembler"
 
 module Citrine
   module Debugger
@@ -29,120 +30,111 @@ module Citrine
         sections : Array(ElfSectionInfo),
         unbound_symbols : Array(String)
 
-      # Locates radare2 executable on PATH or known directories, preferring native
-      # `radare2.exe` / `radare2` binaries over `.bat` wrapper shims on Windows.
+      # Optional external radare2 binary locator (only used for interactive GDB attach or raw r2 commands).
+      # All disassembly, symbol analysis, delay-slot audits, and ELF memory-map audits run 100% in-process
+      # via `Citrine::Cradare2::R5900Disassembler`.
       def self.r2_path : String?
-        if env_path = ENV["RADARE2_PATH"]?
-          return env_path if File.exists?(env_path)
-        end
-
-        explicit_candidates = [
-          "C:\\SolVinCache\\tools\\radare2\\radare2-6.2.6-w64\\bin\\radare2.exe",
-          "C:\\Program Files\\radare2\\bin\\radare2.exe",
-          File.expand_path("~/scoop/apps/radare2/current/bin/radare2.exe"),
-          "C:\\SolVinCache\\tools\\radare2\\radare2-6.2.6-w64\\bin\\r2.exe",
-          "C:\\Program Files\\radare2\\bin\\r2.exe",
-          File.expand_path("~/scoop/shims/radare2.exe"),
-          File.expand_path("~/scoop/shims/r2.exe"),
-          "/usr/bin/radare2",
-          "/usr/local/bin/radare2",
-          "/usr/bin/r2",
-          "/usr/local/bin/r2",
-        ]
-
-        explicit_candidates.each do |cand|
-          return cand if File.exists?(cand)
-        end
-
-        {% if flag?(:windows) %}
-          if Dir.exists?("C:\\SolVinCache\\tools\\radare2")
-            globbed = Dir.glob("C:/SolVinCache/tools/radare2/*/bin/radare2.exe")
-            return globbed.first.gsub('/', '\\') unless globbed.empty?
+        {% if flag?(:wasm32) %}
+          return nil
+        {% else %}
+          if env_path = ENV["RADARE2_PATH"]?
+            return env_path if File.exists?(env_path)
           end
-        {% end %}
 
-        ["radare2", "r2"].each do |bin_name|
-          if found = Process.find_executable(bin_name)
-            # Avoid .bat shims if radare2.exe exists right next to it
-            if found.downcase.ends_with?(".bat")
-              sibling_exe = File.join(File.dirname(found), "radare2.exe")
-              return sibling_exe if File.exists?(sibling_exe)
+          ["radare2", "r2"].each do |bin_name|
+            if found = Process.find_executable(bin_name)
+              if found.downcase.ends_with?(".bat")
+                sibling_exe = File.join(File.dirname(found), "radare2.exe")
+                return sibling_exe if File.exists?(sibling_exe)
+              end
+              return found if File.exists?(found)
             end
-            return found if File.exists?(found)
           end
-        end
 
-        nil
+          nil
+        {% end %}
       end
 
-      # Returns true if radare2 is installed and reachable
+      # Embedded R5900 Disassembler & ELF32 Auditor is always available in-process (Desktop & WebAssembly).
       def self.available? : Bool
+        true
+      end
+
+      def self.external_r2_available? : Bool
         !r2_path.nil?
       end
 
-      # Executes non-interactive radare2 command batch against an ELF or ISO
+      # Executes non-interactive radare2 command batch if external r2 is installed; otherwise uses embedded dissector.
       def self.run_command(target_path : String, commands : String, extra_args : Array(String) = [] of String) : String
-        bin = r2_path || raise "radare2 executable not found on system PATH (run 'pwsh scripts/setup-dev.ps1')"
-        args = ["-q", "-c", commands]
-        args.concat(extra_args)
-        args << File.expand_path(target_path)
+        {% unless flag?(:wasm32) %}
+          if bin = r2_path
+            args = ["-q", "-c", commands]
+            args.concat(extra_args)
+            args << File.expand_path(target_path)
 
-        output_io = IO::Memory.new
-        error_io = IO::Memory.new
+            output_io = IO::Memory.new
+            error_io = IO::Memory.new
 
-        Process.run(
-          bin,
-          args,
-          input: Process::Redirect::Close,
-          output: output_io,
-          error: error_io
-        )
+            Process.run(
+              bin,
+              args,
+              input: Process::Redirect::Close,
+              output: output_io,
+              error: error_io
+            )
 
-        output_io.to_s
+            return output_io.to_s
+          end
+        {% end %}
+
+        # Embedded fallback for common r2 inspection commands (`is`, `pd`)
+        dis = Cradare2::R5900Disassembler.from_file(target_path)
+        if commands.includes?("pd ")
+          dis.disassemble_at("main", 25).map(&.formatted).join("\n")
+        else
+          dis.symbols.map { |s| sprintf("0x%08x %6d %s", s.vaddr, s.size, s.name) }.join("\n")
+        end
       end
 
-      # Analyzes symbol table and returns symbol names
+      # Analyzes symbol table in-process via `Cradare2::R5900Disassembler`
       def self.analyze_symbols(target_path : String) : Array(String)
-        output = run_command(target_path, "is")
-        lines = [] of String
-        output.each_line do |l|
-          line = l.strip
-          lines << line unless line.empty?
-        end
-        lines
+        dis = Cradare2::R5900Disassembler.from_file(target_path)
+        dis.symbols.map { |s| sprintf("0x%08x %6d %s", s.vaddr, s.size, s.name) }
       end
 
-      # Disassembles MIPS instructions from the given address or function symbol
+      # Disassembles MIPS R5900 + MMI instructions in-process from an ELF file
       def self.disassemble(target_path : String, symbol_or_addr : String = "main", count : Int32 = 25) : Array(String)
-        cmd = "e scr.color = 0; e asm.pseudo = 0; e asm.arch = mips; e asm.bits = 32; pd #{count} @ #{symbol_or_addr}"
-        output = run_command(target_path, cmd)
-        lines = [] of String
-        output.each_line do |l|
-          line = l.strip
-          lines << line unless line.empty?
-        end
-        lines
+        dis = Cradare2::R5900Disassembler.from_file(target_path)
+        dis.disassemble_at(symbol_or_addr, count).map(&.formatted)
       end
 
-      # Audits branch delay slot utilization in disassembled code
+      # Disassembles MIPS R5900 + MMI instructions directly from in-memory ELF bytes
+      def self.disassemble_bytes(elf_bytes : Bytes, symbol_or_addr : String = "main", count : Int32 = 25) : Array(String)
+        dis = Cradare2::R5900Disassembler.new(elf_bytes)
+        dis.disassemble_at(symbol_or_addr, count).map(&.formatted)
+      end
+
+      # Audits branch delay slot utilization in-process
       def self.audit_delay_slots(target_path : String, symbol_or_addr : String = "main", count : Int32 = 40) : NamedTuple(branches: Int32, delay_slots_filled: Int32, delay_slots_nop: Int32)
-        lines = disassemble(target_path, symbol_or_addr, count)
+        audit_delay_slots_bytes(File.read(target_path).to_slice, symbol_or_addr, count)
+      end
+
+      def self.audit_delay_slots_bytes(elf_bytes : Bytes, symbol_or_addr : String = "main", count : Int32 = 40) : NamedTuple(branches: Int32, delay_slots_filled: Int32, delay_slots_nop: Int32)
+        dis = Cradare2::R5900Disassembler.new(elf_bytes)
+        insns = dis.disassemble_at(symbol_or_addr, count)
         branches = 0
         filled = 0
         nops = 0
 
-        branch_keywords = ["j ", "jal ", "jalr ", "jr ", "bal ", "beq ", "bne ", "beqz ", "bnez ", "bgez ", "bltz "]
-
-        (0...lines.size - 1).each do |i|
-          curr = lines[i].downcase
-          is_br = branch_keywords.any? { |kw| curr.includes?(kw) }
-          if is_br
-            branches += 1
-            delay_slot = lines[i + 1].downcase
-            if delay_slot.includes?("nop")
-              nops += 1
-            else
-              filled += 1
+        if insns.size >= 2
+          (0...insns.size - 1).each do |i|
+            if insns[i].is_branch
+              branches += 1
+              if insns[i + 1].is_nop
+                nops += 1
+              else
+                filled += 1
+              end
             end
           end
         end
@@ -150,73 +142,62 @@ module Citrine
         {branches: branches, delay_slots_filled: filled, delay_slots_nop: nops}
       end
 
-      # Audits a PS2 ELF binary via radare2 (`iSS; iS; is`) against Citrine::Runtime::MemoryMap:
-      # 1. All PT_LOAD segments strictly ascending by vaddr and pairwise non-overlapping
-      # 2. .text segment is -r-x within [0x00100000, 0x00280000) (never writable)
-      # 3. .rodata segment is -r-- (never writable), and .rodata + .data stay < 0x00800000
-      # 4. .pad covers 0x00480000..0x00486000 disjoint from .scratch (0x00400000..0x00480000)
-      # 5. All runtime SHT_NOBITS regions (.bss, .mark_stack, .scratch, .gif_dma, .heap,
-      #    .vreg_overflow, .fibers, .stack, .spram) exist at exact MemoryMap coordinates
-      # 6. Zero symbols in `.symtab` (`is`) have unbound (`----------`) section mappings
+      # Audits a PS2 ELF binary 100% in-process against `Citrine::Runtime::MemoryMap`
       def self.verify_elf_memory_map(elf_path : String) : MemoryMapAudit
-        raw = run_command(
-          elf_path,
-          "e scr.color = 0; iSSj; ?e ===CITRINE_SECTIONS===; iSj; ?e ===CITRINE_SYMBOLS===; isj"
-        )
+        verify_elf_memory_map_bytes(File.read(elf_path).to_slice)
+      end
 
-        parts_a = raw.split("===CITRINE_SECTIONS===", 2)
-        seg_json_str = extract_json_array(parts_a[0]? || "[]")
-        rest = parts_a[1]? || ""
-        parts_b = rest.split("===CITRINE_SYMBOLS===", 2)
-        sec_json_str = extract_json_array(parts_b[0]? || "[]")
-        sym_json_str = extract_json_array(parts_b[1]? || "[]")
+      def self.verify_elf_memory_map_bytes(elf_bytes : Bytes) : MemoryMapAudit
+        dis = Cradare2::R5900Disassembler.new(elf_bytes)
 
         segments = [] of ElfSegmentInfo
-        JSON.parse(seg_json_str).as_a.each do |item|
-          name = item["name"]?.try(&.as_s?) || ""
-          vaddr = (item["vaddr"]?.try(&.as_i64?) || 0_i64).to_u32!
-          vsize = (item["vsize"]?.try(&.as_i64?) || 0_i64).to_u32!
-          paddr = (item["paddr"]?.try(&.as_i64?) || 0_i64).to_u32!
-          filesz = (item["size"]?.try(&.as_i64?) || 0_i64).to_u32!
-          perm = item["perm"]?.try(&.as_s?) || ""
-          segments << ElfSegmentInfo.new(name, vaddr, vsize, paddr, filesz, perm)
+        load_idx = 0
+        dis.program_headers.each do |ph|
+          if ph.p_type == 1_u32 # PT_LOAD
+            segments << ElfSegmentInfo.new(
+              name: "LOAD#{load_idx}",
+              vaddr: ph.vaddr,
+              vsize: ph.memsz,
+              paddr: ph.paddr,
+              filesz: ph.filesz,
+              perm: ph.perm_string
+            )
+            load_idx += 1
+          end
         end
 
         sections = [] of ElfSectionInfo
-        JSON.parse(sec_json_str).as_a.each do |item|
-          name = item["name"]?.try(&.as_s?) || ""
-          next if name.empty?
-          vaddr = (item["vaddr"]?.try(&.as_i64?) || 0_i64).to_u32!
-          vsize = (item["vsize"]?.try(&.as_i64?) || 0_i64).to_u32!
-          filesz = (item["size"]?.try(&.as_i64?) || 0_i64).to_u32!
-          perm = item["perm"]?.try(&.as_s?) || ""
-          kind = item["type"]?.try(&.as_s?) || ""
-          sections << ElfSectionInfo.new(name, vaddr, vsize, filesz, perm, kind)
+        dis.section_headers.each do |sh|
+          next if sh.name.empty?
+          sections << ElfSectionInfo.new(
+            name: sh.name,
+            vaddr: sh.vaddr,
+            vsize: sh.size,
+            filesz: sh.sh_type == 8_u32 ? 0_u32 : sh.size,
+            perm: sh.perm_string,
+            kind: sh.kind_name
+          )
         end
 
         alloc_sections = sections.select { |sc| sc.vaddr > 0_u32 }
         unbound_symbols = [] of String
-        JSON.parse(sym_json_str).as_a.each do |sym|
-          sname = sym["name"]?.try(&.as_s?) || ""
-          next if sname.empty?
-          svaddr = (sym["vaddr"]?.try(&.as_i64?) || 0_i64).to_u32!
-          spaddr_raw = sym["paddr"]?.try { |v| v.as_i64? || (v.raw.is_a?(UInt64) ? v.raw.as(UInt64).to_i64! : nil) } || 0_i64
+        dis.symbols.each do |sym|
+          next if sym.name.empty?
           owner = alloc_sections.find do |sc|
             eff_sz = sc.vsize > 0_u32 ? sc.vsize : 1_u32
-            svaddr >= sc.vaddr && svaddr < (sc.vaddr &+ eff_sz)
+            sym.vaddr >= sc.vaddr && sym.vaddr < (sc.vaddr &+ eff_sz)
           end
           if owner.nil?
-            unbound_symbols << "#{sname}@0x#{svaddr.to_s(16)}"
-          elsif owner.kind == "PROGBITS" && (spaddr_raw <= 0_i64 || spaddr_raw == -1_i64)
-            unbound_symbols << "#{sname}(unmapped-paddr)"
+            unbound_symbols << "#{sym.name}@0x#{sym.vaddr.to_s(16)}"
+          elsif owner.kind == "PROGBITS" && dis.vaddr_to_file_offset(sym.vaddr).nil?
+            unbound_symbols << "#{sym.name}(unmapped-paddr)"
           end
         end
 
         errors = [] of String
-
         load_segs = segments.select { |sg| sg.name.starts_with?("LOAD") }
         if load_segs.size < 3
-          errors << "Expected >= 3 PT_LOAD segments in radare2 iSSj output, found #{load_segs.size}"
+          errors << "Expected >= 3 PT_LOAD segments, found #{load_segs.size}"
         end
 
         (0...load_segs.size).each do |i|
@@ -292,7 +273,7 @@ module Citrine
         end
 
         unless unbound_symbols.empty?
-          errors << "Found #{unbound_symbols.size} unbound symbol(s) in radare2 `isj`: #{unbound_symbols.first(5).join(", ")}"
+          errors << "Found #{unbound_symbols.size} unbound symbol(s): #{unbound_symbols.first(5).join(", ")}"
         end
 
         MemoryMapAudit.new(
@@ -302,13 +283,6 @@ module Citrine
           sections: sections,
           unbound_symbols: unbound_symbols
         )
-      end
-
-      private def self.extract_json_array(chunk : String) : String
-        l = chunk.index('[')
-        r = chunk.rindex(']')
-        return "[]" unless l && r && r >= l
-        chunk[l..r].gsub("18446744073709551615", "-1")
       end
     end
   end
