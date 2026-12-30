@@ -159,8 +159,14 @@ module Citrine
         "Vector2"
       when "Citrine::Color"
         "Color"
-      when "Rectangle", "Citrine::Rect", "Citrine::Rectangle"
+      when "Citrine::Rect", "Citrine::Rectangle"
         "Rect"
+      when "Rectangle"
+        if (p = @program) && p.structs.has_key?("Rectangle") && !p.structs["Rectangle"]?.same?(p.structs["Rect"]?)
+          "Rectangle"
+        else
+          "Rect"
+        end
       when "Citrine::Vector3"
         "Vector3"
       when "Citrine::Camera3D"
@@ -175,8 +181,14 @@ module Citrine
         "Sound"
       when "Citrine::Music"
         "Music"
-      when "Video", "Citrine::Video", "Citrine::VideoStream"
+      when "Citrine::Video", "Citrine::VideoStream"
         "VideoStream"
+      when "Video"
+        if (p = @program) && p.structs.has_key?("Video") && !p.structs["Video"]?.same?(p.structs["VideoStream"]?)
+          "Video"
+        else
+          "VideoStream"
+        end
       when "Citrine::Random"
         "Random"
       when "File::Stream", "Citrine::File::Stream"

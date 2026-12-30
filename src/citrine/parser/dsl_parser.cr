@@ -89,10 +89,13 @@ module Citrine
 
     private def auto_load_citrine_submodules(ast : Crystal::ASTNode, program : ParsedProgram)
       src_str = ast.to_s
-      if !program.loaded_requires.includes?("citrine/draw3d") && !program.structs.has_key?("Model") &&
-         (src_str.includes?("Model") || src_str.includes?("Mesh") || src_str.includes?("Material") ||
+      if !program.loaded_requires.includes?("citrine/draw3d") &&
+         !program.structs.has_key?("Model") && !program.structs.has_key?("Mesh") && !program.structs.has_key?("Material") &&
+         (src_str.includes?("Citrine::Model") || src_str.includes?("Model.load") || src_str.includes?("Model.new") ||
+         src_str.includes?("Citrine::Mesh") || src_str.includes?("Mesh.") ||
+         src_str.includes?("Citrine::Material") || src_str.includes?("Material.") ||
          src_str.includes?("Draw3D") || src_str.includes?("BoundingBox") || src_str.includes?("Matrix4") ||
-         src_str.includes?("load_model") || src_str.includes?("draw_3d"))
+         src_str.includes?("load_model") || src_str.includes?("draw_model") || src_str.includes?("draw_3d"))
         handle_require("citrine/draw3d", program)
       end
       if !program.loaded_requires.includes?("citrine/draw2d") && !program.modules.has_key?("Draw2D") &&

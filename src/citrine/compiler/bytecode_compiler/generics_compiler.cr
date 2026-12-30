@@ -129,13 +129,14 @@ module Citrine
       uses_sprite_sheet = StdlibPrelude.program_mentions?(program, "SpriteSheet") ||
                           StdlibPrelude.program_mentions?(program, ".sheet(")
 
-      uses_rect = StdlibPrelude.program_mentions?(program, "Rect") ||
-                  StdlibPrelude.program_mentions?(program, "Rectangle") ||
+      uses_rect = (StdlibPrelude.program_mentions?(program, "Rect") && !(!StdlibPrelude.program_mentions?(program, "Citrine::Rect") && !StdlibPrelude.program_mentions?(program, "Rect.") && !StdlibPrelude.program_mentions?(program, ": Rect") && program.structs.has_key?("Rectangle"))) ||
+                  (StdlibPrelude.program_mentions?(program, "Rectangle") && !program.structs.has_key?("Rectangle")) ||
+                  StdlibPrelude.program_mentions?(program, "Citrine::Rectangle") ||
                   StdlibPrelude.program_mentions?(program, "draw_rectangle_rec") ||
                   uses_sprite_sheet
       if uses_rect && !program.structs.has_key?("Rect")
         program.structs["Rect"] = StdlibPrelude.rect_def
-        program.structs["Rectangle"] ||= program.structs["Rect"]
+        program.structs["Rectangle"] = program.structs["Rect"] unless program.structs.has_key?("Rectangle")
         program.structs["Citrine::Rect"] ||= program.structs["Rect"]
         program.structs["Citrine::Rectangle"] ||= program.structs["Rect"]
       end
@@ -147,15 +148,16 @@ module Citrine
 
       uses_video_stream = StdlibPrelude.program_mentions?(program, "VideoStream") ||
                           StdlibPrelude.program_mentions?(program, "Citrine::Video") ||
-                          StdlibPrelude.program_mentions?(program, "Video.")
+                          (StdlibPrelude.program_mentions?(program, "Video.") && !program.structs.has_key?("Video"))
       if uses_video_stream && !program.structs.has_key?("VideoStream")
         program.structs["VideoStream"] = StdlibPrelude.video_stream_def
         program.structs["Citrine::VideoStream"] ||= program.structs["VideoStream"]
-        program.structs["Video"] ||= program.structs["VideoStream"]
+        program.structs["Video"] = program.structs["VideoStream"] unless program.structs.has_key?("Video")
         program.structs["Citrine::Video"] ||= program.structs["VideoStream"]
       end
 
-      uses_music = StdlibPrelude.program_mentions?(program, "Music") ||
+      uses_music = StdlibPrelude.program_mentions?(program, "Citrine::Music") ||
+                   (StdlibPrelude.program_mentions?(program, "Music") && !program.structs.has_key?("Music")) ||
                    StdlibPrelude.program_mentions?(program, "load_music_stream") ||
                    StdlibPrelude.program_mentions?(program, "play_music_stream")
       if uses_music && !program.structs.has_key?("Music")
