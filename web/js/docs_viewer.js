@@ -1,18 +1,11 @@
 // =============================================================================
-// Citrine Web Studio — Unified Citrine SDK & Live Game Docs Viewer (`[ DOCS ]`)
+// Citrine Web Studio — Unified Citrine SDK & Live Game Docs Viewer (`Docs` Tab)
 // =============================================================================
-// Renders documentation for BOTH:
-//   1. The Game Currently Being Worked On (`★ CURRENT GAME DOCS`):
-//      - Extracted live in-browser via `citrine_studio_wasm_extract_docs`
-//        (`Crystal::Parser` with `wants_doc = true`, < 10 ms!)
-//      - Project Overview (PS2 window resolution/title/FPS, required Citrine
-//        subsystems, referenced disc assets, top-of-file controls/banner docs)
-//      - Project Markdown pages (`README.md`, `CREDITS.txt`, `docs/*.md`)
-//      - Every game `class`, `struct`, `record`, `module`, `enum`, constant,
-//        macro, and method with 1-click `[ ↗ file:line ]` jump into CodeMirror!
-//   2. Citrine PlayStation 2 SDK Documentation:
-//      - All 25 Learning-Track & Deep Architecture Guides (`CITRINE_SDK_GUIDES`)
-//      - Complete PlayStation 2 Game & Compile-Time Tools API (`CITRINE_SDK_TYPES`)
+// Compact, container-responsive documentation viewer for narrow split panes
+// and full-width Focus Mode, covering BOTH:
+//   1. Active Game Documentation (`Game` — live `Crystal::Parser` AST + MD)
+//   2. Citrine SDK Learning Tracks & Architecture Guides (`Guides`)
+//   3. Citrine PS2 Game & Compile-Time Asset Tools API (`PS2 API`)
 // =============================================================================
 
 import {
@@ -45,25 +38,24 @@ function kindBadgeLabel(kind) {
 
 function sdkSubsystemGroup(requirePath) {
   const r = String(requirePath || 'citrine');
-  if (r === 'citrine') return '01 · Core Engine (citrine)';
-  if (r.includes('draw2d') || r === 'citrine/draw') return '02 · 2D Graphics (draw2d)';
+  if (r === 'citrine') return '01 · Core Engine';
+  if (r.includes('draw2d') || r === 'citrine/draw') return '02 · 2D Graphics';
   if (r.includes('draw3d') || r.includes('billboard') || r.includes('particles3d') || r.includes('gl') || r.includes('camera')) {
-    return '03 · 3D Graphics & Camera';
+    return '03 · 3D & Camera';
   }
   if (r.includes('audio')) return '04 · Audio & SPU2';
-  if (r.includes('video')) return '05 · FMV Video (CVF2)';
-  if (r.includes('collision3d') || r.includes('fps') || r.includes('physics')) return '06 · Physics, Collision & FPS';
-  if (r.includes('ui') || r.includes('input')) return '07 · Console UI & Input';
+  if (r.includes('video')) return '05 · FMV Video';
+  if (r.includes('collision3d') || r.includes('fps') || r.includes('physics')) return '06 · Physics & FPS';
+  if (r.includes('ui') || r.includes('input')) return '07 · UI & Input';
   if (r.includes('overlay') || r.includes('fs') || r.includes('io') || r.includes('assets') || r.includes('scene')) {
-    return '08 · Overlays, VFS & Assets';
+    return '08 · VFS & Overlays';
   }
-  if (r.includes('concurrency')) return '09 · Fibers & Concurrency';
-  if (r.includes('hardware') || r.includes('shader') || r.includes('compute')) return '10 · PS2 Hardware & Shaders';
-  if (r === 'citrine/tools') return '11 · Compile-Time Tools';
-  return '12 · Utilities, Math & RNG';
+  if (r.includes('concurrency')) return '09 · Concurrency';
+  if (r.includes('hardware') || r.includes('shader') || r.includes('compute')) return '10 · PS2 Hardware';
+  if (r === 'citrine/tools') return '11 · Build Tools';
+  return '12 · Math & Utils';
 }
 
-// Lightweight, XSS-safe Markdown-to-HTML renderer with GFM tables & copyable code blocks
 export function renderMarkdownHtml(mdText) {
   if (!mdText || !mdText.trim()) return '';
   const lines = String(mdText).replace(/\r\n/g, '\n').split('\n');
@@ -71,7 +63,7 @@ export function renderMarkdownHtml(mdText) {
   let inCode = false;
   let codeLang = '';
   let codeBuf = [];
-  let listType = null; // 'ul' | 'ol'
+  let listType = null;
   let tableRows = [];
 
   const closeList = () => {
@@ -85,7 +77,6 @@ export function renderMarkdownHtml(mdText) {
     if (tableRows.length === 0) return;
     let html = '<div class="wb-table-wrap"><table class="wb-table">';
     tableRows.forEach((rowCells, rIdx) => {
-      // Skip separator row `| :--- | :--- |`
       if (rIdx === 1 && rowCells.every((c) => /^:?-+:?$/.test(c.trim()))) return;
       const tag = rIdx === 0 ? 'th' : 'td';
       if (rIdx === 0) html += '<thead>';
@@ -103,7 +94,6 @@ export function renderMarkdownHtml(mdText) {
   };
 
   const formatInlineMd = (raw) => {
-    // Extract inline code spans first so inner characters aren't mutated
     const codeSpans = [];
     let s = escHtml(raw).replace(/`([^`]+)`/g, (_, code) => {
       const idx = codeSpans.length;
@@ -128,7 +118,7 @@ export function renderMarkdownHtml(mdText) {
           <div class="docs-code-card">
             <div class="docs-code-head">
               <span>${escHtml(codeLang || 'crystal')}</span>
-              <button type="button" class="export-btn mini-btn" data-copy-code="${escHtml(codeStr)}">[ COPY ]</button>
+              <button type="button" class="export-btn mini-btn icon-btn" data-copy-code="${escHtml(codeStr)}" title="Copy code snippet"><i class="fa-regular fa-copy"></i> Copy</button>
             </div>
             <pre class="docs-code-pre"><code>${escHtml(codeStr)}</code></pre>
           </div>
@@ -222,10 +212,11 @@ export function renderMarkdownHtml(mdText) {
 export class DocsViewerController {
   constructor(mountEl, callbacks) {
     this.mountEl = mountEl;
-    this.cb = callbacks; // { extractGameDocs, jumpToSource(file, line), openAsset(relPath), copyText(str) }
+    this.cb = callbacks; // { extractGameDocs, jumpToSource(file, line), openAsset(relPath), copyText(str), getFocusIconClass }
     this.scope = 'game'; // 'game' | 'guides' | 'api'
     this.query = '';
     this.gameDocs = null;
+    this.navCollapsed = false;
     this.selectedId = '__game_overview__';
     this.sdkTypeByName = new Map();
     for (const t of CITRINE_SDK_TYPES) {
@@ -238,38 +229,60 @@ export class DocsViewerController {
   }
 
   renderShell() {
+    const focusIcon = this.cb.getFocusIconClass ? this.cb.getFocusIconClass() : 'fa-solid fa-expand';
     this.mountEl.innerHTML = `
       <div class="docs-shell">
-        <div class="docs-topbar">
-          <div class="docs-scope-tabs" role="tablist">
-            <button type="button" class="export-btn mini-btn active" data-docs-scope="game">
-              [ ★ CURRENT GAME DOCS <span id="docs-cnt-game" class="docs-pill-cnt">0</span> ]
+        <div class="subtab-bar">
+          <div class="subtab-bar-group" role="tablist">
+            <button type="button" id="docs-btn-toggle-nav" class="export-btn mini-btn icon-btn" title="Toggle documentation topics sidebar">
+              <i class="fa-solid fa-bars"></i>
             </button>
-            <button type="button" class="export-btn mini-btn" data-docs-scope="guides">
-              [ CITRINE GUIDES <span id="docs-cnt-guides" class="docs-pill-cnt">${CITRINE_SDK_GUIDES.length}</span> ]
+            <button type="button" class="export-btn mini-btn icon-btn active" data-docs-scope="game" title="Live AST &amp; Markdown documentation for your active PlayStation 2 game">
+              <i class="fa-solid fa-gamepad"></i>
+              <span>Game</span>
+              <span id="docs-cnt-game" class="docs-pill-cnt">0</span>
             </button>
-            <button type="button" class="export-btn mini-btn" data-docs-scope="api">
-              [ CITRINE PS2 API <span id="docs-cnt-api" class="docs-pill-cnt">${CITRINE_SDK_TYPES.length}</span> ]
+            <button type="button" class="export-btn mini-btn icon-btn" data-docs-scope="guides" title="Citrine PS2 SDK learning tracks &amp; hardware architecture guides">
+              <i class="fa-solid fa-compass"></i>
+              <span>Guides</span>
+              <span id="docs-cnt-guides" class="docs-pill-cnt">${CITRINE_SDK_GUIDES.length}</span>
+            </button>
+            <button type="button" class="export-btn mini-btn icon-btn" data-docs-scope="api" title="Citrine PlayStation 2 Game &amp; Compile-Time Tools API reference">
+              <i class="fa-solid fa-cube"></i>
+              <span>PS2 API</span>
+              <span id="docs-cnt-api" class="docs-pill-cnt">${CITRINE_SDK_TYPES.length}</span>
             </button>
           </div>
-          <div class="docs-search-wrap">
-            <input id="docs-search-input" type="text" class="docs-search-input" placeholder="Search game classes/methods, Citrine PS2 APIs, or hardware guides…" autocomplete="off" spellcheck="false" />
-            <button type="button" id="docs-btn-refresh" class="export-btn mini-btn" title="Re-parse live Crystal AST &amp; Markdown docs from current game workspace">[ ↻ REFRESH ]</button>
+          <div class="subtab-bar-group">
+            <input id="docs-search-input" type="text" class="compact-search" placeholder="Search docs…" title="Search game classes/methods, SDK guides, or PS2 APIs" autocomplete="off" spellcheck="false" />
+            <button type="button" id="docs-btn-refresh" class="export-btn mini-btn icon-btn" title="Refresh live Crystal AST docs from workspace">
+              <i class="fa-solid fa-arrows-rotate"></i>
+            </button>
+            <button type="button" class="export-btn mini-btn icon-btn" data-focus-tab="docs" title="Toggle Docs Focus Mode (Esc to exit)">
+              <i class="${escHtml(focusIcon)}"></i>
+            </button>
           </div>
         </div>
-        <div class="docs-split">
+        <div id="docs-split" class="docs-split">
           <aside id="docs-sidebar" class="docs-sidebar" aria-label="Documentation Navigation"></aside>
           <article id="docs-article" class="docs-article" aria-live="polite"></article>
         </div>
       </div>
     `;
 
+    this.splitEl = this.mountEl.querySelector('#docs-split');
     this.sidebarEl = this.mountEl.querySelector('#docs-sidebar');
     this.articleEl = this.mountEl.querySelector('#docs-article');
     this.searchEl = this.mountEl.querySelector('#docs-search-input');
     this.cntGameEl = this.mountEl.querySelector('#docs-cnt-game');
     this.cntGuidesEl = this.mountEl.querySelector('#docs-cnt-guides');
     this.cntApiEl = this.mountEl.querySelector('#docs-cnt-api');
+
+    const btnToggleNav = this.mountEl.querySelector('#docs-btn-toggle-nav');
+    btnToggleNav.addEventListener('click', () => {
+      this.navCollapsed = !this.navCollapsed;
+      this.splitEl.classList.toggle('docs-nav-collapsed', this.navCollapsed);
+    });
 
     this.mountEl.querySelectorAll('[data-docs-scope]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -389,20 +402,20 @@ export class DocsViewerController {
   // Scope 1: Live Current Game Documentation
   // ---------------------------------------------------------------------------
   renderGameSidebarAndArticle(pages, types, qLow) {
-    let navHtml = `<div class="tree-group-label">Active PS2 Game</div>`;
+    let navHtml = `<div class="tree-group-label">Active Game</div>`;
     navHtml += `
-      <div class="tree-item ${this.selectedId === '__game_overview__' ? 'active' : ''}" data-doc-id="__game_overview__">
-        <span class="tree-item-name">★ Game Overview</span>
+      <div class="tree-item ${this.selectedId === '__game_overview__' ? 'active' : ''}" data-doc-id="__game_overview__" title="Game Overview, GS resolution, subsystems &amp; symbols">
+        <span class="tree-item-name">★ Overview</span>
         <span class="tree-item-meta">HUD</span>
       </div>
     `;
 
     if (pages.length > 0) {
-      navHtml += `<div class="tree-group-label">Project Docs (${pages.length})</div>`;
+      navHtml += `<div class="tree-group-label">Docs (${pages.length})</div>`;
       for (const p of pages) {
         navHtml += `
-          <div class="tree-item ${this.selectedId === p.id ? 'active' : ''}" data-doc-id="${escHtml(p.id)}">
-            <span class="tree-item-name" title="${escHtml(p.file)}">${escHtml(p.title)}</span>
+          <div class="tree-item ${this.selectedId === p.id ? 'active' : ''}" data-doc-id="${escHtml(p.id)}" title="${escHtml(p.title)} (${escHtml(p.file)})">
+            <span class="tree-item-name">${escHtml(p.title)}</span>
             <span class="tree-item-meta">MD</span>
           </div>
         `;
@@ -410,25 +423,25 @@ export class DocsViewerController {
     }
 
     if (types.length > 0) {
-      navHtml += `<div class="tree-group-label">Game Types &amp; Scripts (${types.length})</div>`;
+      navHtml += `<div class="tree-group-label">Symbols (${types.length})</div>`;
       for (const t of types) {
         const id = `gtype:${t.full_name}`;
         navHtml += `
-          <div class="tree-item ${this.selectedId === id ? 'active' : ''}" data-doc-id="${escHtml(id)}">
-            <span class="tree-item-name" title="${escHtml(t.full_name)}">${escHtml(t.full_name)}</span>
+          <div class="tree-item ${this.selectedId === id ? 'active' : ''}" data-doc-id="${escHtml(id)}" title="${escHtml(t.full_name)} (${escHtml(t.file)}:${t.line})">
+            <span class="tree-item-name">${escHtml(t.full_name)}</span>
             <span class="tree-item-meta">${kindBadgeLabel(t.kind)}</span>
           </div>
         `;
       }
     } else if (!qLow) {
-      navHtml += `<div class="docs-nav-hint">Add <code># doc comments</code> above classes, structs, or defs in your game to document them live!</div>`;
+      navHtml += `<div class="docs-nav-hint">Add <code># doc comments</code> above classes, structs, or defs in your game to document them live.</div>`;
     }
 
     this.sidebarEl.innerHTML = navHtml;
     this.wireSidebarClicks();
 
     if (!this.gameDocs) {
-      this.articleEl.innerHTML = `<div class="wb-loading">Extracting live Crystal AST documentation for current game…</div>`;
+      this.articleEl.innerHTML = `<div class="wb-loading">Extracting live Crystal AST documentation…</div>`;
       return;
     }
 
@@ -449,19 +462,20 @@ export class DocsViewerController {
             <span class="wb-badge">${escHtml(foundPage.category)}</span>
             <h2 class="docs-title">${escHtml(foundPage.title)}</h2>
           </div>
-          <button type="button" class="export-btn mini-btn" data-jump-file="${escHtml(foundPage.file)}" data-jump-line="1">[ ↗ EDIT ${escHtml(foundPage.file)} ]</button>
+          <button type="button" class="export-btn mini-btn icon-btn" data-jump-file="${escHtml(foundPage.file)}" data-jump-line="1" title="Open ${escHtml(foundPage.file)} in editor">
+            <i class="fa-solid fa-arrow-up-right-from-square"></i> ${escHtml(foundPage.file)}
+          </button>
         </div>
         <div class="docs-md-body">${renderMarkdownHtml(foundPage.content)}</div>
       `;
       return;
     }
 
-    // Default: Game Overview Page
     const gm = this.gameDocs.game_meta || {};
     const warns = (this.gameDocs.warnings || [])
       .map(
         (w) =>
-          `<div class="docs-warn-banner">Syntax warning in <code>${escHtml(w.file)}:${w.line}</code> — ${escHtml(w.message)} <button type="button" class="export-btn mini-btn" data-jump-file="${escHtml(w.file)}" data-jump-line="${w.line}">[ JUMP ]</button></div>`
+          `<div class="docs-warn-banner"><span>Syntax warning in <code>${escHtml(w.file)}:${w.line}</code> — ${escHtml(w.message)}</span><button type="button" class="export-btn mini-btn" data-jump-file="${escHtml(w.file)}" data-jump-line="${w.line}">Jump</button></div>`
       )
       .join('');
 
@@ -469,18 +483,18 @@ export class DocsViewerController {
       .map((r) => {
         const isCitrine = r === 'citrine' || r.startsWith('citrine/');
         return isCitrine
-          ? `<button type="button" class="export-btn mini-btn" data-open-sdk-req="${escHtml(r)}" title="View Citrine SDK docs for ${escHtml(r)}">require "${escHtml(r)}"</button>`
-          : `<span class="wb-badge">require "${escHtml(r)}"</span>`;
+          ? `<button type="button" class="export-btn mini-btn" data-open-sdk-req="${escHtml(r)}" title="Open Citrine PS2 API docs for ${escHtml(r)}">${escHtml(r)}</button>`
+          : `<span class="wb-badge" title="Local module require">${escHtml(r)}</span>`;
       })
-      .join(' ');
+      .join('');
 
     const assetPills = (gm.referenced_assets || [])
       .slice(0, 24)
       .map(
         (a) =>
-          `<button type="button" class="export-btn mini-btn" data-open-asset="${escHtml(a)}" title="Inspect asset in Workbench">${escHtml(a)}</button>`
+          `<button type="button" class="export-btn mini-btn" data-open-asset="${escHtml(a)}" title="Inspect ${escHtml(a)} in Assets tab">${escHtml(a.split('/').pop())}</button>`
       )
-      .join(' ');
+      .join('');
 
     const typeSummaryRows = ((this.gameDocs && this.gameDocs.types) || [])
       .map((t) => {
@@ -489,12 +503,19 @@ export class DocsViewerController {
           (t.class_methods || []).length +
           (t.instance_methods || []).length +
           (t.macros || []).length;
+        const summary = t.summary || `${(t.properties || []).length} props • ${mCount} methods • ${(t.constants || []).length} consts`;
         return `
-          <tr>
+          <tr title="${escHtml(t.full_name)} — ${escHtml(summary)} (${escHtml(t.file)}:${t.line})">
             <td><span class="wb-badge">${kindBadgeLabel(t.kind)}</span></td>
-            <td><a href="#" data-select-doc="gtype:${escHtml(t.full_name)}"><strong>${escHtml(t.full_name)}</strong></a></td>
-            <td>${escHtml(t.summary || `${(t.properties || []).length} props, ${mCount} methods, ${(t.constants || []).length} consts`)}</td>
-            <td><button type="button" class="export-btn mini-btn" data-jump-file="${escHtml(t.file)}" data-jump-line="${t.line}">${escHtml(t.file)}:${t.line}</button></td>
+            <td class="td-truncate">
+              <a href="#" data-select-doc="gtype:${escHtml(t.full_name)}"><strong>${escHtml(t.full_name)}</strong></a>
+              <span class="wb-meta"> — ${escHtml(summary)}</span>
+            </td>
+            <td>
+              <button type="button" class="export-btn mini-btn icon-btn" data-jump-file="${escHtml(t.file)}" data-jump-line="${t.line}" title="Jump to ${escHtml(t.file)}:${t.line}">
+                <i class="fa-solid fa-arrow-up-right-from-square"></i> L${t.line}
+              </button>
+            </td>
           </tr>
         `;
       })
@@ -504,50 +525,41 @@ export class DocsViewerController {
       ${warns}
       <div class="docs-type-header">
         <div>
-          <span class="wb-badge">ACTIVE PS2 GAME PROJECT</span>
+          <span class="wb-badge" title="${gm.window_title ? `GS Window: ${escHtml(gm.window_title)}` : 'Active Workspace'}">${gm.window_width || 640}×${gm.window_height || 448} @ ${gm.target_fps || 60} FPS</span>
+          <span class="wb-badge">${gm.source_files_count || 1} .cr • ${gm.total_lines_of_code || 0} LOC</span>
           <h2 class="docs-title">${escHtml(this.gameDocs.project_name)}</h2>
-        </div>
-        <div class="wb-zoom-btns">
-          <span class="wb-badge">${gm.window_width || 640}×${gm.window_height || 448} @ ${gm.target_fps || 60} FPS</span>
-          <span class="wb-badge">${gm.source_files_count || 1} .cr file(s) • ${gm.total_lines_of_code || 0} LOC</span>
         </div>
       </div>
 
       ${
-        gm.window_title
-          ? `<p class="docs-subtitle">GS Window Title: <code>"${escHtml(gm.window_title)}"</code></p>`
-          : ''
-      }
-
-      ${
         this.gameDocs.overview_markdown
           ? `<div class="docs-overview-box">${renderMarkdownHtml(this.gameDocs.overview_markdown)}</div>`
-          : `<div class="docs-overview-box"><p class="docs-p">Add a leading <code># ...</code> header comment in <code>main.cr</code> or a <code>README.md</code> file to describe your game's story, DualShock 2 controls, and architecture here.</p></div>`
+          : `<div class="docs-overview-box"><p class="docs-p">Add a leading <code># ...</code> header comment in <code>main.cr</code> or a <code>README.md</code> file to document your game's controls and architecture here.</p></div>`
       }
 
       ${
         reqPills
-          ? `<h4 class="wb-section-title">[ MOUNTED CITRINE SUBSYSTEMS &amp; IMPORTS ]</h4><div class="docs-pill-cloud">${reqPills}</div>`
+          ? `<h4 class="wb-section-title">Citrine Subsystems</h4><div class="docs-pill-cloud">${reqPills}</div>`
           : ''
       }
 
       ${
         assetPills
-          ? `<h4 class="wb-section-title">[ REFERENCED PLAYSTATION 2 DISC ASSETS ]</h4><div class="docs-pill-cloud">${assetPills}</div>`
+          ? `<h4 class="wb-section-title">Referenced Disc Assets</h4><div class="docs-pill-cloud">${assetPills}</div>`
           : ''
       }
 
-      <h4 class="wb-section-title">[ GAME SYMBOLS &amp; API INDEX (${((this.gameDocs && this.gameDocs.types) || []).length}) ]</h4>
+      <h4 class="wb-section-title">Game Symbols (${((this.gameDocs && this.gameDocs.types) || []).length})</h4>
       ${
         typeSummaryRows
-          ? `<div class="wb-table-wrap"><table class="wb-table"><thead><tr><th>Kind</th><th>Type / Script</th><th>Summary</th><th>Source</th></tr></thead><tbody>${typeSummaryRows}</tbody></table></div>`
-          : `<p class="wb-muted">No custom classes, structs, functions, or constants declared yet in this workspace.</p>`
+          ? `<div class="wb-table-wrap"><table class="wb-table"><thead><tr><th>Kind</th><th>Symbol &amp; Summary</th><th>Src</th></tr></thead><tbody>${typeSummaryRows}</tbody></table></div>`
+          : `<p class="wb-muted">No custom classes, structs, functions, or constants declared yet.</p>`
       }
     `;
   }
 
   // ---------------------------------------------------------------------------
-  // Scope 2: Citrine SDK Learning Tracks & Architecture Guides
+  // Scope 2: Citrine SDK Guides
   // ---------------------------------------------------------------------------
   renderGuidesSidebarAndArticle(guides) {
     const byTrack = new Map();
@@ -562,11 +574,11 @@ export class DocsViewerController {
 
     let navHtml = '';
     for (const [track, items] of byTrack.entries()) {
-      navHtml += `<div class="tree-group-label">${escHtml(track)}</div>`;
+      navHtml += `<div class="tree-group-label" title="${escHtml(track)}">${escHtml(track)}</div>`;
       for (const g of items) {
         navHtml += `
-          <div class="tree-item ${this.selectedId === g.id ? 'active' : ''}" data-doc-id="${escHtml(g.id)}">
-            <span class="tree-item-name" title="${escHtml(g.title)}">${escHtml(g.title)}</span>
+          <div class="tree-item ${this.selectedId === g.id ? 'active' : ''}" data-doc-id="${escHtml(g.id)}" title="${escHtml(g.title)} — ${escHtml(g.summary || '')}">
+            <span class="tree-item-name">${escHtml(g.title)}</span>
           </div>
         `;
       }
@@ -583,7 +595,7 @@ export class DocsViewerController {
     this.articleEl.innerHTML = `
       <div class="docs-type-header">
         <div>
-          <span class="wb-badge">CITRINE SDK v${escHtml(CITRINE_SDK_VERSION)} • ${escHtml(activeGuide.track)}</span>
+          <span class="wb-badge">Citrine v${escHtml(CITRINE_SDK_VERSION)} • ${escHtml(activeGuide.track)}</span>
         </div>
       </div>
       <div class="docs-md-body">${renderMarkdownHtml(activeGuide.markdown)}</div>
@@ -591,7 +603,7 @@ export class DocsViewerController {
   }
 
   // ---------------------------------------------------------------------------
-  // Scope 3: Citrine PS2 Game & Asset Tools API Reference
+  // Scope 3: Citrine PS2 API Reference
   // ---------------------------------------------------------------------------
   renderApiSidebarAndArticle(types) {
     const grouped = new Map();
@@ -610,15 +622,16 @@ export class DocsViewerController {
     for (const grp of sortedGroups) {
       navHtml += `<div class="tree-group-label">${escHtml(grp)}</div>`;
       for (const t of grouped.get(grp)) {
+        const displayName = t.full_name.replace(/^Citrine::/, '');
         navHtml += `
-          <div class="tree-item ${this.selectedId === t.full_name ? 'active' : ''}" data-doc-id="${escHtml(t.full_name)}">
-            <span class="tree-item-name" title="${escHtml(t.full_name)}">${escHtml(t.full_name)}</span>
+          <div class="tree-item ${this.selectedId === t.full_name ? 'active' : ''}" data-doc-id="${escHtml(t.full_name)}" title="${escHtml(t.full_name)} (${escHtml(t.summary || t.kind)})">
+            <span class="tree-item-name">${escHtml(displayName)}</span>
             <span class="tree-item-meta">${kindBadgeLabel(t.kind)}</span>
           </div>
         `;
       }
     }
-    this.sidebarEl.innerHTML = navHtml || '<div class="docs-nav-hint">No Citrine API types match filter.</div>';
+    this.sidebarEl.innerHTML = navHtml || '<div class="docs-nav-hint">No API types match filter.</div>';
     this.wireSidebarClicks();
 
     const activeType = types.find((t) => t.full_name === this.selectedId);
@@ -630,39 +643,46 @@ export class DocsViewerController {
   }
 
   // ---------------------------------------------------------------------------
-  // Shared Rich Type Reference Renderer (Game Types & Citrine SDK Types)
+  // Shared Compact Type Reference Renderer
   // ---------------------------------------------------------------------------
   renderTypeArticleHtml(t, isGameType) {
     const reqSnippet = t.require_path ? `require "${t.require_path}"` : '';
     const actionBtn = isGameType
-      ? `<button type="button" class="export-btn mini-btn mini-btn-accent" data-jump-file="${escHtml(t.file)}" data-jump-line="${t.line}">[ ↗ JUMP TO ${escHtml(t.file)}:${t.line} ]</button>`
+      ? `<button type="button" class="export-btn mini-btn mini-btn-accent icon-btn" data-jump-file="${escHtml(t.file)}" data-jump-line="${t.line}" title="Jump to ${escHtml(t.file)}:${t.line} in code editor"><i class="fa-solid fa-arrow-up-right-from-square"></i> ${escHtml(t.file)}:${t.line}</button>`
       : reqSnippet
-      ? `<button type="button" class="export-btn mini-btn" data-copy-code="${escHtml(reqSnippet)}" title="Copy require statement">[ COPY: ${escHtml(reqSnippet)} ]</button>`
+      ? `<button type="button" class="export-btn mini-btn icon-btn" data-copy-code="${escHtml(reqSnippet)}" title="Copy ${escHtml(reqSnippet)}"><i class="fa-regular fa-copy"></i> ${escHtml(reqSnippet)}</button>`
       : '';
 
     const constRows = (t.constants || [])
       .map(
         (c) => `
-        <tr>
+        <tr title="${escHtml(c.name)}${c.value ? ` = ${c.value}` : ''}${c.doc ? ` — ${c.doc}` : ''}">
           <td><code><strong>${escHtml(c.name)}</strong></code></td>
-          <td>${c.value ? `<code>${escHtml(c.value)}</code>` : ''}</td>
-          <td>${escHtml(c.doc)}</td>
-          ${isGameType ? `<td><button type="button" class="export-btn mini-btn" data-jump-file="${escHtml(c.file)}" data-jump-line="${c.line}">L${c.line}</button></td>` : ''}
+          <td class="td-truncate">${c.value ? `<code>${escHtml(c.value)}</code>` : ''}</td>
+          <td>${escHtml(c.doc || '')} ${
+            isGameType
+              ? `<button type="button" class="export-btn mini-btn" data-jump-file="${escHtml(c.file)}" data-jump-line="${c.line}" title="Jump to ${escHtml(c.file)}:${c.line}">L${c.line}</button>`
+              : ''
+          }</td>
         </tr>`
       )
       .join('');
 
     const propRows = (t.properties || [])
-      .map(
-        (p) => `
-        <tr>
-          <td><code><strong>${escHtml(p.name)}</strong></code> <span class="wb-meta">(${escHtml(p.access)})</span></td>
-          <td>${this.linkifyTypeSig(p.type_name)}</td>
-          <td>${p.default_value ? `<code>${escHtml(p.default_value)}</code>` : ''}</td>
-          <td>${escHtml(p.doc)}</td>
-          ${isGameType ? `<td><button type="button" class="export-btn mini-btn" data-jump-file="${escHtml(p.file)}" data-jump-line="${p.line}">L${p.line}</button></td>` : ''}
-        </tr>`
-      )
+      .map((p) => {
+        const tip = `${p.name} (${p.access}) : ${p.type_name || 'auto'}${p.default_value ? ` = ${p.default_value}` : ''}${p.doc ? ` — ${p.doc}` : ''}`;
+        return `
+          <tr title="${escHtml(tip)}">
+            <td><code><strong>${escHtml(p.name)}</strong></code> <span class="wb-meta">(${escHtml(p.access)})</span></td>
+            <td>${this.linkifyTypeSig(p.type_name)}${p.default_value ? ` <span class="wb-meta">= ${escHtml(p.default_value)}</span>` : ''}</td>
+            <td>${escHtml(p.doc || '')} ${
+              isGameType
+                ? `<button type="button" class="export-btn mini-btn" data-jump-file="${escHtml(p.file)}" data-jump-line="${p.line}" title="Jump to ${escHtml(p.file)}:${p.line}">L${p.line}</button>`
+                : ''
+            }</td>
+          </tr>
+        `;
+      })
       .join('');
 
     const renderMethodSection = (title, list, prefixChar) => {
@@ -679,7 +699,7 @@ export class DocsViewerController {
                   ${m.return_type ? `<span class="wb-meta">→ ${this.linkifyTypeSig(m.return_type)}</span>` : ''}
                   ${
                     isGameType
-                      ? `<button type="button" class="export-btn mini-btn" data-jump-file="${escHtml(m.file)}" data-jump-line="${m.line}">${escHtml(m.file)}:${m.line}</button>`
+                      ? `<button type="button" class="export-btn mini-btn icon-btn" data-jump-file="${escHtml(m.file)}" data-jump-line="${m.line}" title="Jump to ${escHtml(m.file)}:${m.line}"><i class="fa-solid fa-arrow-up-right-from-square"></i> L${m.line}</button>`
                       : ''
                   }
                 </div>
@@ -689,7 +709,7 @@ export class DocsViewerController {
           `;
         })
         .join('');
-      return `<h4 class="wb-section-title">[ ${escHtml(title)} (${list.length}) ]</h4><div class="docs-method-list">${cards}</div>`;
+      return `<h4 class="wb-section-title">${escHtml(title)} (${list.length})</h4><div class="docs-method-list">${cards}</div>`;
     };
 
     const inh = [];
@@ -704,7 +724,6 @@ export class DocsViewerController {
       <div class="docs-type-header">
         <div>
           <span class="wb-badge">${escHtml(t.kind.toUpperCase())}</span>
-          ${t.require_path ? `<span class="wb-badge">require "${escHtml(t.require_path)}"</span>` : ''}
           <h2 class="docs-title">${escHtml(t.full_name)}</h2>
           ${inh.length > 0 ? `<div class="docs-inheritance">${inh.join(' • ')}</div>` : ''}
         </div>
@@ -715,22 +734,22 @@ export class DocsViewerController {
 
       ${
         constRows
-          ? `<h4 class="wb-section-title">[ CONSTANTS &amp; ENUM VALUES (${t.constants.length}) ]</h4>
-             <div class="wb-table-wrap"><table class="wb-table"><thead><tr><th>Name</th><th>Value</th><th>Description</th>${isGameType ? '<th>Line</th>' : ''}</tr></thead><tbody>${constRows}</tbody></table></div>`
+          ? `<h4 class="wb-section-title">Constants (${t.constants.length})</h4>
+             <div class="wb-table-wrap"><table class="wb-table"><thead><tr><th>Name</th><th>Value</th><th>Notes</th></tr></thead><tbody>${constRows}</tbody></table></div>`
           : ''
       }
 
       ${
         propRows
-          ? `<h4 class="wb-section-title">[ PROPERTIES &amp; FIELDS (${t.properties.length}) ]</h4>
-             <div class="wb-table-wrap"><table class="wb-table"><thead><tr><th>Property</th><th>Type</th><th>Default</th><th>Description</th>${isGameType ? '<th>Line</th>' : ''}</tr></thead><tbody>${propRows}</tbody></table></div>`
+          ? `<h4 class="wb-section-title">Properties (${t.properties.length})</h4>
+             <div class="wb-table-wrap"><table class="wb-table"><thead><tr><th>Property</th><th>Type</th><th>Description</th></tr></thead><tbody>${propRows}</tbody></table></div>`
           : ''
       }
 
-      ${renderMethodSection('CONSTRUCTORS', t.constructors, '')}
-      ${renderMethodSection('CLASS METHODS', t.class_methods, '')}
-      ${renderMethodSection('MACROS', t.macros, '')}
-      ${renderMethodSection('INSTANCE METHODS', t.instance_methods, '#')}
+      ${renderMethodSection('Constructors', t.constructors, '')}
+      ${renderMethodSection('Class Methods', t.class_methods, '')}
+      ${renderMethodSection('Macros', t.macros, '')}
+      ${renderMethodSection('Instance Methods', t.instance_methods, '#')}
     `;
   }
 
@@ -739,11 +758,11 @@ export class DocsViewerController {
     return escHtml(typeStr).replace(/\b([A-Z][A-Za-z0-9_]*(?:::[A-Z][A-Za-z0-9_]*)*)\b/g, (match) => {
       if (this.gameDocs && (this.gameDocs.types || []).some((gt) => gt.full_name === match || gt.short_name === match)) {
         const gt = this.gameDocs.types.find((x) => x.full_name === match || x.short_name === match);
-        return `<a href="#" data-jump-type-game="${escHtml(gt.full_name)}"><code>${match}</code></a>`;
+        return `<a href="#" data-jump-type-game="${escHtml(gt.full_name)}" title="View game symbol ${escHtml(gt.full_name)}"><code>${match}</code></a>`;
       }
       if (this.sdkTypeByName.has(match)) {
         const st = this.sdkTypeByName.get(match);
-        return `<a href="#" data-jump-type-sdk="${escHtml(st.full_name)}"><code>${match}</code></a>`;
+        return `<a href="#" data-jump-type-sdk="${escHtml(st.full_name)}" title="View Citrine SDK symbol ${escHtml(st.full_name)}"><code>${match}</code></a>`;
       }
       return `<code>${match}</code>`;
     });
@@ -763,9 +782,9 @@ export class DocsViewerController {
       btn.addEventListener('click', async () => {
         const txt = btn.dataset.copyCode;
         if (this.cb.copyText) await this.cb.copyText(txt);
-        const orig = btn.textContent;
-        btn.textContent = '[ COPIED! ]';
-        setTimeout(() => { btn.textContent = orig; }, 1400);
+        const orig = btn.innerHTML;
+        btn.textContent = 'Copied!';
+        setTimeout(() => { btn.innerHTML = orig; }, 1300);
       });
     });
 

@@ -23,13 +23,50 @@ const TEXT_EXTENSIONS = new Set([
   '.gltf', '.dae', '.obj', '.mtl', '.srt', '.cnf', '.rc', '.xml', '.csv',
 ]);
 
+const CODE_EDITOR_EXTENSIONS = new Set([
+  '.cr', '.yml', '.yaml', '.txt', '.md', '.cnf', '.rc', '.csv', '.srt',
+]);
+
+const ASSET_TEXT_EXTENSIONS = new Set([
+  '.json', '.fnt', '.bdf', '.hex', '.gltf', '.dae', '.obj', '.mtl', '.xml',
+]);
+
+const ASSET_FOLDER_PREFIXES = [
+  'assets/', 'album/', 'albums/', 'models_src/', 'fonts_src/', 'videos_src/', '.citrine/',
+];
+
 let dbPromise = null;
+let openDbInstance = null;
 
 export function isTextPath(relPath) {
   const lower = String(relPath || '').toLowerCase();
   const dot = lower.lastIndexOf('.');
   if (dot < 0) return true;
   return TEXT_EXTENSIONS.has(lower.slice(dot));
+}
+
+// Strict classifier: ONLY true Crystal source & human text/config files belong in the Left Editor & `Files` tab!
+export function isCodeEditorFile(relPath) {
+  const clean = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+  const lower = clean.toLowerCase();
+  if (!clean || lower.startsWith('.citrine/')) return false;
+  const dot = lower.lastIndexOf('.');
+  const ext = dot >= 0 ? lower.slice(dot) : '';
+  if (ext === '.cr') return true;
+  if (ASSET_TEXT_EXTENSIONS.has(ext)) return false;
+  if (ASSET_FOLDER_PREFIXES.some((pfx) => lower.startsWith(pfx))) {
+    // License / README notes inside asset folders are still readable text, or keep only root/src/docs text files in Files
+    return ext === '.cr';
+  }
+  if (dot < 0) return true;
+  return CODE_EDITOR_EXTENSIONS.has(ext);
+}
+
+// Returns true if `relPath` is a game media/model/font/texture/audio/video asset (shown in `Assets` tab)
+export function isGameAssetPath(relPath) {
+  const clean = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!clean) return false;
+  return !isCodeEditorFile(clean);
 }
 
 export function formatBytes(bytes) {
@@ -60,7 +97,10 @@ function openStudioDb() {
         db.createObjectStore('tool_cache', { keyPath: 'sha' });
       }
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      openDbInstance = req.result;
+      resolve(req.result);
+    };
     req.onerror = () => reject(req.error || new Error('IndexedDB open failed'));
   });
   return dbPromise;
@@ -217,7 +257,22 @@ export async function saveProjectRecord(project) {
 }
 
 export async function deleteProjectRecord(projectId) {
-  await idbTx('projects', 'readwrite', (st) => st.delete(projectId));
+  try {
+    await idbTx('projects', 'readwrite', (st) => st.delete(projectId));
+  } catch (_) {}
+  try {
+    await idbTx('blobs', 'readwrite', (st) => {
+      const req = st.openCursor();
+      req.onsuccess = (ev) => {
+        const cur = ev.target.result;
+        if (!cur) return;
+        if (String(cur.key).startsWith(`${projectId}::`)) {
+          cur.delete();
+        }
+        cur.continue();
+      };
+    });
+  } catch (_) {}
   const root = await getOpfsRoot();
   if (root) {
     try {
@@ -229,6 +284,65 @@ export async function deleteProjectRecord(projectId) {
       await buildDir.removeEntry(`${projectId}.iso`);
     } catch (_) {}
   }
+}
+
+// Completely wipes IndexedDB, OPFS, CacheStorage, ServiceWorkers, and Web Storage for Clean Reset
+export async function cleanResetAllBrowserStorage() {
+  try {
+    if (openDbInstance) {
+      try { openDbInstance.close(); } catch (_) {}
+      openDbInstance = null;
+    }
+    dbPromise = null;
+    if (typeof indexedDB !== 'undefined') {
+      await new Promise((resolve) => {
+        const delReq = indexedDB.deleteDatabase(DB_NAME);
+        const timer = setTimeout(resolve, 1500);
+        delReq.onsuccess = () => { clearTimeout(timer); resolve(); };
+        delReq.onerror = () => { clearTimeout(timer); resolve(); };
+        delReq.onblocked = () => { clearTimeout(timer); resolve(); };
+      });
+    }
+  } catch (_) {}
+
+  try {
+    const root = await getOpfsRoot();
+    if (root) {
+      try { await root.removeEntry('citrine_projects', { recursive: true }); } catch (_) {}
+      try { await root.removeEntry('citrine_builds', { recursive: true }); } catch (_) {}
+    }
+  } catch (_) {}
+
+  try {
+    if (typeof caches !== 'undefined') {
+      const keys = await caches.keys();
+      await Promise.all(keys.map((k) => caches.delete(k).catch(() => {})));
+    }
+  } catch (_) {}
+
+  try {
+    if (typeof navigator !== 'undefined' && navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(
+        regs.map((r) => {
+          const scriptUrl =
+            (r.active && r.active.scriptURL) ||
+            (r.waiting && r.waiting.scriptURL) ||
+            (r.installing && r.installing.scriptURL) ||
+            '';
+          // Keep stateless `coi-serviceworker.js` registered so static GitHub Pages
+          // retains Cross-Origin Isolation (`SharedArrayBuffer`) immediately on reload.
+          if (scriptUrl.includes('coi-serviceworker')) {
+            return r.update().catch(() => {});
+          }
+          return r.unregister().catch(() => {});
+        })
+      );
+    }
+  } catch (_) {}
+
+  try { localStorage.clear(); } catch (_) {}
+  try { sessionStorage.clear(); } catch (_) {}
 }
 
 // -----------------------------------------------------------------------------

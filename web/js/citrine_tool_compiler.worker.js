@@ -30,6 +30,25 @@ import {
 import { getCachedMacroToolWasm, putCachedMacroToolWasm } from './storage.js';
 
 const MAX_COMPILER_REUSE_BYTES = 900 * 1024 * 1024;
+const buildLogChannel =
+  typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('citrine_build_logs_v1') : null;
+
+function broadcastToolLog(level, text, stage = '') {
+  const clean = String(text || '').replace(/\r/g, '').trimEnd();
+  if (!clean && !stage) return;
+  if (buildLogChannel) {
+    try {
+      buildLogChannel.postMessage({
+        type: 'build-log',
+        source: 'macro-tool',
+        level,
+        text: clean,
+        stage,
+        ts: Date.now(),
+      });
+    } catch (_) {}
+  }
+}
 
 let compilerInitPromise = null;
 let compilerModule = null;
@@ -210,10 +229,9 @@ async function ensureToolCompilerLoaded(baseUrl) {
     self.__wavelliteWorkerCheckCancel = () => 0;
     self.__wavelliteWorkerOnProgress = (idx, total, stageName) => {
       const cleanStage = String(stageName || '').split('|')[0];
-      self.postMessage({
-        type: 'tool-status',
-        text: `Compiling macro tool (${idx}/${total}: ${cleanStage})…`,
-      });
+      const txt = `Compiling macro tool (${idx}/${total}: ${cleanStage})…`;
+      self.postMessage({ type: 'tool-status', text: txt });
+      broadcastToolLog('stage', txt, txt);
     };
     self.__wavelliteWorkerOnDiag = (diagJson) => {
       self.postMessage({ type: 'tool-diag', diagJson });
@@ -232,9 +250,12 @@ async function ensureToolCompilerLoaded(baseUrl) {
           const gz = await fetchBytesWithProgress(gzUrl, cachedManifest.toolCompilerGzBytes, (loaded, tot) => {
             const mb = (loaded / (1024 * 1024)).toFixed(1);
             const totStr = tot > 0 ? ` / ${(tot / (1024 * 1024)).toFixed(1)} MB` : ' MB';
-            self.postMessage({ type: 'tool-status', text: `Loading macro-tool compiler (${mb}${totStr})…` });
+            const txt = `Loading macro-tool compiler (${mb}${totStr})…`;
+            self.postMessage({ type: 'tool-status', text: txt });
+            broadcastToolLog('stage', '', txt);
           });
           self.postMessage({ type: 'tool-status', text: 'Decompressing LLVM 24 macro-tool compiler…' });
+          broadcastToolLog('stage', 'Decompressing LLVM 24 macro-tool compiler…', 'Decompressing LLVM 24…');
           return await gunzipIfNeeded(gz);
         },
         isValidWasmBinary
@@ -339,9 +360,12 @@ async function compileMacroToolSideModule(baseUrl, relToolScript, filesSnapshot)
   const sha = await computeToolCacheSha(baseUrl, relToolScript, filesSnapshot);
   const cached = await getCachedMacroToolWasm(sha);
   if (cached && isValidWasmBinary(cached)) {
-    self.postMessage({ type: 'tool-status', text: `Using cached compiled tool (${relToolScript})…` });
+    const txt = `Using cached compiled tool (${relToolScript})`;
+    self.postMessage({ type: 'tool-status', text: `${txt}…` });
+    broadcastToolLog('info', txt, txt);
     return cached;
   }
+  broadcastToolLog('stage', `Compiling ${relToolScript} to WebAssembly SIDE_MODULE…`, `Compiling ${relToolScript}`);
 
   let lastDiagMsg = '';
   const prevDiag = self.__wavelliteWorkerOnDiag;
@@ -428,6 +452,7 @@ async function runMacroToolInHost(baseUrl, sideWasmBytes, reqObj, filesSnapshot)
 
   const outChunks = [];
   const errChunks = [];
+  const liveErrLine = [];
   const projDir = reqObj.project_dir || '/work/project';
   const manifestPath = reqObj.manifest_path || `${projDir}/.citrine/cache/tool_manifest.json`;
   const cacheDir = reqObj.cache_dir || `${projDir}/.citrine/cache`;
@@ -456,7 +481,19 @@ async function runMacroToolInHost(baseUrl, sideWasmBytes, reqObj, filesSnapshot)
         m.FS.init(
           () => null,
           (ch) => { if (ch !== null && ch !== undefined) outChunks.push(ch & 0xff); },
-          (ch) => { if (ch !== null && ch !== undefined) errChunks.push(ch & 0xff); }
+          (ch) => {
+            if (ch !== null && ch !== undefined) {
+              const b = ch & 0xff;
+              errChunks.push(b);
+              if (b === 10) {
+                const line = new TextDecoder('utf-8').decode(new Uint8Array(liveErrLine)).trim();
+                liveErrLine.length = 0;
+                if (line) broadcastToolLog('tool', line, line.slice(0, 64));
+              } else if (b !== 13) {
+                liveErrLine.push(b);
+              }
+            }
+          }
         );
       },
     ],
@@ -543,6 +580,11 @@ async function runMacroToolInHost(baseUrl, sideWasmBytes, reqObj, filesSnapshot)
   } finally {
     try { hostMod.stackRestore(sp); } catch (_) {}
     try { if (hostMod._wavellite_flush_stdio) hostMod._wavellite_flush_stdio(); } catch (_) {}
+    if (liveErrLine.length > 0) {
+      const line = new TextDecoder('utf-8').decode(new Uint8Array(liveErrLine)).trim();
+      liveErrLine.length = 0;
+      if (line) broadcastToolLog('tool', line, line.slice(0, 64));
+    }
   }
 
   const dec = new TextDecoder('utf-8');

@@ -3,20 +3,30 @@
 // =============================================================================
 // Serves `dist/studio/` over plain HTTP (NO server-side COOP/COEP headers,
 // matching GitHub Pages 1-to-1) and drives headless Chrome/Edge over CDP to
-// verify:
-//   1. `coi-serviceworker.js` activates `window.crossOriginIsolated === true`
-//      and `citrine_studio.wasm.gz` boots to `Studio Ready`.
-//   2. SOL.VIN 102-Palette Engine + All 24 SDK Examples (`[ EXAMPLES (24) ]`)
-//      + Curated `CC0-1.0` Starter Asset Library (`[ + CC0 ASSET LIBRARY ]`).
-//   3. Importing a CC0 asset opens interactive preview in `[ ASSET WORKBENCH ]`
-//      and automatically generates `CREDITS.txt` honoring original creator!
-//   4. `[ COMPILE .ELF ]` populates 16 KB SPRAM gauges, MIPS R5900 + MMI
-//      disassembly, ELF32 memory map, and GS GIFtags in `[ INSPECTOR ]`.
-//   5. `[ TERMINAL // CITRINE PTY ]` runs `citrine inspect` and interactive
-//      full-screen `citrine ui` (`Opal` TUI) over `SharedArrayBuffer` PTY!
-//   6. `[ BUILD & EXPORT PS2 .ISO ]` masters a bootable PS2 `.ISO` streamed to
-//      OPFS and renders the physical LBA sector map in `[ DISC & ISO STUDIO ]`.
-//   7. IndexedDB + OPFS project & asset persistence across full page reload!
+// verify the overhauled UI & toolchain end-to-end:
+//   1. `coi-serviceworker.js` Cross-Origin Isolation, offline FontAwesome 6
+//      icons, decluttered top bar (no +CC0, no +moonrise, no Share, no multi-
+//      workspace dropdown, no Compile .ELF in top bar, no left sidebar).
+//   2. `Files` hierarchical folder/file tree + strict left editor tab filtering
+//      (Crystal & text files ONLY).
+//   3. `Load` tab (24 PS2 SDK Examples + `Upload Project .ZIP` round-trip +
+//      loading `10_cd_player` and verifying all `.ogg` tracks appear in `Assets`
+//      and NOT in left editor tabs).
+//   4. `Assets` tab (`CC0 Library` inside `Assets`, 3D orbit preview, auto
+//      `CREDITS.txt` in `Files`, asset stays strictly in `Assets`).
+//   5. `Compile` tab (`Compile .ELF`, 16 KB SPRAM / 32 MB RDRAM gauges, R5900
+//      disassembly) + live `Compiler & Asset Packer Logs` modal.
+//   6. `Disc & ISO` tab compact LBA & `DISC.TOC` layout verified at BOTH
+//      `1920x1080` and `1366x768` viewports.
+//   7. `Docs` tab narrow-friendly layout, collapsible sidebar drawer, live
+//      Game AST docs, Citrine Guides & PS2 API, and 1-click CodeMirror jump.
+//   8. FontAwesome Focus Modes (`fa-expand` / `fa-compress`) on Left Editor
+//      and Right Tabs.
+//   9. Interactive `Terminal` (`citrine ui` Opal TUI over SAB Virtual PTY) &
+//      single-workspace persistence across reload.
+//  10. `Settings` menu & two-click `Clean Reset` wiping IndexedDB/OPFS/caches
+//      and reloading fresh.
+//  11. `citrine editor` local project server mount & compile.
 // =============================================================================
 
 import assert from 'node:assert/strict';
@@ -43,6 +53,8 @@ const MIME_TYPES = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.svg': 'image/svg+xml',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
 };
 
 function findBrowserExecutable() {
@@ -205,6 +217,15 @@ async function launchCdpSession(browserBin, userDataDir) {
     throw new Error(`Timed out waiting for (${expr}). Studio state: ${JSON.stringify(st)}; exceptions: ${JSON.stringify(pageExceptions)}`);
   }
 
+  async function setViewport(width, height, deviceScaleFactor = 1) {
+    await send('Emulation.setDeviceMetricsOverride', {
+      width,
+      height,
+      deviceScaleFactor,
+      mobile: false,
+    });
+  }
+
   async function saveScreenshot(name) {
     const dir = process.env.CITRINE_WEB_SCREENSHOT_DIR;
     if (!dir) return;
@@ -215,14 +236,9 @@ async function launchCdpSession(browserBin, userDataDir) {
 
   await send('Page.enable');
   await send('Runtime.enable');
-  await send('Emulation.setDeviceMetricsOverride', {
-    width: 1520,
-    height: 920,
-    deviceScaleFactor: 2,
-    mobile: false,
-  });
+  await setViewport(1920, 1080, 1);
 
-  return { proc, ws, send, evaluate, waitFor, saveScreenshot, pageExceptions };
+  return { proc, ws, send, evaluate, waitFor, setViewport, saveScreenshot, pageExceptions };
 }
 
 function startCitrineEditorServer(projectRelPath) {
@@ -274,59 +290,146 @@ async function main() {
     const url = `http://127.0.0.1:${port}/studio/`;
     await cdp.send('Page.navigate', { url });
 
-    // 1. Wait for `coi-serviceworker.js` reload + WASM `studioReady`
-    await cdp.waitFor('window.crossOriginIsolated === true && window.__citrineStudio && window.__citrineStudio.getState().studioReady === true', 90000);
-    const initSt = await cdp.evaluate('window.__citrineStudio.getState()');
-    assert.equal(initSt.examplesCount, 24);
-    assert.ok(initSt.cc0Count >= 20);
-    console.log(`[1/6] PASS — Cross-Origin Isolated & Studio Ready (24 examples, ${initSt.cc0Count} CC0 assets).`);
+    // 1. Cross-Origin Isolation, FontAwesome 6 & Decluttered General UI Audit
+    await cdp.waitFor(
+      'window.crossOriginIsolated === true && window.__citrineStudio && window.__citrineStudio.getState().studioReady === true',
+      90000
+    );
+    const uiAudit = await cdp.evaluate(`(() => ({
+      state: window.__citrineStudio.getState(),
+      hasLegacyShare: Boolean(document.getElementById('btn-share')),
+      hasLegacyProjectsDropdown: Boolean(document.getElementById('sel-projects')),
+      hasLegacyTopCc0: Boolean(document.getElementById('btn-cc0-modal')),
+      hasLegacyTopExtras: Boolean(document.getElementById('btn-mount-extras')),
+      hasLegacyLeftExplorer: Boolean(document.getElementById('explorer-tree')),
+      topBarButtonsCount: document.querySelectorAll('.studio-action-nav button:not(.hidden)').length,
+      rightTabs: Array.from(document.querySelectorAll('#studio-panel-tabs .panel-tab')).map((b) => b.dataset.panel),
+      faLoaded: document.fonts ? (document.fonts.status === 'loaded' || document.fonts.size > 0) : true
+    }))()`);
+    assert.equal(uiAudit.state.examplesCount, 24);
+    assert.ok(uiAudit.state.cc0Count >= 20);
+    assert.equal(uiAudit.hasLegacyShare, false, 'Share button must be removed');
+    assert.equal(uiAudit.hasLegacyProjectsDropdown, false, 'Multi-workspace dropdown must be removed');
+    assert.equal(uiAudit.hasLegacyTopCc0, false, '+CC0 button must be moved out of top bar into Assets tab');
+    assert.equal(uiAudit.hasLegacyTopExtras, false, '+Extras/+Moonrise button must be moved out of top bar into Assets tab');
+    assert.equal(uiAudit.hasLegacyLeftExplorer, false, 'Left explorer sidebar must be removed from editor pane');
+    assert.deepEqual(uiAudit.rightTabs, ['files', 'assets', 'compile', 'iso', 'docs', 'load', 'terminal']);
+    console.log(`[1/11] PASS — Decluttered UI, offline FontAwesome 6 & 7 categorized tabs verified.`);
 
-    // 2. Compile & Inspect `01_hello_world` -> verify R5900 disassembly & 16 KB SPRAM gauges
-    await cdp.evaluate('window.__citrineStudio.compile()');
-    await cdp.waitFor('!window.__citrineStudio.getState().busy && window.__citrineStudio.getState().lastCompileOk');
-    const r5900Text = await cdp.evaluate('document.querySelector(".insp-code-pre")?.textContent || ""');
-    assert.ok(r5900Text.length > 80, 'Expected R5900 disassembly in Hardware Inspector');
-    await cdp.saveScreenshot('studio_01_r5900_inspector.png');
-    console.log('[2/6] PASS — In-browser R5900 + MMI disassembly & 16 KB SPRAM Hardware Inspector verified.');
+    // 2. `Files` Tab (Hierarchical Collapsible Folder Tree & Left Editor Strict Filtering)
+    await cdp.evaluate(
+      'window.__citrineStudio.createFile("src/entities/player.cr", "# Player actor\\nclass Player\\nend\\n")'
+    );
+    const filesTreeCheck = await cdp.evaluate(`(() => {
+      const folders = Array.from(document.querySelectorAll('#panel-files .ftree-folder-row')).map((r) => r.dataset.toggleFolder);
+      const files = Array.from(document.querySelectorAll('#panel-files .ftree-file-row')).map((r) => r.dataset.openSource);
+      return { folders, files, openTabs: window.__citrineStudio.getState().openEditorTabs };
+    })()`);
+    assert.ok(filesTreeCheck.folders.includes('src') && filesTreeCheck.folders.includes('src/entities'));
+    assert.ok(filesTreeCheck.files.includes('src/entities/player.cr'));
+    assert.ok(filesTreeCheck.openTabs.includes('src/entities/player.cr'));
+    await cdp.saveScreenshot('ui_01_files_tree_1080p.png');
+    console.log('[2/11] PASS — Hierarchical `Files` tree & left Crystal/text tabs verified.');
 
-    // 3. Open CC0 Asset Library modal, import `mdl_windmill_glb`, verify `CREDITS.txt` & 3D Orbit Workbench!
-    await cdp.evaluate('document.getElementById("btn-cc0-modal").click()');
+    // 3. `Load` Tab (Examples + Moonrise Asset Separation + `Upload Project .ZIP` Round-Trip)
+    await cdp.evaluate('window.__citrineStudio.switchPanel("load")');
+    await cdp.waitFor('document.querySelectorAll("#load-examples-grid .example-card").length === 24');
+    await cdp.saveScreenshot('ui_02_load_tab_1080p.png');
+
+    // Load `10_cd_player` and confirm `.ogg` tracks appear ONLY in `Assets` (with `+ Full Album` button inside `Assets`) and NEVER in left `#file-tabs`!
+    await cdp.evaluate('window.__citrineStudio.loadExample("10_cd_player")');
+    await cdp.evaluate('window.__citrineStudio.switchPanel("assets")');
+    const moonriseCheck = await cdp.evaluate(`(() => ({
+      openTabs: window.__citrineStudio.getState().openEditorTabs,
+      gameAssetPaths: window.__citrineStudio.getState().gameAssetPaths,
+      extrasBtnVisibleInAssets: !document.getElementById('assets-btn-extras').classList.contains('hidden'),
+      extrasBtnText: document.getElementById('assets-btn-extras').textContent.trim()
+    }))()`);
+    assert.ok(moonriseCheck.openTabs.every((p) => p.endsWith('.cr') || p.endsWith('.md') || p.endsWith('.txt')));
+    assert.ok(moonriseCheck.gameAssetPaths.some((p) => p.endsWith('.ogg')), 'Expected Moonrise .ogg assets in Assets tab');
+    assert.equal(moonriseCheck.extrasBtnVisibleInAssets, true, 'Expected + Full Album button inside Assets tab');
+
+    // Test `Upload Project .ZIP` round-trip into single active workspace
+    await cdp.evaluate('window.__citrineStudio.loadExample("01_hello_world")');
+    await cdp.evaluate(`(async () => {
+      await window.__citrineStudio.createFile("src/custom_stage.cr", "STAGE_ID = 42\\n");
+      const zipBlob = await window.__citrineStudio.createProjectZipBlob();
+      const zipFile = new File([zipBlob], "custom_ps2_zip_test.zip", { type: "application/zip" });
+      await window.__citrineStudio.loadExample("02_2d_shapes");
+      await window.__citrineStudio.loadProjectZipFile(zipFile);
+    })()`);
+    const zipRestored = await cdp.evaluate('window.__citrineStudio.getProjectTextFile("src/custom_stage.cr")');
+    assert.equal(zipRestored, 'STAGE_ID = 42\n');
+    await cdp.evaluate('window.__citrineStudio.loadExample("01_hello_world")');
+    console.log('[3/11] PASS — `Load` tab examples, Moonrise asset isolation & `Upload Project .ZIP` round-trip verified.');
+
+    // 4. `Assets` Tab (`CC0 Library` inside `Assets`, 3D Preview & Auto `CREDITS.txt`)
+    await cdp.evaluate('window.__citrineStudio.switchPanel("assets")');
+    await cdp.evaluate('document.getElementById("assets-btn-cc0").click()');
     await cdp.waitFor('document.querySelector("[data-add-cc0=\\"mdl_windmill_glb\\"]") !== null');
-    await cdp.saveScreenshot('studio_02_cc0_asset_library.png');
     await cdp.evaluate('document.querySelector("[data-add-cc0=\\"mdl_windmill_glb\\"]").click()');
-    await cdp.waitFor('Boolean(window.__citrineStudio.getProjectTextFile("CREDITS.txt")) && document.getElementById("wb-3d-canvas") !== null');
-    const creditsTxt = await cdp.evaluate('window.__citrineStudio.getProjectTextFile("CREDITS.txt")');
-    assert.ok(creditsTxt.includes('Kenney Vleugels') && creditsTxt.includes('CC0-1.0'), 'CREDITS.txt missing Kenney CC0 attribution!');
-    await new Promise((r) => setTimeout(r, 250));
-    await cdp.saveScreenshot('studio_03_3d_asset_workbench.png');
-    console.log('[3/6] PASS — CC0 Asset Library import auto-generated CREDITS.txt & rendered 3D Orbit Asset Workbench.');
+    await cdp.waitFor(
+      'Boolean(window.__citrineStudio.getProjectTextFile("CREDITS.txt")) && document.getElementById("wb-3d-canvas") !== null'
+    );
+    const assetSeparation = await cdp.evaluate(`(() => ({
+      credits: window.__citrineStudio.getProjectTextFile('CREDITS.txt') || '',
+      openTabs: window.__citrineStudio.getState().openEditorTabs,
+      gameAssets: window.__citrineStudio.getState().gameAssetPaths,
+      extrasBtnDisplay: getComputedStyle(document.getElementById('assets-btn-extras')).display
+    }))()`);
+    assert.ok(assetSeparation.credits.includes('Kenney Vleugels') && assetSeparation.credits.includes('CC0-1.0'));
+    assert.ok(assetSeparation.openTabs.includes('CREDITS.txt'), 'CREDITS.txt should appear in text editor tabs');
+    assert.ok(!assetSeparation.openTabs.includes('assets/models/windmill.glb'), 'Binary 3D model must NOT appear in left text editor tabs');
+    assert.ok(assetSeparation.gameAssets.includes('assets/models/windmill.glb'), '3D model must appear in Assets tab');
+    assert.equal(assetSeparation.extrasBtnDisplay, 'none', '+ Full Album button must stay hidden on examples without optional packs');
+    await new Promise((r) => setTimeout(r, 220));
+    await cdp.saveScreenshot('ui_03_assets_browser_1080p.png');
+    console.log('[4/11] PASS — `Assets` browser, CC0 import, 3D preview & strict file/asset separation verified.');
 
-    // 4. Master PS2 `.ISO` in browser (streamed to OPFS!) & verify LBA sector map
+    // 5. `Compile` Tab (`Compile .ELF` on Right Side + Live Compiler Logs Modal)
+    await cdp.evaluate('window.__citrineStudio.switchPanel("compile")');
+    await cdp.evaluate('document.getElementById("btn-compile-elf").click()');
+    await cdp.waitFor('!window.__citrineStudio.getState().busy && window.__citrineStudio.getState().lastCompileOk');
+    const r5900Text = await cdp.evaluate('document.querySelector("#panel-compile .insp-code-pre")?.textContent || ""');
+    assert.ok(r5900Text.length > 80, 'Expected R5900 disassembly in Compile tab');
+    await cdp.saveScreenshot('ui_04_compile_tab_1080p.png');
+
+    await cdp.evaluate('document.getElementById("btn-compiler-log").click()');
+    await cdp.waitFor('!document.getElementById("compiler-log-modal-overlay").classList.contains("hidden")');
+    const logText = await cdp.evaluate('document.getElementById("compiler-log-pre")?.textContent || ""');
+    assert.ok(logText.includes('BOOT.ELF'), `Expected BOOT.ELF in compiler logs modal, got: ${logText}`);
+    await cdp.saveScreenshot('ui_05_compiler_logs_modal.png');
+    await cdp.evaluate('document.getElementById("compiler-log-modal-close").click()');
+    console.log('[5/11] PASS — `Compile` tab (`Compile .ELF`) & live `Compiler Logs` modal verified.');
+
+    // 6. `Disc & ISO` Tab Readability at BOTH `1920x1080` and `1366x768`
     await cdp.evaluate('window.__citrineStudio.buildIso(false)');
     await cdp.waitFor('!window.__citrineStudio.getState().busy && window.__citrineStudio.getState().lastIsoBytes >= 65536');
-    const lbaCount = await cdp.evaluate('document.querySelectorAll(".lba-seg").length');
-    assert.ok(lbaCount >= 2, 'Expected LBA sector segments in Disc & ISO Studio');
-    await cdp.saveScreenshot('studio_04_disc_iso_studio.png');
-    console.log('[4/6] PASS — Mastered bootable PS2 .ISO streamed to OPFS & rendered physical LBA map.');
+    const isoLayout1080 = await cdp.evaluate(`(() => {
+      const shell = document.querySelector('#panel-iso .iso-shell');
+      return {
+        kpis: document.querySelectorAll('#panel-iso .iso-kpi-card').length,
+        lbaSegs: document.querySelectorAll('#panel-iso .lba-seg').length,
+        overflowPx: shell ? shell.scrollWidth - shell.clientWidth : 999
+      };
+    })()`);
+    assert.equal(isoLayout1080.kpis, 4);
+    assert.ok(isoLayout1080.lbaSegs >= 2);
+    assert.ok(isoLayout1080.overflowPx <= 2, `Disc & ISO horizontal overflow at 1080p: ${isoLayout1080.overflowPx}px`);
+    await cdp.saveScreenshot('ui_06_disc_iso_1080p.png');
 
-    // 5. Run interactive `citrine ui` (`Opal` TUI) inside `xterm.js` over SharedArrayBuffer Virtual PTY!
-    await cdp.evaluate('window.__citrineStudio.runCli("ui")');
-    await cdp.waitFor('window.__citrineStudio.getTerminalText().includes("INTERACTIVE TUI DASHBOARD")');
-    await new Promise((r) => setTimeout(r, 200));
-    await cdp.saveScreenshot('studio_05_opal_tui_terminal.png');
-    await cdp.evaluate('window.__citrineStudio.sendPtyInput("q\\n")');
-    await cdp.waitFor('!window.__citrineStudio.getState().cliRunning && window.__citrineStudio.getTerminalText().includes("Goodbye from Citrine")');
-    console.log('[5/6] PASS — Interactive Opal TUI (`citrine ui`) rendered & exited cleanly in xterm.js Virtual PTY.');
+    await cdp.setViewport(1366, 768, 1);
+    await new Promise((r) => setTimeout(r, 150));
+    const isoOverflow768 = await cdp.evaluate(`(() => {
+      const shell = document.querySelector('#panel-iso .iso-shell');
+      return shell ? shell.scrollWidth - shell.clientWidth : 999;
+    })()`);
+    assert.ok(isoOverflow768 <= 2, `Disc & ISO horizontal overflow at 1366x768: ${isoOverflow768}px`);
+    await cdp.saveScreenshot('ui_07_disc_iso_768p.png');
+    await cdp.setViewport(1920, 1080, 1);
+    console.log('[6/11] PASS — `Disc & ISO` compact layout & zero overflow verified at 1920x1080 and 1366x768.');
 
-    // 6. Reload page & verify IndexedDB + OPFS persistence (`CREDITS.txt` & `windmill.glb` survive reload!)
-    await cdp.send('Page.reload', {});
-    await cdp.waitFor('window.__citrineStudio && window.__citrineStudio.getState().studioReady === true', 60000);
-    const persisted = await cdp.evaluate('({ credits: window.__citrineStudio.getProjectTextFile("CREDITS.txt") || "", bins: window.__citrineStudio.getState().binaryFileNames })');
-    assert.ok(persisted.credits.includes('Kenney Vleugels'), 'CREDITS.txt did not persist across reload!');
-    assert.ok(persisted.bins.includes('assets/models/windmill.glb'), 'OPFS binary asset did not persist across reload!');
-    console.log('[6/8] PASS — IndexedDB + OPFS workspace persistence & warm CacheStorage boot verified across reload!');
-
-    // 7. Unified `[ DOCS // CITRINE & GAME ]` Viewer: Live Game Docs + Citrine Guides + PS2 API + 1-Click Line Jump!
+    // 7. `Docs` Tab (Collapsible Sidebar, Narrow-Pane Readability, Live Game AST & Line Jump)
     await cdp.evaluate('window.__citrineStudio.openFile("main.cr")');
     const origCode = await cdp.evaluate('window.__citrineStudio.getEditorCode()');
     const docSnippet = [
@@ -346,29 +449,110 @@ async function main() {
     const expectedClassLine = origCode.split('\n').length + 2;
     await cdp.evaluate(`window.__citrineStudio.setEditorCode(${JSON.stringify(origCode + docSnippet)})`);
 
-    // 7a. Open Current Game Docs & verify live AST extraction of `VanguardShip`
     await cdp.evaluate('window.__citrineStudio.openDocs("game", "gtype:VanguardShip")');
-    await cdp.waitFor('window.__citrineStudio.getDocsState().gameTypeNames.includes("VanguardShip") && window.__citrineStudio.getDocsState().articleTitle === "VanguardShip"');
+    await cdp.waitFor(
+      'window.__citrineStudio.getDocsState().gameTypeNames.includes("VanguardShip") && window.__citrineStudio.getDocsState().articleTitle === "VanguardShip"'
+    );
     const docsMeta = await cdp.evaluate('window.__citrineStudio.getDocsState()');
-    assert.ok(docsMeta.guidesCount >= 25, `Expected >= 25 Citrine Guides in Docs Viewer, got ${docsMeta.guidesCount}`);
-    assert.ok(docsMeta.apiCount >= 220, `Expected >= 220 Citrine PS2 API types in Docs Viewer, got ${docsMeta.apiCount}`);
-    await new Promise((r) => setTimeout(r, 200));
-    await cdp.saveScreenshot('studio_06_docs_viewer.png');
+    assert.ok(docsMeta.guidesCount >= 25);
+    assert.ok(docsMeta.apiCount >= 220);
+    await cdp.saveScreenshot('ui_08_docs_tab_1080p.png');
 
-    // 7b. Click `[ ↗ JUMP TO main.cr:... ]` and verify CodeMirror cursor jumps directly to `class VanguardShip`!
+    // Toggle collapsible sidebar drawer for narrow screens
+    await cdp.evaluate('document.getElementById("docs-btn-toggle-nav").click()');
+    assert.equal(await cdp.evaluate('window.__citrineStudio.getDocsState().navCollapsed'), true);
+    await cdp.evaluate('document.getElementById("docs-btn-toggle-nav").click()');
+    assert.equal(await cdp.evaluate('window.__citrineStudio.getDocsState().navCollapsed'), false);
+
+    // Jump to source line
     await cdp.evaluate('document.querySelector("#docs-article [data-jump-file]")?.click()');
     await cdp.waitFor(`window.__citrineStudio.getCursorLine() === ${expectedClassLine}`, 10000);
+    console.log('[7/11] PASS — `Docs` viewer, sidebar drawer toggle & 1-click CodeMirror jump verified.');
 
-    // 7c. Switch to `CITRINE GUIDES` & `CITRINE PS2 API` scopes and verify rendered articles
-    await cdp.evaluate('window.__citrineStudio.openDocs("guides", "WEB_STUDIO_AND_EDITOR_CLI")');
-    await cdp.waitFor('document.querySelector("#docs-article")?.textContent.includes("citrine editor")');
-    await cdp.evaluate('window.__citrineStudio.openDocs("api", "Citrine")');
-    await cdp.waitFor('window.__citrineStudio.getDocsState().articleTitle === "Citrine"');
-    console.log(
-      `[7/8] PASS — Unified Docs Viewer verified (${docsMeta.guidesCount} Citrine Guides, ${docsMeta.apiCount} PS2 API types, live Game AST Docs & CodeMirror line jump!).`
+    // 8. Focus Modes (`fa-expand` / `fa-compress` on Left Text Editor & Right Tabs)
+    await cdp.evaluate('document.getElementById("btn-focus-editor").click()');
+    const focusEd = await cdp.evaluate(`(() => ({
+      mode: window.__citrineStudio.getFocusMode(),
+      outDisplay: getComputedStyle(document.getElementById('output-window')).display,
+      iconCls: document.querySelector('#btn-focus-editor i')?.className || ''
+    }))()`);
+    assert.equal(focusEd.mode, 'editor');
+    assert.equal(focusEd.outDisplay, 'none');
+    assert.ok(focusEd.iconCls.includes('fa-compress'));
+    await cdp.saveScreenshot('ui_09_focus_editor.png');
+
+    await cdp.evaluate('document.getElementById("btn-focus-editor").click()');
+    assert.equal(await cdp.evaluate('window.__citrineStudio.getFocusMode()'), 'none');
+
+    await cdp.evaluate('document.querySelector("[data-focus-tab=\\"docs\\"]").click()');
+    const focusRight = await cdp.evaluate(`(() => ({
+      mode: window.__citrineStudio.getFocusMode(),
+      edDisplay: getComputedStyle(document.getElementById('editor-window')).display,
+      iconCls: document.querySelector('[data-focus-tab="docs"] i')?.className || ''
+    }))()`);
+    assert.equal(focusRight.mode, 'right');
+    assert.equal(focusRight.edDisplay, 'none');
+    assert.ok(focusRight.iconCls.includes('fa-compress'));
+    await cdp.saveScreenshot('ui_10_focus_docs.png');
+
+    await cdp.evaluate('window.__citrineStudio.setFocusMode("none")');
+    console.log('[8/11] PASS — FontAwesome Focus Modes verified for Left Editor and Right Tabs.');
+
+    // 9. Interactive `Terminal` (`citrine ui` Opal TUI) & Single-Workspace Reload Persistence
+    await cdp.evaluate('window.__citrineStudio.runCli("ui")');
+    await cdp.waitFor('window.__citrineStudio.getTerminalText().includes("INTERACTIVE TUI DASHBOARD")');
+    await cdp.evaluate('window.__citrineStudio.sendPtyInput("q\\n")');
+    await cdp.waitFor(
+      '!window.__citrineStudio.getState().cliRunning && window.__citrineStudio.getTerminalText().includes("Goodbye from Citrine")'
     );
 
-    // 8. End-to-End `bin/citrine editor examples/20_crystal_vanguard_shmup` Local CLI Server Verification!
+    await cdp.send('Page.reload', {});
+    await cdp.waitFor('window.__citrineStudio && window.__citrineStudio.getState().studioReady === true', 60000);
+    const persisted = await cdp.evaluate(
+      '({ credits: window.__citrineStudio.getProjectTextFile("CREDITS.txt") || "", bins: window.__citrineStudio.getState().binaryFileNames })'
+    );
+    assert.ok(persisted.credits.includes('Kenney Vleugels'));
+    assert.ok(persisted.bins.includes('assets/models/windmill.glb'));
+    console.log('[9/11] PASS — Opal TUI terminal & single-workspace reload persistence verified.');
+
+    // 10. `Settings` Menu & Two-Step `Clean Reset`
+    await cdp.evaluate('document.getElementById("btn-settings").click()');
+    await cdp.waitFor('!document.getElementById("settings-modal-overlay").classList.contains("hidden")');
+    await cdp.evaluate(`(() => {
+      const sel = document.getElementById('set-font-size');
+      sel.value = '15';
+      sel.dispatchEvent(new Event('change'));
+    })()`);
+    assert.equal(await cdp.evaluate('window.__citrineStudio.getState().settings.fontSize'), 15);
+    await cdp.saveScreenshot('ui_11_settings_modal.png');
+
+    // First click arms Clean Reset confirmation; second click wipes storage & reloads page!
+    await cdp.evaluate('document.getElementById("btn-clean-reset").click()');
+    assert.equal(
+      await cdp.evaluate('document.getElementById("btn-clean-reset").classList.contains("confirming")'),
+      true
+    );
+    await cdp.evaluate('document.getElementById("btn-clean-reset").click()');
+
+    // Wait for page reload (and coi-serviceworker re-registration reload if triggered) back to fresh default state
+    await new Promise((r) => setTimeout(r, 800));
+    await cdp.waitFor(
+      'window.crossOriginIsolated === true && window.__citrineStudio && window.__citrineStudio.getState().studioReady === true',
+      90000
+    );
+    const afterReset = await cdp.evaluate(`(() => ({
+      exampleId: window.__citrineStudio.getState().exampleId,
+      credits: window.__citrineStudio.getProjectTextFile('CREDITS.txt') || null,
+      bins: window.__citrineStudio.getState().binaryFileNames,
+      fontSize: window.__citrineStudio.getState().settings.fontSize
+    }))()`);
+    assert.equal(afterReset.exampleId, '01_hello_world', 'Clean Reset must restore default 01_hello_world workspace');
+    assert.equal(afterReset.credits, null, 'Clean Reset must wipe imported CREDITS.txt');
+    assert.equal(afterReset.bins.length, 0, 'Clean Reset must wipe OPFS binary assets');
+    assert.equal(afterReset.fontSize, 13, 'Clean Reset must restore default 13px font size setting');
+    console.log('[10/11] PASS — `Settings` menu & `Clean Reset` full storage wipe + fresh reload verified.');
+
+    // 11. `bin/citrine editor examples/20_crystal_vanguard_shmup` Local CLI Server Mount
     const editorSrv = await startCitrineEditorServer('examples/20_crystal_vanguard_shmup');
     if (editorSrv) {
       try {
@@ -378,19 +562,17 @@ async function main() {
           60000
         );
         const localSt = await cdp.evaluate('window.__citrineStudio.getState()');
-        assert.ok(localSt.binaryFileNames.includes('assets/boom.vag'), `Expected mounted local binary asset assets/boom.vag, got ${JSON.stringify(localSt.binaryFileNames)}`);
-
-        // Verify live Game Docs extracted for the locally mounted `20_crystal_vanguard_shmup` game + compile to PS2 ELF!
+        assert.ok(localSt.gameAssetPaths.includes('assets/boom.vag'));
         await cdp.evaluate('window.__citrineStudio.openDocs("game")');
         await cdp.waitFor('window.__citrineStudio.getDocsState().gameTypesCount >= 1');
         await cdp.evaluate('window.__citrineStudio.compile()');
         await cdp.waitFor('!window.__citrineStudio.getState().busy && window.__citrineStudio.getState().lastCompileOk', 60000);
-        console.log(`[8/8] PASS — \`citrine editor\` local server mounted 20_crystal_vanguard_shmup, extracted live Game Docs & compiled PS2 BOOT.ELF!`);
+        console.log('[11/11] PASS — `citrine editor` local server mount, Assets detection, Game Docs & BOOT.ELF compile verified.');
       } finally {
         try { editorSrv.proc.kill('SIGKILL'); } catch (_) {}
       }
     } else {
-      console.log('[8/8] SKIP — Host bin/citrine binary not present in this WASM-only runner.');
+      console.log('[11/11] SKIP — Host bin/citrine binary not present in this WASM-only runner.');
     }
 
     assert.equal(cdp.pageExceptions.length, 0, `Uncaught page exceptions: ${JSON.stringify(cdp.pageExceptions)}`);

@@ -1,12 +1,15 @@
 // =============================================================================
-// Citrine Web Studio — Visual PS2 Asset Workbench (`[ ASSET WORKBENCH ]`)
+// Citrine Web Studio — Game Assets Browser & PS2 Converter (`Assets` Tab)
 // =============================================================================
-// Interactive converter & hardware-accurate previewer for all 5 PS2 pipelines:
-//   1. Textures (`.cbt` PSMT8/PSMCT16/PSMCT32 + 256-color CLUT hover grid)
-//   2. 3D Models (`.cbm` interactive 3D orbit/zoom shaded/wireframe/UV/normal viewer)
-//   3. Fonts (`.cbf` pan-Unicode baker + multi-page atlas + live text specimen)
-//   4. Audio (`.vag` / `.cas` / `.raw` waveform + WebAudio SPU2 ADPCM playback)
-//   5. Video (`CVF2` `.cvf` frame scrubber + optical CD/DVD bandwidth meter)
+// Unified master-detail Game Asset Browser + embedded-FFmpeg 7.1.1 converter &
+// hardware-accurate previewer for all 5 PlayStation 2 pipelines:
+//   - Lists ALL asset files belonging to the active game (textures, 3D models,
+//     fonts, audio, video — both binary and text-encoded formats like .obj,
+//     .gltf, .dae, .fnt, .bdf, .json)
+//   - Houses `+ Upload`, `CC0 Library`, and contextual `+ Extra Pack` buttons
+//   - Interactive 3D orbit/UV/normal viewer, PSMT8 256-CLUT pixel inspector,
+//     pan-Unicode font baker/specimen, SPU2 ADPCM WebAudio player, and CVF2
+//     FMV frame scrubber
 // =============================================================================
 
 import { formatBytes } from './storage.js';
@@ -22,12 +25,27 @@ function escHtml(s) {
     .replace(/"/g, '&quot;');
 }
 
+function iconForPipeline(pipeline) {
+  switch (pipeline) {
+    case 'texture': return 'fa-regular fa-image';
+    case 'model': return 'fa-solid fa-cube';
+    case 'font': return 'fa-solid fa-font';
+    case 'audio': return 'fa-solid fa-volume-high';
+    case 'video': return 'fa-solid fa-film';
+    case 'pak': return 'fa-solid fa-box-archive';
+    default: return 'fa-regular fa-file';
+  }
+}
+
 export class AssetWorkbenchController {
   constructor(mountEl, callbacks) {
     this.mountEl = mountEl;
-    this.cb = callbacks; // { inspectAsset, convertAsset, copySnippet, onStatus }
+    this.cb = callbacks;
     this.currentPath = '';
     this.currentData = null;
+    this.filterCategory = 'all'; // 'all' | 'texture' | 'model' | 'font' | 'audio' | 'video'
+    this.searchQuery = '';
+    this.showCache = false;
     this.audioCtx = null;
     this.activeAudioSource = null;
     this.orbitAnimId = 0;
@@ -36,12 +54,82 @@ export class AssetWorkbenchController {
       pitch: 0.38,
       zoom: 1.0,
       autoSpin: true,
-      shadeMode: 'lit', // 'lit' | 'wire' | 'normal' | 'uv'
+      shadeMode: 'lit',
       dragging: false,
       lastX: 0,
       lastY: 0,
     };
-    this.renderEmptyState();
+    this.renderShell();
+  }
+
+  renderShell() {
+    const focusIcon = this.cb.getFocusIconClass ? this.cb.getFocusIconClass() : 'fa-solid fa-expand';
+    this.mountEl.innerHTML = `
+      <div class="assets-shell">
+        <div class="subtab-bar">
+          <div class="subtab-bar-group">
+            <button type="button" id="assets-btn-upload" class="export-btn mini-btn icon-btn" data-wb-upload="1" title="Upload images, 3D models, fonts, audio, or video into your game's assets/">
+              <i class="fa-solid fa-upload"></i>
+              <span>Upload</span>
+            </button>
+            <button type="button" id="assets-btn-cc0" class="export-btn mini-btn icon-btn" data-wb-open-cc0="1" title="Browse &amp; import verified CC0-1.0 public domain assets with auto CREDITS.txt attribution">
+              <i class="fa-solid fa-boxes-stacked"></i>
+              <span>CC0 Library</span>
+            </button>
+            <button type="button" id="assets-btn-extras" class="export-btn mini-btn icon-btn hidden" title="Load optional full showcase media pack for this SDK example"></button>
+          </div>
+          <div class="subtab-bar-group">
+            <input id="assets-search-input" type="text" class="compact-search" placeholder="Filter assets…" autocomplete="off" />
+            <label class="wb-chk" title="Show compiled .citrine/ PS2 build cache files">
+              <input type="checkbox" id="assets-chk-cache" ${this.showCache ? 'checked' : ''} />
+              <span>Cache</span>
+            </label>
+            <button type="button" class="export-btn mini-btn icon-btn" data-focus-tab="assets" title="Toggle Assets Tab Focus Mode (Esc to exit)">
+              <i class="${escHtml(focusIcon)}"></i>
+            </button>
+          </div>
+        </div>
+
+        <div id="assets-cat-strip" class="assets-cat-strip"></div>
+
+        <div class="assets-master-detail">
+          <div id="assets-list-pane" class="assets-list-pane" aria-label="Project Game Assets"></div>
+          <div id="assets-detail-pane" class="assets-detail-pane" aria-live="polite"></div>
+        </div>
+      </div>
+    `;
+
+    this.catStripEl = this.mountEl.querySelector('#assets-cat-strip');
+    this.listEl = this.mountEl.querySelector('#assets-list-pane');
+    this.detailEl = this.mountEl.querySelector('#assets-detail-pane');
+    this.btnExtrasEl = this.mountEl.querySelector('#assets-btn-extras');
+
+    const btnUpload = this.mountEl.querySelector('#assets-btn-upload');
+    if (btnUpload && this.cb.triggerUpload) {
+      btnUpload.addEventListener('click', () => this.cb.triggerUpload());
+    }
+    const btnCc0 = this.mountEl.querySelector('#assets-btn-cc0');
+    if (btnCc0 && this.cb.openCc0Modal) {
+      btnCc0.addEventListener('click', () => this.cb.openCc0Modal());
+    }
+    if (this.btnExtrasEl && this.cb.mountOptionalExtras) {
+      this.btnExtrasEl.addEventListener('click', () => this.cb.mountOptionalExtras());
+    }
+
+    const searchInput = this.mountEl.querySelector('#assets-search-input');
+    searchInput.addEventListener('input', () => {
+      this.searchQuery = searchInput.value;
+      this.refreshAssetList(false);
+    });
+
+    const chkCache = this.mountEl.querySelector('#assets-chk-cache');
+    chkCache.addEventListener('change', () => {
+      this.showCache = chkCache.checked;
+      this.refreshAssetList(false);
+    });
+
+    this.refreshAssetList(false);
+    this.renderEmptyDetail();
   }
 
   stopActivePreviews() {
@@ -60,56 +148,188 @@ export class AssetWorkbenchController {
     }
   }
 
-  renderEmptyState() {
+  resetSelection() {
     this.stopActivePreviews();
-    this.mountEl.innerHTML = `
-      <div class="wb-empty-state">
-        <div class="wb-empty-card">
-          <h3>[ CITRINE PS2 ASSET WORKBENCH ]</h3>
-          <p>Select any source or PlayStation 2 binary asset in the Workspace Explorer (or import from <strong>[ + CC0 ASSET LIBRARY ]</strong> / drag-and-drop files onto the studio) to preview and convert 100% client-side via embedded FFmpeg 7.1.1:</p>
-          <div class="wb-pipeline-pills">
-            <span><strong>.CBT</strong> PSMT8 / PSMCT32 Textures</span>
-            <span><strong>.CBM</strong> 6-Format 3D Meshes &amp; UVs</span>
-            <span><strong>.CBF</strong> 11-Format Pan-Unicode Fonts</span>
-            <span><strong>.VAG / .CAS</strong> SPU2 ADPCM Audio</span>
-            <span><strong>.CVF / .PSS</strong> PS2 FMV Video</span>
+    this.currentPath = '';
+    this.currentData = null;
+    this.refreshAssetList(false);
+    this.renderEmptyDetail();
+  }
+
+  refreshAssetList(autoSelectFirst = false) {
+    if (!this.listEl) return;
+
+    // Update contextual optional extras button inside Assets tab
+    if (this.btnExtrasEl && this.cb.getOptionalExtrasInfo) {
+      const extInfo = this.cb.getOptionalExtrasInfo();
+      if (extInfo && extInfo.available) {
+        this.btnExtrasEl.innerHTML = `<i class="fa-solid fa-cloud-arrow-down"></i><span>${escHtml(extInfo.label)}</span>`;
+        this.btnExtrasEl.title = extInfo.tooltip || extInfo.label;
+        this.btnExtrasEl.classList.remove('hidden');
+      } else {
+        this.btnExtrasEl.classList.add('hidden');
+      }
+    }
+
+    const rawAssets = this.cb.listGameAssets ? this.cb.listGameAssets() : [];
+    const visibleBase = rawAssets.filter((a) => this.showCache || !a.isCache);
+
+    // Compute category counts
+    const counts = { all: visibleBase.length, texture: 0, model: 0, font: 0, audio: 0, video: 0 };
+    for (const a of visibleBase) {
+      const p = this.detectSourcePipeline(a.path);
+      if (counts[p] !== undefined) counts[p]++;
+    }
+
+    const cats = [
+      { id: 'all', label: 'All', count: counts.all },
+      { id: 'texture', label: 'Textures', count: counts.texture },
+      { id: 'model', label: '3D', count: counts.model },
+      { id: 'font', label: 'Fonts', count: counts.font },
+      { id: 'audio', label: 'Audio', count: counts.audio },
+      { id: 'video', label: 'Video', count: counts.video },
+    ];
+
+    this.catStripEl.innerHTML = `
+      <div class="subtab-bar-group">
+        ${cats
+          .map(
+            (c) =>
+              `<button type="button" class="export-btn mini-btn ${this.filterCategory === c.id ? 'active' : ''}" data-asset-cat="${c.id}">${c.label} (${c.count})</button>`
+          )
+          .join('')}
+      </div>
+      <span class="wb-meta">${visibleBase.length} game asset(s)</span>
+    `;
+
+    this.catStripEl.querySelectorAll('[data-asset-cat]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.filterCategory = btn.dataset.assetCat;
+        this.refreshAssetList(false);
+      });
+    });
+
+    const q = this.searchQuery.trim().toLowerCase();
+    const filtered = visibleBase.filter((a) => {
+      if (this.filterCategory !== 'all' && this.detectSourcePipeline(a.path) !== this.filterCategory) {
+        return false;
+      }
+      if (q && !a.path.toLowerCase().includes(q)) return false;
+      return true;
+    });
+
+    if (this.currentPath && !rawAssets.some((a) => a.path === this.currentPath)) {
+      this.currentPath = '';
+      this.currentData = null;
+      this.renderEmptyDetail();
+    }
+
+    if (filtered.length === 0) {
+      this.listEl.innerHTML = `
+        <div class="docs-nav-hint">
+          ${
+            visibleBase.length === 0
+              ? 'No media or 3D/font assets in this project yet. Click <strong>Upload</strong> or <strong>CC0 Library</strong> above to add game assets.'
+              : 'No assets match the current filter.'
+          }
+        </div>
+      `;
+      if (visibleBase.length === 0 && !this.currentPath) {
+        this.renderEmptyDetail();
+      }
+      return;
+    }
+
+    this.listEl.innerHTML = filtered
+      .map((a) => {
+        const pipe = this.detectSourcePipeline(a.path);
+        const active = a.path === this.currentPath ? 'active' : '';
+        return `
+          <div class="asset-row ${active}" data-asset-path="${escHtml(a.path)}" title="${escHtml(a.path)} (${formatBytes(a.size)})">
+            <div class="asset-row-left">
+              <i class="${iconForPipeline(pipe)}"></i>
+              <span class="asset-row-name">${escHtml(a.path)}</span>
+            </div>
+            <div class="asset-row-meta">
+              <span>${formatBytes(a.size)}</span>
+              <button type="button" class="ftree-act-btn" data-del-asset="${escHtml(a.path)}" title="Remove ${escHtml(a.path)} from workspace">
+                <i class="fa-solid fa-trash-can"></i>
+              </button>
+            </div>
           </div>
-          <div class="wb-empty-actions">
-            <button type="button" class="export-btn" data-wb-open-cc0="1">[ + BROWSE CC0 STARTER ASSETS ]</button>
-            <button type="button" class="export-btn" data-wb-upload="1">[ + UPLOAD LOCAL ASSET ]</button>
-          </div>
+        `;
+      })
+      .join('');
+
+    this.listEl.querySelectorAll('[data-asset-path]').forEach((row) => {
+      row.addEventListener('click', (e) => {
+        const delBtn = e.target.closest('[data-del-asset]');
+        if (delBtn) {
+          e.stopPropagation();
+          if (this.cb.deleteAsset) this.cb.deleteAsset(delBtn.dataset.delAsset);
+          return;
+        }
+        this.openAsset(row.dataset.assetPath);
+      });
+    });
+
+    if (autoSelectFirst && !this.currentPath && filtered.length > 0) {
+      this.openAsset(filtered[0].path);
+    }
+  }
+
+  renderEmptyDetail() {
+    this.stopActivePreviews();
+    if (!this.detailEl) return;
+    const allAssets = this.cb.listGameAssets ? this.cb.listGameAssets().filter((a) => !a.isCache) : [];
+    this.detailEl.innerHTML = `
+      <div class="wb-empty-card">
+        <h3><i class="fa-solid fa-cubes"></i> PlayStation 2 Asset Inspector &amp; Converter</h3>
+        <p>${
+          allAssets.length > 0
+            ? `Select any of the <strong>${allAssets.length}</strong> game assets listed above to preview and convert client-side via statically embedded FFmpeg 7.1.1.`
+            : 'This game currently uses pure procedural graphics/code. Click <strong>Upload</strong> or <strong>CC0 Library</strong> above to add textures, 3D models, fonts, SFX, music, or video.'
+        }</p>
+        <div class="wb-pipeline-pills">
+          <span title="PSMT8 256-CLUT, PSMCT16 &amp; PSMCT32 GS textures"><strong>.CBT</strong> Textures</span>
+          <span title="glTF, GLB, OBJ, FBX, DAE &amp; STL 3D meshes"><strong>.CBM</strong> 3D Models</span>
+          <span title="TTF, OTF, WOFF, BDF, BMFont &amp; Unifont pan-Unicode atlases"><strong>.CBF</strong> Fonts</span>
+          <span title="SPU2 4-bit ADPCM RAM SFX &amp; stereo optical streams"><strong>.VAG / .CAS</strong> Audio</span>
+          <span title="PS2 optical disc FMV video streams"><strong>.CVF</strong> Video</span>
         </div>
       </div>
     `;
-    const btnCc0 = this.mountEl.querySelector('[data-wb-open-cc0]');
-    if (btnCc0 && this.cb.openCc0Modal) btnCc0.addEventListener('click', () => this.cb.openCc0Modal());
-    const btnUp = this.mountEl.querySelector('[data-wb-upload]');
-    if (btnUp && this.cb.triggerUpload) btnUp.addEventListener('click', () => this.cb.triggerUpload());
   }
 
   async openAsset(relPath, options = {}) {
     this.stopActivePreviews();
     this.currentPath = relPath;
-    this.mountEl.innerHTML = `<div class="wb-loading">Inspecting <code>${escHtml(relPath)}</code> via Citrine WebAssembly…</div>`;
+    if (relPath.startsWith('.citrine/') && !this.showCache) {
+      this.showCache = true;
+      const chk = this.mountEl.querySelector('#assets-chk-cache');
+      if (chk) chk.checked = true;
+    }
+    this.refreshAssetList(false);
+    this.detailEl.innerHTML = `<div class="wb-loading"><i class="fa-solid fa-circle-notch fa-spin"></i> Inspecting <code>${escHtml(relPath)}</code>…</div>`;
 
     try {
       const info = await this.cb.inspectAsset(relPath, options);
       if (!info || !info.ok) {
-        this.mountEl.innerHTML = `<div class="wb-error"><strong>Asset Inspection Error:</strong> ${escHtml((info && info.error) || 'Unknown error')}</div>`;
+        this.detailEl.innerHTML = `<div class="wb-error"><strong>Asset Inspection Error:</strong> ${escHtml((info && info.error) || 'Unknown error')}</div>`;
         return;
       }
       this.currentData = info;
       this.renderAssetInspector(relPath, info);
     } catch (err) {
-      this.mountEl.innerHTML = `<div class="wb-error"><strong>Exception:</strong> ${escHtml(err && err.message ? err.message : String(err))}</div>`;
+      this.detailEl.innerHTML = `<div class="wb-error"><strong>Exception:</strong> ${escHtml(err && err.message ? err.message : String(err))}</div>`;
     }
   }
 
   detectSourcePipeline(relPath) {
     const ext = (relPath.includes('.') ? relPath.slice(relPath.lastIndexOf('.')) : '').toLowerCase();
     if (['.png', '.jpg', '.jpeg', '.bmp', '.tga', '.webp', '.gif', '.cbt'].includes(ext)) return 'texture';
-    if (['.glb', '.gltf', '.obj', '.fbx', '.dae', '.stl', '.cbm'].includes(ext)) return 'model';
-    if (['.ttf', '.ttc', '.otf', '.otc', '.woff', '.fnt', '.bdf', '.hex', '.json', '.cbf'].includes(ext)) return 'font';
+    if (['.glb', '.gltf', '.obj', '.mtl', '.fbx', '.dae', '.stl', '.cbm'].includes(ext)) return 'model';
+    if (['.ttf', '.ttc', '.otf', '.otc', '.woff', '.woff2', '.fnt', '.bdf', '.hex', '.json', '.cbf'].includes(ext)) return 'font';
     if (['.wav', '.mp3', '.ogg', '.flac', '.aac', '.m4a', '.opus', '.vag', '.cas', '.raw'].includes(ext)) return 'audio';
     if (['.mp4', '.webm', '.mkv', '.mov', '.avi', '.cvf', '.pss'].includes(ext)) return 'video';
     if (ext === '.pak') return 'pak';
@@ -146,120 +366,120 @@ export class AssetWorkbenchController {
     if (pipeline === 'texture') {
       return `
         <div class="wb-convert-bar">
-          <label>Format
-            <select id="wb-tex-fmt" class="select-control">
-              <option value="psmt8" selected>PSMT8 (8-bit 256-CLUT)</option>
-              <option value="psmct16">PSMCT16 (16-bit RGBA5551)</option>
-              <option value="psmct32">PSMCT32 (32-bit Truecolor)</option>
+          <label title="Target GS pixel storage format">Format
+            <select id="wb-tex-fmt" class="select-control compact-select">
+              <option value="psmt8" selected>PSMT8 (8-bit CLUT)</option>
+              <option value="psmct16">PSMCT16 (16-bit)</option>
+              <option value="psmct32">PSMCT32 (32-bit)</option>
             </select>
           </label>
-          <label>Max POT
-            <select id="wb-tex-dim" class="select-control">
+          <label title="Maximum power-of-two GS dimension">POT
+            <select id="wb-tex-dim" class="select-control compact-select">
               <option value="64">64 px</option>
               <option value="128">128 px</option>
               <option value="256" selected>256 px</option>
               <option value="512">512 px</option>
             </select>
           </label>
-          <label>Fit
-            <select id="wb-tex-fit" class="select-control">
-              <option value="stretch" selected>POT Stretch (UV Safe)</option>
+          <label title="Aspect fit policy">Fit
+            <select id="wb-tex-fit" class="select-control compact-select">
+              <option value="stretch" selected>POT Stretch</option>
               <option value="contain_pad">Contain &amp; Pad</option>
             </select>
           </label>
           <label class="wb-chk"><input type="checkbox" id="wb-tex-nearest" /> Nearest</label>
-          <button type="button" id="wb-btn-convert" class="export-btn export-btn-primary">[ ${isCompiledPs2 ? 'RE-BAKE .CBT' : 'CONVERT → .CBT'} ]</button>
-          <button type="button" id="wb-btn-snippet" class="export-btn">[ COPY CODE SNIPPET ]</button>
+          <button type="button" id="wb-btn-convert" class="export-btn mini-btn export-btn-primary">${isCompiledPs2 ? 'Re-Bake .CBT' : 'Convert → .CBT'}</button>
+          <button type="button" id="wb-btn-snippet" class="export-btn mini-btn icon-btn" title="Copy Crystal load snippet"><i class="fa-regular fa-copy"></i> Snippet</button>
         </div>
       `;
     }
     if (pipeline === 'model') {
       return `
         <div class="wb-convert-bar">
-          <label>Material Tex POT
-            <select id="wb-mdl-texdim" class="select-control">
+          <label title="Maximum power-of-two dimension for embedded material textures">Tex POT
+            <select id="wb-mdl-texdim" class="select-control compact-select">
               <option value="128">128 px</option>
               <option value="256" selected>256 px</option>
               <option value="512">512 px</option>
             </select>
           </label>
-          <button type="button" id="wb-btn-convert" class="export-btn export-btn-primary">[ ${isCompiledPs2 ? 'RE-PACK .CBM' : 'CONVERT → .CBM + .CBT'} ]</button>
-          <button type="button" id="wb-btn-snippet" class="export-btn">[ COPY CODE SNIPPET ]</button>
+          <button type="button" id="wb-btn-convert" class="export-btn mini-btn export-btn-primary">${isCompiledPs2 ? 'Re-Pack .CBM' : 'Convert → .CBM + .CBT'}</button>
+          <button type="button" id="wb-btn-snippet" class="export-btn mini-btn icon-btn" title="Copy Crystal load snippet"><i class="fa-regular fa-copy"></i> Snippet</button>
         </div>
       `;
     }
     if (pipeline === 'font') {
       return `
         <div class="wb-convert-bar">
-          <label>Size (px)
-            <input type="number" id="wb-fnt-pt" class="wb-num-input" value="16" min="0" max="64" title="0 = Auto Native Pixel Grid" />
+          <label title="Pixel height (0 = auto-detect native bitmap pixel grid)">Px
+            <input type="number" id="wb-fnt-pt" class="wb-num-input" value="16" min="0" max="64" />
           </label>
-          <label>Unicode Tier
-            <select id="wb-fnt-tier" class="select-control">
-              <option value="ascii">ASCII (95 glyphs)</option>
-              <option value="multilingual" selected>Multilingual (Latin/Cyrillic/Greek)</option>
-              <option value="cjk">Pan-Unicode + CJK (Kana + JIS)</option>
+          <label title="Unicode character set coverage">Tier
+            <select id="wb-fnt-tier" class="select-control compact-select">
+              <option value="ascii">ASCII (95)</option>
+              <option value="multilingual" selected>Multilingual</option>
+              <option value="cjk">Pan-Unicode + CJK</option>
             </select>
           </label>
-          <label class="wb-chk"><input type="checkbox" id="wb-fnt-snap" checked /> 1:1 Pixel Snap</label>
-          <button type="button" id="wb-btn-convert" class="export-btn export-btn-primary">[ ${isCompiledPs2 ? 'RE-BAKE .CBF' : 'BAKE → .CBF'} ]</button>
-          <button type="button" id="wb-btn-snippet" class="export-btn">[ COPY CODE SNIPPET ]</button>
+          <label class="wb-chk"><input type="checkbox" id="wb-fnt-snap" checked /> Snap</label>
+          <button type="button" id="wb-btn-convert" class="export-btn mini-btn export-btn-primary">${isCompiledPs2 ? 'Re-Bake .CBF' : 'Bake → .CBF'}</button>
+          <button type="button" id="wb-btn-snippet" class="export-btn mini-btn icon-btn" title="Copy Crystal load snippet"><i class="fa-regular fa-copy"></i> Snippet</button>
         </div>
       `;
     }
     if (pipeline === 'audio') {
       return `
         <div class="wb-convert-bar">
-          <label>Target
-            <select id="wb-aud-kind" class="select-control">
-              <option value="vag">SPU2 .VAG (RAM Sound Effect)</option>
-              <option value="cas" ${/music|album|\.ogg|\.mp3|\.flac/i.test(relPath) ? 'selected' : ''}>SPU2 .CAS (Stereo Disc Stream)</option>
-              <option value="cdda">Red Book CD-DA (.RAW)</option>
+          <label title="SPU2 RAM SFX (.VAG), optical stereo stream (.CAS), or Red Book CD-DA">Target
+            <select id="wb-aud-kind" class="select-control compact-select">
+              <option value="vag">SPU2 .VAG (SFX)</option>
+              <option value="cas" ${/music|album|\.ogg|\.mp3|\.flac/i.test(relPath) ? 'selected' : ''}>SPU2 .CAS (Stream)</option>
+              <option value="cdda">CD-DA (.RAW)</option>
             </select>
           </label>
           <label>Rate
-            <select id="wb-aud-sr" class="select-control">
-              <option value="16000">16000 Hz</option>
-              <option value="22050">22050 Hz</option>
-              <option value="24000" selected>24000 Hz</option>
-              <option value="44100">44100 Hz</option>
-              <option value="48000">48000 Hz</option>
+            <select id="wb-aud-sr" class="select-control compact-select">
+              <option value="16000">16 kHz</option>
+              <option value="22050">22.05 kHz</option>
+              <option value="24000" selected>24 kHz</option>
+              <option value="44100">44.1 kHz</option>
+              <option value="48000">48 kHz</option>
             </select>
           </label>
-          <label class="wb-chk"><input type="checkbox" id="wb-aud-loop" /> Loop Flag</label>
-          <button type="button" id="wb-btn-convert" class="export-btn export-btn-primary">[ CONVERT AUDIO ]</button>
-          <button type="button" id="wb-btn-snippet" class="export-btn">[ COPY CODE SNIPPET ]</button>
+          <label class="wb-chk"><input type="checkbox" id="wb-aud-loop" /> Loop</label>
+          <button type="button" id="wb-btn-convert" class="export-btn mini-btn export-btn-primary">Convert Audio</button>
+          <button type="button" id="wb-btn-snippet" class="export-btn mini-btn icon-btn" title="Copy Crystal load snippet"><i class="fa-regular fa-copy"></i> Snippet</button>
         </div>
       `;
     }
     if (pipeline === 'video') {
       return `
         <div class="wb-convert-bar">
-          <label>Resolution
-            <select id="wb-vid-res" class="select-control">
-              <option value="256x144">256×144 (Fast Preview)</option>
-              <option value="320x176" selected>320×176 (16:9 PS2 Optimal)</option>
-              <option value="320x240">320×240 (4:3 PS2 Classic)</option>
-              <option value="448x256">448×256 (DVD High-Bitrate)</option>
+          <label>Res
+            <select id="wb-vid-res" class="select-control compact-select">
+              <option value="256x144">256×144</option>
+              <option value="320x176" selected>320×176</option>
+              <option value="320x240">320×240</option>
+              <option value="448x256">448×256</option>
             </select>
           </label>
           <label>FPS
-            <select id="wb-vid-fps" class="select-control">
-              <option value="12">12 fps</option>
-              <option value="15" selected>15 fps</option>
-              <option value="24">24 fps</option>
-              <option value="30">30 fps</option>
+            <select id="wb-vid-fps" class="select-control compact-select">
+              <option value="12">12</option>
+              <option value="15" selected>15</option>
+              <option value="24">24</option>
+              <option value="30">30</option>
             </select>
           </label>
-          <label>Clip Limit
-            <select id="wb-vid-dur" class="select-control">
-              <option value="4" selected>4 sec (Fast Browser Test)</option>
+          <label>Clip
+            <select id="wb-vid-dur" class="select-control compact-select">
+              <option value="4" selected>4 sec</option>
               <option value="10">10 sec</option>
-              <option value="0">Full Video</option>
+              <option value="0">Full</option>
             </select>
           </label>
-          <button type="button" id="wb-btn-convert" class="export-btn export-btn-primary">[ TRANSCODE → CVF2 ]</button>
-          <button type="button" id="wb-btn-snippet" class="export-btn">[ COPY CODE SNIPPET ]</button>
+          <button type="button" id="wb-btn-convert" class="export-btn mini-btn export-btn-primary">Transcode → CVF2</button>
+          <button type="button" id="wb-btn-snippet" class="export-btn mini-btn icon-btn" title="Copy Crystal load snippet"><i class="fa-regular fa-copy"></i> Snippet</button>
         </div>
       `;
     }
@@ -267,7 +487,7 @@ export class AssetWorkbenchController {
   }
 
   wireConversionButtons(relPath, pipeline, info) {
-    const btnSnippet = this.mountEl.querySelector('#wb-btn-snippet');
+    const btnSnippet = this.detailEl.querySelector('#wb-btn-snippet');
     if (btnSnippet) {
       btnSnippet.addEventListener('click', () => {
         const code = this.snippetForPath(relPath, info.type || pipeline);
@@ -275,49 +495,51 @@ export class AssetWorkbenchController {
       });
     }
 
-    const btnConvert = this.mountEl.querySelector('#wb-btn-convert');
+    const btnConvert = this.detailEl.querySelector('#wb-btn-convert');
     if (!btnConvert) return;
 
     btnConvert.addEventListener('click', async () => {
       btnConvert.disabled = true;
       const origLabel = btnConvert.textContent;
-      btnConvert.textContent = '[ CONVERTING… ]';
+      btnConvert.textContent = 'Converting…';
       try {
         let kind = pipeline;
         const opts = {};
         if (pipeline === 'texture') {
           kind = 'cbt';
-          opts.format = this.mountEl.querySelector('#wb-tex-fmt').value;
-          opts.max_dim = parseInt(this.mountEl.querySelector('#wb-tex-dim').value, 10) || 256;
-          opts.fit_mode = this.mountEl.querySelector('#wb-tex-fit').value;
-          opts.nearest = this.mountEl.querySelector('#wb-tex-nearest').checked;
+          opts.format = this.detailEl.querySelector('#wb-tex-fmt').value;
+          opts.max_dim = parseInt(this.detailEl.querySelector('#wb-tex-dim').value, 10) || 256;
+          opts.fit_mode = this.detailEl.querySelector('#wb-tex-fit').value;
+          opts.nearest = this.detailEl.querySelector('#wb-tex-nearest').checked;
         } else if (pipeline === 'model') {
           kind = 'cbm';
-          opts.max_texture_dim = parseInt(this.mountEl.querySelector('#wb-mdl-texdim').value, 10) || 256;
+          opts.max_texture_dim = parseInt(this.detailEl.querySelector('#wb-mdl-texdim').value, 10) || 256;
         } else if (pipeline === 'font') {
           kind = 'cbf';
-          opts.point_size = parseInt(this.mountEl.querySelector('#wb-fnt-pt').value, 10) || 0;
-          opts.tier = this.mountEl.querySelector('#wb-fnt-tier').value;
-          opts.pixel_snap = this.mountEl.querySelector('#wb-fnt-snap').checked;
-          const specEl = this.mountEl.querySelector('#wb-cbf-specimen-input');
+          opts.point_size = parseInt(this.detailEl.querySelector('#wb-fnt-pt').value, 10) || 0;
+          opts.tier = this.detailEl.querySelector('#wb-fnt-tier').value;
+          opts.pixel_snap = this.detailEl.querySelector('#wb-fnt-snap').checked;
+          const specEl = this.detailEl.querySelector('#wb-cbf-specimen-input');
           if (specEl && specEl.value) opts.corpus = specEl.value;
         } else if (pipeline === 'audio') {
-          kind = this.mountEl.querySelector('#wb-aud-kind').value;
-          opts.sample_rate = parseInt(this.mountEl.querySelector('#wb-aud-sr').value, 10) || 24000;
-          opts.loop = this.mountEl.querySelector('#wb-aud-loop').checked;
+          kind = this.detailEl.querySelector('#wb-aud-kind').value;
+          opts.sample_rate = parseInt(this.detailEl.querySelector('#wb-aud-sr').value, 10) || 24000;
+          opts.loop = this.detailEl.querySelector('#wb-aud-loop').checked;
         } else if (pipeline === 'video') {
           kind = 'cvf';
-          const [rw, rh] = this.mountEl.querySelector('#wb-vid-res').value.split('x').map(Number);
+          const [rw, rh] = this.detailEl.querySelector('#wb-vid-res').value.split('x').map(Number);
           opts.width = rw || 320;
           opts.height = rh || 176;
-          opts.fps = parseInt(this.mountEl.querySelector('#wb-vid-fps').value, 10) || 15;
-          const dur = parseFloat(this.mountEl.querySelector('#wb-vid-dur').value);
+          opts.fps = parseInt(this.detailEl.querySelector('#wb-vid-fps').value, 10) || 15;
+          const dur = parseFloat(this.detailEl.querySelector('#wb-vid-dur').value);
           if (dur > 0) opts.duration_sec = dur;
         }
         await this.cb.convertAsset(relPath, kind, opts);
       } finally {
-        btnConvert.disabled = false;
-        btnConvert.textContent = origLabel;
+        if (btnConvert.isConnected) {
+          btnConvert.disabled = false;
+          btnConvert.textContent = origLabel;
+        }
       }
     });
   }
@@ -341,15 +563,13 @@ export class AssetWorkbenchController {
     } else if (info.type === 'media_probe') {
       this.renderMediaProbeView(relPath, info, toolbar, pipeline);
     } else {
-      this.mountEl.innerHTML = `
-        <div class="wb-scroll">
-          <div class="wb-header-row">
-            <strong>${escHtml(relPath)}</strong>
-            <span class="wb-badge">${formatBytes(info.file_bytes)}</span>
-          </div>
-          ${toolbar}
-          <p class="wb-muted">Binary file ready in workspace. Use the conversion controls above to encode for PlayStation 2.</p>
+      this.detailEl.innerHTML = `
+        <div class="wb-header-row">
+          <strong>${escHtml(relPath)}</strong>
+          <span class="wb-badge">${formatBytes(info.file_bytes)}</span>
         </div>
+        ${toolbar}
+        <p class="wb-muted">Asset ready in workspace. Use the conversion controls above to encode for PlayStation 2.</p>
       `;
       this.wireConversionButtons(relPath, pipeline, info);
     }
@@ -365,67 +585,63 @@ export class AssetWorkbenchController {
     ctx.putImageData(new ImageData(clamped, w, h), 0, 0);
   }
 
-  // ---------------------------------------------------------------------------
-  // 1. Texture & CLUT Inspector (`.cbt` / Source Images)
-  // ---------------------------------------------------------------------------
+  // 1. Texture & CLUT Inspector
   renderTextureView(relPath, info, toolbar, pipeline) {
     const vramBytes = info.vram_bytes || info.width * info.height * 4;
     const vramPct = Math.min(100, (vramBytes / GS_VRAM_TOTAL) * 100).toFixed(2);
     const hasClut = Array.isArray(info.palette) && info.palette.length > 0;
 
-    this.mountEl.innerHTML = `
-      <div class="wb-scroll">
-        <div class="wb-header-row">
-          <div>
-            <strong>${escHtml(relPath)}</strong>
-            <span class="wb-badge">${info.width}×${info.height}</span>
-            <span class="wb-badge">${escHtml(info.format || 'Source RGBA')}</span>
-          </div>
-          <span class="wb-meta">File: ${formatBytes(info.file_bytes)} • GS VRAM: ${formatBytes(vramBytes)} (${vramPct}% of 4 MB)</span>
+    this.detailEl.innerHTML = `
+      <div class="wb-header-row">
+        <div>
+          <strong>${escHtml(relPath)}</strong>
+          <span class="wb-badge">${info.width}×${info.height}</span>
+          <span class="wb-badge">${escHtml(info.format || 'RGBA')}</span>
         </div>
-        ${toolbar}
-        <div class="wb-meter-row">
-          <span>GS eDRAM Footprint</span>
-          <div class="wb-meter-track"><div class="wb-meter-fill" style="width:${Math.max(1, vramPct)}%"></div></div>
-          <span>${info.vram_blocks_64w || Math.ceil(vramBytes / 256)} GS blocks</span>
-        </div>
-        <div class="wb-preview-grid">
-          <div class="wb-canvas-card">
-            <div class="wb-card-header">
-              <span>[ PIXEL PREVIEW ]</span>
-              <div class="wb-zoom-btns">
-                <button type="button" class="export-btn mini-btn active" data-zoom="fit">FIT</button>
-                <button type="button" class="export-btn mini-btn" data-zoom="1">1×</button>
-                <button type="button" class="export-btn mini-btn" data-zoom="2">2×</button>
-                <button type="button" class="export-btn mini-btn" data-zoom="4">4×</button>
-              </div>
-            </div>
-            <div class="wb-checkerboard" id="wb-tex-stage">
-              <canvas id="wb-tex-canvas" class="wb-pixel-canvas"></canvas>
+        <span class="wb-meta">${formatBytes(info.file_bytes)} • GS VRAM: ${formatBytes(vramBytes)} (${vramPct}%)</span>
+      </div>
+      ${toolbar}
+      <div class="wb-meter-row" title="Graphic Synthesizer 4 MB eDRAM usage">
+        <span>GS VRAM</span>
+        <div class="wb-meter-track"><div class="wb-meter-fill" style="width:${Math.max(1, vramPct)}%"></div></div>
+        <span>${info.vram_blocks_64w || Math.ceil(vramBytes / 256)} blocks</span>
+      </div>
+      <div class="wb-preview-grid">
+        <div class="wb-canvas-card">
+          <div class="wb-card-header">
+            <span>Pixel Preview</span>
+            <div class="wb-zoom-btns">
+              <button type="button" class="export-btn mini-btn active" data-zoom="fit">Fit</button>
+              <button type="button" class="export-btn mini-btn" data-zoom="1">1×</button>
+              <button type="button" class="export-btn mini-btn" data-zoom="2">2×</button>
+              <button type="button" class="export-btn mini-btn" data-zoom="4">4×</button>
             </div>
           </div>
-          ${
-            hasClut
-              ? `<div class="wb-clut-card">
-                  <div class="wb-card-header">
-                    <span>[ 256-COLOR PSMT8 CLUT ]</span>
-                    <span id="wb-clut-hover" class="wb-meta">Hover swatch</span>
-                  </div>
-                  <div id="wb-clut-grid" class="wb-clut-grid"></div>
-                </div>`
-              : ''
-          }
+          <div class="wb-checkerboard" id="wb-tex-stage">
+            <canvas id="wb-tex-canvas" class="wb-pixel-canvas"></canvas>
+          </div>
         </div>
+        ${
+          hasClut
+            ? `<div class="wb-clut-card">
+                <div class="wb-card-header">
+                  <span>256-CLUT</span>
+                  <span id="wb-clut-hover" class="wb-meta">Hover swatch</span>
+                </div>
+                <div id="wb-clut-grid" class="wb-clut-grid"></div>
+              </div>`
+            : ''
+        }
       </div>
     `;
 
     this.wireConversionButtons(relPath, pipeline, info);
-    const canvas = this.mountEl.querySelector('#wb-tex-canvas');
+    const canvas = this.detailEl.querySelector('#wb-tex-canvas');
     this.drawRgbaToCanvas(canvas, info.rgbaBytes, info.width, info.height);
 
-    this.mountEl.querySelectorAll('[data-zoom]').forEach((btn) => {
+    this.detailEl.querySelectorAll('[data-zoom]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        this.mountEl.querySelectorAll('[data-zoom]').forEach((b) => b.classList.remove('active'));
+        this.detailEl.querySelectorAll('[data-zoom]').forEach((b) => b.classList.remove('active'));
         btn.classList.add('active');
         const z = btn.dataset.zoom;
         if (z === 'fit') {
@@ -442,8 +658,8 @@ export class AssetWorkbenchController {
     });
 
     if (hasClut) {
-      const grid = this.mountEl.querySelector('#wb-clut-grid');
-      const hoverLbl = this.mountEl.querySelector('#wb-clut-hover');
+      const grid = this.detailEl.querySelector('#wb-clut-grid');
+      const hoverLbl = this.detailEl.querySelector('#wb-clut-hover');
       const frag = document.createDocumentFragment();
       info.palette.forEach((rgba, idx) => {
         const cell = document.createElement('div');
@@ -455,8 +671,9 @@ export class AssetWorkbenchController {
             .join('')
             .toUpperCase();
         cell.style.backgroundColor = `rgba(${rgba[0]},${rgba[1]},${rgba[2]},${(rgba[3] / 255).toFixed(2)})`;
+        cell.title = `#${idx.toString(16).padStart(2, '0').toUpperCase()} ${hex} A=${rgba[3]}`;
         cell.addEventListener('mouseenter', () => {
-          hoverLbl.textContent = `#${idx.toString(16).padStart(2, '0').toUpperCase()} ${hex} A=${rgba[3]}`;
+          hoverLbl.textContent = `#${idx.toString(16).padStart(2, '0').toUpperCase()} ${hex}`;
         });
         frag.appendChild(cell);
       });
@@ -464,72 +681,66 @@ export class AssetWorkbenchController {
     }
   }
 
-  // ---------------------------------------------------------------------------
-  // 2. Interactive 3D Model Orbit & Material Inspector (`.cbm` / `.glb`..`.stl`)
-  // ---------------------------------------------------------------------------
+  // 2. Interactive 3D Model Orbit & Material Inspector
   renderModelView(relPath, info, toolbar, pipeline) {
     const matRows = (info.materials || [])
       .map(
         (m, i) => `
-        <tr>
+        <tr title="Material #${i}: ${escHtml(m.name)} (${m.texture_path || 'Untextured'})">
           <td>#${i}</td>
-          <td><code>${escHtml(m.name)}</code></td>
-          <td>${m.texture_path ? `<code>${escHtml(m.texture_path)}</code>` : '<span class="wb-muted">Untextured</span>'}</td>
-          <td><span class="wb-color-dot" style="background:rgb(${m.color[0]},${m.color[1]},${m.color[2]})"></span> rgba(${m.color.join(',')})</td>
-          <td>${m.nearest ? 'NEAREST' : 'LINEAR'}${m.unlit ? ' • UNLIT' : ''}</td>
+          <td class="td-truncate"><code>${escHtml(m.name)}</code></td>
+          <td class="td-truncate">${m.texture_path ? `<code>${escHtml(m.texture_path)}</code>` : '<span class="wb-muted">Untextured</span>'}</td>
+          <td><span class="wb-color-dot" style="background:rgb(${m.color[0]},${m.color[1]},${m.color[2]})"></span> ${m.nearest ? 'NEAR' : 'LIN'}${m.unlit ? '•UNLIT' : ''}</td>
         </tr>`
       )
       .join('');
 
-    this.mountEl.innerHTML = `
-      <div class="wb-scroll">
-        <div class="wb-header-row">
-          <div>
-            <strong>${escHtml(relPath)}</strong>
-            <span class="wb-badge">${escHtml(info.magic || 'CBM2')}</span>
-            <span class="wb-badge">${info.vertex_count} Verts • ${info.triangle_count} Tris</span>
-            <span class="wb-badge">${(info.meshes || []).length} Submesh(es)</span>
-          </div>
-          <span class="wb-meta">Size: ${formatBytes(info.file_bytes)}</span>
+    this.detailEl.innerHTML = `
+      <div class="wb-header-row">
+        <div>
+          <strong>${escHtml(relPath)}</strong>
+          <span class="wb-badge">${info.vertex_count} Verts • ${info.triangle_count} Tris</span>
+          <span class="wb-badge">${(info.meshes || []).length} Mesh(es)</span>
         </div>
-        ${toolbar}
-        <div class="wb-canvas-card">
-          <div class="wb-card-header">
-            <span>[ 3D GEOMETRY &amp; UV INSPECTOR — Drag: Orbit | Wheel: Zoom ]</span>
-            <div class="wb-zoom-btns">
-              <button type="button" class="export-btn mini-btn active" data-shade="lit">GOURAUD</button>
-              <button type="button" class="export-btn mini-btn" data-shade="wire">WIREFRAME</button>
-              <button type="button" class="export-btn mini-btn" data-shade="normal">NORMALS</button>
-              <button type="button" class="export-btn mini-btn" data-shade="uv">UV MAP</button>
-              <button type="button" class="export-btn mini-btn active" id="wb-mdl-spin">SPIN</button>
-            </div>
-          </div>
-          <div class="wb-3d-wrap">
-            <canvas id="wb-3d-canvas" width="560" height="320" class="wb-3d-canvas"></canvas>
+        <span class="wb-meta">${formatBytes(info.file_bytes)}</span>
+      </div>
+      ${toolbar}
+      <div class="wb-canvas-card">
+        <div class="wb-card-header">
+          <span title="Drag to orbit 3D model, mouse wheel to zoom">3D Preview (Drag / Wheel)</span>
+          <div class="wb-zoom-btns">
+            <button type="button" class="export-btn mini-btn active" data-shade="lit">Lit</button>
+            <button type="button" class="export-btn mini-btn" data-shade="wire">Wire</button>
+            <button type="button" class="export-btn mini-btn" data-shade="normal">Normals</button>
+            <button type="button" class="export-btn mini-btn" data-shade="uv">UV</button>
+            <button type="button" class="export-btn mini-btn active" id="wb-mdl-spin">Spin</button>
           </div>
         </div>
-        <div class="wb-table-wrap">
-          <table class="wb-table">
-            <thead><tr><th>ID</th><th>Material</th><th>Texture</th><th>Albedo</th><th>PS2 Flags</th></tr></thead>
-            <tbody>${matRows || '<tr><td colspan="5">Default material</td></tr>'}</tbody>
-          </table>
+        <div class="wb-3d-wrap">
+          <canvas id="wb-3d-canvas" width="540" height="270" class="wb-3d-canvas"></canvas>
         </div>
+      </div>
+      <div class="wb-table-wrap">
+        <table class="wb-table">
+          <thead><tr><th>ID</th><th>Material</th><th>Texture</th><th>Flags</th></tr></thead>
+          <tbody>${matRows || '<tr><td colspan="4">Default material</td></tr>'}</tbody>
+        </table>
       </div>
     `;
 
     this.wireConversionButtons(relPath, pipeline, info);
-    const canvas = this.mountEl.querySelector('#wb-3d-canvas');
+    const canvas = this.detailEl.querySelector('#wb-3d-canvas');
     this.start3dOrbitRenderer(canvas, info);
 
-    this.mountEl.querySelectorAll('[data-shade]').forEach((btn) => {
+    this.detailEl.querySelectorAll('[data-shade]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        this.mountEl.querySelectorAll('[data-shade]').forEach((b) => b.classList.remove('active'));
+        this.detailEl.querySelectorAll('[data-shade]').forEach((b) => b.classList.remove('active'));
         btn.classList.add('active');
         this.orbitState.shadeMode = btn.dataset.shade;
       });
     });
 
-    const spinBtn = this.mountEl.querySelector('#wb-mdl-spin');
+    const spinBtn = this.detailEl.querySelector('#wb-mdl-spin');
     if (spinBtn) {
       spinBtn.addEventListener('click', () => {
         this.orbitState.autoSpin = !this.orbitState.autoSpin;
@@ -546,10 +757,7 @@ export class AssetWorkbenchController {
     const cx = (bmin[0] + bmax[0]) * 0.5;
     const cy = (bmin[1] + bmax[1]) * 0.5;
     const cz = (bmin[2] + bmax[2]) * 0.5;
-    const dx = bmax[0] - bmin[0];
-    const dy = bmax[1] - bmin[1];
-    const dz = bmax[2] - bmin[2];
-    const radius = Math.max(0.001, Math.hypot(dx, dy, dz) * 0.5);
+    const radius = Math.max(0.001, Math.hypot(bmax[0] - bmin[0], bmax[1] - bmin[1], bmax[2] - bmin[2]) * 0.5);
 
     this.orbitState.zoom = 1.0;
 
@@ -620,7 +828,6 @@ export class AssetWorkbenchController {
         return [W * 0.5 + x1 * inv, H * 0.52 - y2 * inv, z2];
       };
 
-      // Draw subtle ground grid at bmin[1]
       ctx.strokeStyle = dimCol;
       ctx.globalAlpha = 0.25;
       ctx.lineWidth = 1;
@@ -671,7 +878,6 @@ export class AssetWorkbenchController {
           const p2 = proj[i2];
           if (!p0 || !p1 || !p2) continue;
 
-          // Screen-space 2D cross product for backface culling (except wireframe)
           const cross2d = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p1[1] - p0[1]) * (p2[0] - p0[0]);
           if (mode !== 'wire' && cross2d > 0) continue;
 
@@ -744,53 +950,48 @@ export class AssetWorkbenchController {
     this.orbitAnimId = requestAnimationFrame(drawFrame);
   }
 
-  // ---------------------------------------------------------------------------
-  // 3. Pan-Unicode Font Atlas & Live Bitmap Specimen (`.cbf` / `.ttf`..`.json`)
-  // ---------------------------------------------------------------------------
+  // 3. Pan-Unicode Font Atlas & Live Bitmap Specimen
   renderFontView(relPath, info, toolbar, pipeline) {
     const pageOpts = [];
     for (let p = 0; p < (info.page_count || 1); p++) {
-      pageOpts.push(`<option value="${p}" ${p === info.selected_page ? 'selected' : ''}>Atlas Page ${p + 1} / ${info.page_count}</option>`);
+      pageOpts.push(`<option value="${p}" ${p === info.selected_page ? 'selected' : ''}>Page ${p + 1}/${info.page_count}</option>`);
     }
 
-    this.mountEl.innerHTML = `
-      <div class="wb-scroll">
-        <div class="wb-header-row">
-          <div>
-            <strong>${escHtml(relPath)}</strong>
-            <span class="wb-badge">${escHtml(info.magic || 'CBF2')}</span>
-            <span class="wb-badge">${info.glyph_count} Glyphs</span>
-            <span class="wb-badge">${info.atlas_width}×${info.atlas_height} × ${info.page_count} pg</span>
-          </div>
-          <span class="wb-meta">Line: ${info.line_height}px • GS VRAM: ${formatBytes(info.vram_bytes)}</span>
+    this.detailEl.innerHTML = `
+      <div class="wb-header-row">
+        <div>
+          <strong>${escHtml(relPath)}</strong>
+          <span class="wb-badge">${info.glyph_count} Glyphs</span>
+          <span class="wb-badge">${info.atlas_width}×${info.atlas_height} × ${info.page_count}p</span>
         </div>
-        ${toolbar}
-        <div class="wb-specimen-card">
-          <div class="wb-card-header">
-            <span>[ LIVE BITMAP GLYPH SPECIMEN ]</span>
-            <input id="wb-cbf-specimen-input" type="text" class="wb-specimen-input" value="Hello PlayStation 2! 0123456789 ★ ♪ 冒険 風車" />
-          </div>
-          <div class="wb-specimen-stage">
-            <canvas id="wb-cbf-specimen-canvas" width="600" height="76"></canvas>
+        <span class="wb-meta">Line: ${info.line_height}px • VRAM: ${formatBytes(info.vram_bytes)}</span>
+      </div>
+      ${toolbar}
+      <div class="wb-specimen-card">
+        <div class="wb-card-header">
+          <span>Live Specimen</span>
+          <input id="wb-cbf-specimen-input" type="text" class="wb-specimen-input" value="Hello PlayStation 2! 0123456789 ★ ♪ 冒険 風車" />
+        </div>
+        <div class="wb-specimen-stage">
+          <canvas id="wb-cbf-specimen-canvas" width="560" height="68"></canvas>
+        </div>
+      </div>
+      <div class="wb-canvas-card">
+        <div class="wb-card-header">
+          <span>PSMT8 Glyph Atlas</span>
+          <div class="wb-zoom-btns">
+            <select id="wb-cbf-page" class="select-control compact-select">${pageOpts.join('')}</select>
+            <label class="wb-chk"><input type="checkbox" id="wb-cbf-boxes" /> Boxes</label>
           </div>
         </div>
-        <div class="wb-canvas-card">
-          <div class="wb-card-header">
-            <span>[ PSMT8 GLYPH ATLAS ]</span>
-            <div class="wb-zoom-btns">
-              <select id="wb-cbf-page" class="select-control">${pageOpts.join('')}</select>
-              <label class="wb-chk"><input type="checkbox" id="wb-cbf-boxes" /> Glyph Boxes</label>
-            </div>
-          </div>
-          <div class="wb-checkerboard wb-dark-atlas">
-            <canvas id="wb-cbf-atlas-canvas" class="wb-pixel-canvas"></canvas>
-          </div>
+        <div class="wb-checkerboard wb-dark-atlas">
+          <canvas id="wb-cbf-atlas-canvas" class="wb-pixel-canvas"></canvas>
         </div>
       </div>
     `;
 
     this.wireConversionButtons(relPath, pipeline, info);
-    const atlasCanvas = this.mountEl.querySelector('#wb-cbf-atlas-canvas');
+    const atlasCanvas = this.detailEl.querySelector('#wb-cbf-atlas-canvas');
     const drawAtlas = (showBoxes) => {
       this.drawRgbaToCanvas(atlasCanvas, info.rgbaBytes, info.atlas_width, info.atlas_height);
       if (showBoxes && Array.isArray(info.glyphs)) {
@@ -806,23 +1007,22 @@ export class AssetWorkbenchController {
     };
     drawAtlas(false);
 
-    const boxChk = this.mountEl.querySelector('#wb-cbf-boxes');
+    const boxChk = this.detailEl.querySelector('#wb-cbf-boxes');
     if (boxChk) boxChk.addEventListener('change', () => drawAtlas(boxChk.checked));
 
-    const pgSel = this.mountEl.querySelector('#wb-cbf-page');
+    const pgSel = this.detailEl.querySelector('#wb-cbf-page');
     if (pgSel) {
       pgSel.addEventListener('change', () => {
         this.openAsset(relPath, { pageIndex: parseInt(pgSel.value, 10) || 0 });
       });
     }
 
-    // Live bitmap text renderer from baked `info.glyphs` + page RGBA!
     const glyphMap = new Map();
     for (const g of info.glyphs || []) {
       glyphMap.set(g[0], g);
     }
-    const specInput = this.mountEl.querySelector('#wb-cbf-specimen-input');
-    const specCanvas = this.mountEl.querySelector('#wb-cbf-specimen-canvas');
+    const specInput = this.detailEl.querySelector('#wb-cbf-specimen-input');
+    const specCanvas = this.detailEl.querySelector('#wb-cbf-specimen-canvas');
     const renderSpecimen = () => {
       if (!specCanvas || !atlasCanvas) return;
       const ctx = specCanvas.getContext('2d');
@@ -830,7 +1030,7 @@ export class AssetWorkbenchController {
       ctx.clearRect(0, 0, specCanvas.width, specCanvas.height);
       const scale = info.line_height <= 12 ? 3 : info.line_height <= 20 ? 2 : 1;
       let penX = 8;
-      const penY = 10;
+      const penY = 8;
       const text = specInput.value || '';
       for (const ch of text) {
         const cp = ch.codePointAt(0);
@@ -841,17 +1041,7 @@ export class AssetWorkbenchController {
         }
         const [, sx, sy, gw, gh, xo, yo, adv, pg] = g;
         if (pg === info.selected_page && gw > 0 && gh > 0) {
-          ctx.drawImage(
-            atlasCanvas,
-            sx,
-            sy,
-            gw,
-            gh,
-            penX + xo * scale,
-            penY + Math.max(0, yo) * scale,
-            gw * scale,
-            gh * scale
-          );
+          ctx.drawImage(atlasCanvas, sx, sy, gw, gh, penX + xo * scale, penY + Math.max(0, yo) * scale, gw * scale, gh * scale);
         }
         penX += Math.max(1, adv) * scale;
         if (penX > specCanvas.width - 12) break;
@@ -861,52 +1051,47 @@ export class AssetWorkbenchController {
     if (specInput) specInput.addEventListener('input', renderSpecimen);
   }
 
-  // ---------------------------------------------------------------------------
-  // 4. SPU2 ADPCM Audio Waveform & WebAudio Audition (`.vag` / `.cas`)
-  // ---------------------------------------------------------------------------
+  // 4. SPU2 ADPCM Audio Waveform & WebAudio Audition
   renderAudioView(relPath, info, toolbar, pipeline) {
     const spuBytes = info.spu2_ram_bytes || (info.type === 'cas' ? 32768 : info.file_bytes);
     const spuPct = Math.min(100, (spuBytes / SPU2_RAM_TOTAL) * 100).toFixed(2);
 
-    this.mountEl.innerHTML = `
-      <div class="wb-scroll">
-        <div class="wb-header-row">
-          <div>
-            <strong>${escHtml(relPath)}</strong>
-            <span class="wb-badge">${info.type.toUpperCase()} SPU2 ADPCM</span>
-            <span class="wb-badge">${info.sample_rate} Hz • ${info.channels === 2 ? 'Stereo' : 'Mono'}</span>
-            <span class="wb-badge">${info.duration_seconds}s</span>
+    this.detailEl.innerHTML = `
+      <div class="wb-header-row">
+        <div>
+          <strong>${escHtml(relPath)}</strong>
+          <span class="wb-badge">${info.type.toUpperCase()} ADPCM</span>
+          <span class="wb-badge">${info.sample_rate} Hz • ${info.channels === 2 ? 'Stereo' : 'Mono'} • ${info.duration_seconds}s</span>
+        </div>
+        <span class="wb-meta">${formatBytes(info.file_bytes)} • SPU2: ${formatBytes(spuBytes)} (${spuPct}%)</span>
+      </div>
+      ${toolbar}
+      <div class="wb-meter-row" title="PlayStation 2 SPU2 2 MB Sound RAM footprint">
+        <span>SPU2 RAM</span>
+        <div class="wb-meter-track"><div class="wb-meter-fill" style="width:${Math.max(1, spuPct)}%"></div></div>
+        <span>${info.type === 'cas' ? '32 KB Ring Stream' : `${info.blocks} blocks`}</span>
+      </div>
+      <div class="wb-canvas-card">
+        <div class="wb-card-header">
+          <span>SPU2 4-bit ADPCM Waveform</span>
+          <div class="wb-zoom-btns">
+            <button type="button" id="wb-aud-play" class="export-btn mini-btn mini-btn-accent icon-btn"><i class="fa-solid fa-play"></i> Play</button>
+            <button type="button" id="wb-aud-stop" class="export-btn mini-btn icon-btn"><i class="fa-solid fa-stop"></i> Stop</button>
           </div>
-          <span class="wb-meta">File: ${formatBytes(info.file_bytes)} • SPU2 RAM: ${formatBytes(spuBytes)} (${spuPct}% of 2 MB)</span>
         </div>
-        ${toolbar}
-        <div class="wb-meter-row">
-          <span>SPU2 2 MB Sound RAM</span>
-          <div class="wb-meter-track"><div class="wb-meter-fill" style="width:${Math.max(1, spuPct)}%"></div></div>
-          <span>${info.type === 'cas' ? 'Ring-Streamed (32 KB SPU2)' : `${info.blocks} ADPCM blocks`}</span>
-        </div>
-        <div class="wb-canvas-card">
-          <div class="wb-card-header">
-            <span>[ HARDWARE-DECODED SPU2 4-BIT ADPCM WAVEFORM ]</span>
-            <div class="wb-zoom-btns">
-              <button type="button" id="wb-aud-play" class="export-btn mini-btn mini-btn-accent">[ ▶ PLAY SPU2 AUDIO ]</button>
-              <button type="button" id="wb-aud-stop" class="export-btn mini-btn">[ ■ STOP ]</button>
-            </div>
-          </div>
-          <canvas id="wb-wave-canvas" width="600" height="140" class="wb-wave-canvas"></canvas>
-        </div>
+        <canvas id="wb-wave-canvas" width="560" height="120" class="wb-wave-canvas"></canvas>
       </div>
     `;
 
     this.wireConversionButtons(relPath, pipeline, info);
-    const waveCanvas = this.mountEl.querySelector('#wb-wave-canvas');
+    const waveCanvas = this.detailEl.querySelector('#wb-wave-canvas');
     const pcmI16 = info.pcmBytes
       ? new Int16Array(info.pcmBytes.buffer, info.pcmBytes.byteOffset, Math.floor(info.pcmBytes.byteLength / 2))
       : new Int16Array(0);
     this.drawWaveform(waveCanvas, pcmI16, info.channels || 1);
 
-    const btnPlay = this.mountEl.querySelector('#wb-aud-play');
-    const btnStop = this.mountEl.querySelector('#wb-aud-stop');
+    const btnPlay = this.detailEl.querySelector('#wb-aud-play');
+    const btnStop = this.detailEl.querySelector('#wb-aud-stop');
     if (btnPlay) {
       btnPlay.addEventListener('click', () => this.playDecodedPcm(pcmI16, info.sample_rate || 24000, info.channels || 1));
     }
@@ -978,59 +1163,53 @@ export class AssetWorkbenchController {
     this.activeAudioSource = src;
   }
 
-  // ---------------------------------------------------------------------------
-  // 5. CVF2 Video Frame Scrubber & Optical Bandwidth Meter (`.cvf`)
-  // ---------------------------------------------------------------------------
+  // 5. CVF2 Video Frame Scrubber & Optical Bandwidth Meter
   renderVideoView(relPath, info, toolbar, pipeline) {
     if (info.type !== 'cvf2') {
-      this.mountEl.innerHTML = `
-        <div class="wb-scroll">
-          <div class="wb-header-row"><strong>${escHtml(relPath)}</strong><span class="wb-badge">CVF1 (${formatBytes(info.file_bytes)})</span></div>
-          ${toolbar}
-        </div>`;
+      this.detailEl.innerHTML = `
+        <div class="wb-header-row"><strong>${escHtml(relPath)}</strong><span class="wb-badge">CVF1 (${formatBytes(info.file_bytes)})</span></div>
+        ${toolbar}
+      `;
       this.wireConversionButtons(relPath, pipeline, info);
       return;
     }
 
     const fps = (info.fps_num / Math.max(1, info.fps_den)).toFixed(2);
-    const dvdMaxKbps = 5280 * 8; // 4x DVD ~5.28 MB/s
+    const dvdMaxKbps = 5280 * 8;
     const bwPct = Math.min(100, (info.bitrate_kbps / dvdMaxKbps) * 100).toFixed(1);
 
-    this.mountEl.innerHTML = `
-      <div class="wb-scroll">
-        <div class="wb-header-row">
-          <div>
-            <strong>${escHtml(relPath)}</strong>
-            <span class="wb-badge">CVF2 PSMCT16</span>
-            <span class="wb-badge">${info.width}×${info.height} @ ${fps} fps</span>
-            <span class="wb-badge">${info.frame_count} frames (${info.duration_seconds}s)</span>
-          </div>
-          <span class="wb-meta">${formatBytes(info.file_bytes)} • ${info.bitrate_kbps} kbps</span>
+    this.detailEl.innerHTML = `
+      <div class="wb-header-row">
+        <div>
+          <strong>${escHtml(relPath)}</strong>
+          <span class="wb-badge">CVF2 ${info.width}×${info.height} @ ${fps} fps</span>
+          <span class="wb-badge">${info.frame_count} frames (${info.duration_seconds}s)</span>
         </div>
-        ${toolbar}
-        <div class="wb-meter-row">
-          <span>PS2 DVD 4× Optical Bandwidth</span>
-          <div class="wb-meter-track"><div class="wb-meter-fill" style="width:${Math.max(1, bwPct)}%"></div></div>
-          <span>${(info.bitrate_kbps / 8).toFixed(0)} KB/s (${bwPct}%)</span>
+        <span class="wb-meta">${formatBytes(info.file_bytes)} • ${info.bitrate_kbps} kbps</span>
+      </div>
+      ${toolbar}
+      <div class="wb-meter-row" title="PlayStation 2 4× DVD optical read bandwidth usage">
+        <span>DVD 4× BW</span>
+        <div class="wb-meter-track"><div class="wb-meter-fill" style="width:${Math.max(1, bwPct)}%"></div></div>
+        <span>${(info.bitrate_kbps / 8).toFixed(0)} KB/s (${bwPct}%)</span>
+      </div>
+      <div class="wb-canvas-card">
+        <div class="wb-card-header">
+          <span>Frame #<span id="wb-cvf-fnum">${info.decoded_frame}</span> / ${Math.max(0, info.frame_count - 1)}</span>
+          <input id="wb-cvf-scrub" type="range" min="0" max="${Math.max(0, info.frame_count - 1)}" value="${info.decoded_frame}" class="wb-scrub-slider" />
         </div>
-        <div class="wb-canvas-card">
-          <div class="wb-card-header">
-            <span>[ CVF2 DECODED FRAME #<span id="wb-cvf-fnum">${info.decoded_frame}</span> / ${Math.max(0, info.frame_count - 1)} ]</span>
-            <input id="wb-cvf-scrub" type="range" min="0" max="${Math.max(0, info.frame_count - 1)}" value="${info.decoded_frame}" class="wb-scrub-slider" />
-          </div>
-          <div class="wb-checkerboard">
-            <canvas id="wb-cvf-canvas" class="wb-pixel-canvas"></canvas>
-          </div>
+        <div class="wb-checkerboard">
+          <canvas id="wb-cvf-canvas" class="wb-pixel-canvas"></canvas>
         </div>
       </div>
     `;
 
     this.wireConversionButtons(relPath, pipeline, info);
-    const canvas = this.mountEl.querySelector('#wb-cvf-canvas');
+    const canvas = this.detailEl.querySelector('#wb-cvf-canvas');
     this.drawRgbaToCanvas(canvas, info.rgbaBytes, info.width, info.height);
 
-    const scrub = this.mountEl.querySelector('#wb-cvf-scrub');
-    const fnumLbl = this.mountEl.querySelector('#wb-cvf-fnum');
+    const scrub = this.detailEl.querySelector('#wb-cvf-scrub');
+    const fnumLbl = this.detailEl.querySelector('#wb-cvf-fnum');
     if (scrub) {
       scrub.addEventListener('input', () => {
         fnumLbl.textContent = scrub.value;
@@ -1044,21 +1223,19 @@ export class AssetWorkbenchController {
   renderPakView(relPath, info) {
     const rows = (info.entries || [])
       .map(
-        (e) => `<tr><td><code>${escHtml(e.logical_path)}</code></td><td>LBA +${e.offset_sector}</td><td>${formatBytes(e.byte_size)}</td></tr>`
+        (e) => `<tr title="${escHtml(e.logical_path)} • LBA +${e.offset_sector}"><td class="td-truncate"><code>${escHtml(e.logical_path)}</code></td><td>+${e.offset_sector}</td><td>${formatBytes(e.byte_size)}</td></tr>`
       )
       .join('');
-    this.mountEl.innerHTML = `
-      <div class="wb-scroll">
-        <div class="wb-header-row">
-          <div><strong>${escHtml(relPath)}</strong> <span class="wb-badge">CPA1 .PAK (${info.entries_count} entries)</span></div>
-          <span class="wb-meta">${formatBytes(info.file_bytes)} (${info.total_sectors} sectors)</span>
-        </div>
-        <div class="wb-table-wrap">
-          <table class="wb-table">
-            <thead><tr><th>Logical VFS Path</th><th>Sector Offset</th><th>Size</th></tr></thead>
-            <tbody>${rows}</tbody>
-          </table>
-        </div>
+    this.detailEl.innerHTML = `
+      <div class="wb-header-row">
+        <div><strong>${escHtml(relPath)}</strong> <span class="wb-badge">CPA1 .PAK (${info.entries_count} entries)</span></div>
+        <span class="wb-meta">${formatBytes(info.file_bytes)} (${info.total_sectors} sectors)</span>
+      </div>
+      <div class="wb-table-wrap">
+        <table class="wb-table">
+          <thead><tr><th>Logical VFS Path</th><th>Sector</th><th>Size</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
       </div>
     `;
   }
@@ -1078,23 +1255,21 @@ export class AssetWorkbenchController {
       )
       .join('');
 
-    this.mountEl.innerHTML = `
-      <div class="wb-scroll">
-        <div class="wb-header-row">
-          <div>
-            <strong>${escHtml(relPath)}</strong>
-            <span class="wb-badge">Embedded FFmpeg Probe</span>
-            ${fmt.duration ? `<span class="wb-badge">${parseFloat(fmt.duration).toFixed(2)}s</span>` : ''}
-          </div>
-          <span class="wb-meta">${formatBytes(info.file_bytes)}</span>
+    this.detailEl.innerHTML = `
+      <div class="wb-header-row">
+        <div>
+          <strong>${escHtml(relPath)}</strong>
+          <span class="wb-badge">FFmpeg 7.1.1 Probe</span>
+          ${fmt.duration ? `<span class="wb-badge">${parseFloat(fmt.duration).toFixed(2)}s</span>` : ''}
         </div>
-        ${toolbar}
-        <div class="wb-table-wrap">
-          <table class="wb-table">
-            <thead><tr><th>Stream</th><th>Type</th><th>Codec</th><th>Parameters</th></tr></thead>
-            <tbody>${streamRows || '<tr><td colspan="4">Container probed</td></tr>'}</tbody>
-          </table>
-        </div>
+        <span class="wb-meta">${formatBytes(info.file_bytes)}</span>
+      </div>
+      ${toolbar}
+      <div class="wb-table-wrap">
+        <table class="wb-table">
+          <thead><tr><th>#</th><th>Type</th><th>Codec</th><th>Parameters</th></tr></thead>
+          <tbody>${streamRows || '<tr><td colspan="4">Container probed</td></tr>'}</tbody>
+        </table>
       </div>
     `;
     this.wireConversionButtons(relPath, pipeline, info);

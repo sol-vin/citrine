@@ -265,7 +265,17 @@ function invokeMacroToolSync(reqJsonStr) {
   Atomics.store(latch, 2, 0);
 
   const filesSnapshot = dumpWorkspaceSnapshot(studioMod.FS, '/work/project');
-  self.postMessage({ type: 'status', text: 'Invoking compile-time Crystal asset tool…' });
+  let toolLabel = 'tools/*.cr';
+  try {
+    const parsedReq = JSON.parse(reqJsonStr);
+    if (parsedReq && parsedReq.tool_script) {
+      const s = String(parsedReq.tool_script);
+      const argsStr = Array.isArray(parsedReq.args) && parsedReq.args.length > 0 ? ` ${parsedReq.args.join(' ')}` : '';
+      toolLabel = `${s.replace(/^\/work\/project\//, '')}${argsStr}`;
+    }
+  } catch (_) {}
+  emitBuildLog('stage', `Invoking compile-time Crystal tool: ${toolLabel}`, `Running ${toolLabel}`);
+  self.postMessage({ type: 'status', text: `Running ${toolLabel}…` });
 
   toolWorker.postMessage({
     cmd: 'invoke-macro-tool',
@@ -533,10 +543,42 @@ function createPtySessionContext(ptySab, requestId, flushStdioFn) {
   return ctx;
 }
 
-// Stdout / stderr streaming accumulator for CLI commands
+const buildLogChannel =
+  typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('citrine_build_logs_v1') : null;
+
+function emitBuildLog(level, text, stage = '') {
+  const clean = String(text || '').replace(/\r/g, '');
+  if (!clean.trim() && !stage) return;
+  const payload = {
+    type: 'build-log',
+    source: 'studio',
+    level,
+    text: clean,
+    stage,
+    ts: Date.now(),
+  };
+  if (buildLogChannel) {
+    try { buildLogChannel.postMessage(payload); } catch (_) {}
+  }
+  try { self.postMessage(payload); } catch (_) {}
+}
+
+// Stdout / stderr streaming accumulator for CLI commands & live compiler logs
 const cliOutBytes = [];
 const cliErrBytes = [];
+const buildOutLineBytes = [];
+const buildErrLineBytes = [];
 let activeCliReqId = 0;
+let activeBuildCapture = false;
+
+function flushBuildLineBuffer(buf, level) {
+  if (buf.length === 0) return;
+  const line = new TextDecoder('utf-8').decode(new Uint8Array(buf)).trimEnd();
+  buf.length = 0;
+  if (line.trim()) {
+    emitBuildLog(level, line);
+  }
+}
 
 function flushCliStdio() {
   if (cliOutBytes.length > 0) {
@@ -610,16 +652,24 @@ async function ensureStudioInitialized() {
             () => null,
             (ch) => {
               if (ch === null || ch === undefined) return;
+              const b = ch & 0xff;
               if (activeCliReqId > 0) {
-                cliOutBytes.push(ch & 0xff);
-                if (ch === 10 || cliOutBytes.length >= 1024) flushCliStdio();
+                cliOutBytes.push(b);
+                if (b === 10 || cliOutBytes.length >= 1024) flushCliStdio();
+              } else if (activeBuildCapture) {
+                if (b === 10) flushBuildLineBuffer(buildOutLineBytes, 'info');
+                else if (b !== 13) buildOutLineBytes.push(b);
               }
             },
             (ch) => {
               if (ch === null || ch === undefined) return;
+              const b = ch & 0xff;
               if (activeCliReqId > 0) {
-                cliErrBytes.push(ch & 0xff);
-                if (ch === 10 || cliErrBytes.length >= 1024) flushCliStdio();
+                cliErrBytes.push(b);
+                if (b === 10 || cliErrBytes.length >= 1024) flushCliStdio();
+              } else if (activeBuildCapture) {
+                if (b === 10) flushBuildLineBuffer(buildErrLineBytes, 'tool');
+                else if (b !== 13) buildErrLineBytes.push(b);
               }
             }
           );
@@ -745,16 +795,31 @@ async function handleMessage(data) {
   if (cmd === 'compile') {
     if (data.files) syncWorkspaceToFs(data.files, Boolean(data.clean));
     const entry = `/work/project/${String(data.entry || 'main.cr').replace(/^\/+/, '')}`;
-    const res = callJsonExport(
-      'citrine_studio_wasm_compile',
-      JSON.stringify({
-        entry_path: entry,
-        project_dir: '/work/project',
-        release: Boolean(data.release),
-        disasm_symbol: data.disasmSymbol || 'main',
-        disasm_count: data.disasmCount || 96,
-      })
-    );
+    emitBuildLog('stage', `Compiling ${entry.replace('/work/project/', '')} → Citrine-32 .cbc → MIPS R5900 BOOT.ELF${data.release ? ' (--release)' : ''}…`, 'Compiling BOOT.ELF');
+    activeBuildCapture = true;
+    let res;
+    try {
+      res = callJsonExport(
+        'citrine_studio_wasm_compile',
+        JSON.stringify({
+          entry_path: entry,
+          project_dir: '/work/project',
+          release: Boolean(data.release),
+          disasm_symbol: data.disasmSymbol || 'main',
+          disasm_count: data.disasmCount || 96,
+        })
+      );
+    } finally {
+      try { if (studioMod._wavellite_flush_stdio) studioMod._wavellite_flush_stdio(); } catch (_) {}
+      flushBuildLineBuffer(buildOutLineBytes, 'info');
+      flushBuildLineBuffer(buildErrLineBytes, 'tool');
+      activeBuildCapture = false;
+    }
+    if (res && res.ok) {
+      emitBuildLog('success', `BOOT.ELF compiled (${res.elf_bytes} B, ${res.cbc_bytes} B bytecode) in ${res.elapsed_ms} ms.`, 'BOOT.ELF Ready');
+    } else if (res) {
+      emitBuildLog('error', `Compile failed: ${res.error || 'Syntax/compile error'} (line ${res.line || 1})`, 'Compile Failed');
+    }
     if (res.ok && data.includeElfBytes && res.elf_path) {
       try {
         res.elfBytes = studioMod.FS.readFile(res.elf_path).slice(0);
@@ -768,6 +833,7 @@ async function handleMessage(data) {
     if (data.files) syncWorkspaceToFs(data.files, Boolean(data.clean));
     const entry = `/work/project/${String(data.entry || 'main.cr').replace(/^\/+/, '')}`;
     const isoStorageName = `${data.projectId || 'citrine_game'}.iso`;
+    emitBuildLog('stage', `Starting PlayStation 2 .ISO build from ${entry.replace('/work/project/', '')} (media=${data.mediaType || 'auto'}, pak=${!data.loose})…`, 'Mastering PS2 .ISO');
 
     // Attempt zero-RAM-copy OPFS SyncAccessHandle sink first
     let outputIsoPath = '/tmp/game.iso';
@@ -799,6 +865,7 @@ async function handleMessage(data) {
     }
 
     let res;
+    activeBuildCapture = true;
     try {
       res = callJsonExport(
         'citrine_studio_wasm_build_iso',
@@ -813,11 +880,25 @@ async function handleMessage(data) {
         })
       );
     } finally {
+      try { if (studioMod._wavellite_flush_stdio) studioMod._wavellite_flush_stdio(); } catch (_) {}
+      flushBuildLineBuffer(buildOutLineBytes, 'info');
+      flushBuildLineBuffer(buildErrLineBytes, 'tool');
+      activeBuildCapture = false;
       if (syncHandle) {
         try { syncHandle.flush(); } catch (_) {}
         try { syncHandle.close(); } catch (_) {}
         activeOpfsIsoSink = null;
       }
+    }
+
+    if (res && res.ok) {
+      emitBuildLog(
+        'success',
+        `Mastered ${res.media_type} (${res.iso_bytes} bytes, ${res.total_sectors} sectors, ${(res.toc_entries || []).length} DISC.TOC entries) in ${res.elapsed_ms} ms.`,
+        'PS2 .ISO Ready'
+      );
+    } else if (res) {
+      emitBuildLog('error', `ISO build failed: ${res.error || 'Build error'}`, 'ISO Build Failed');
     }
 
     if (res.ok) {

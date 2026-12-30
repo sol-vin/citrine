@@ -1,15 +1,22 @@
 // =============================================================================
-// Citrine Web Studio — Main Browser IDE, Asset Workbench & ISO Orchestrator
+// Citrine Web Studio — Main Browser IDE, Asset Browser & ISO Orchestrator
 // =============================================================================
-// Connects:
-//   - CodeMirror 6 Multi-File Crystal & YAML Editor + Inline Diagnostics
-//   - Dual-Tier Persistent Browser Storage (`storage.js`: IndexedDB + OPFS)
-//   - All 24 PlayStation 2 SDK Examples (`01`..`24`) with Lazy Media Hydration
-//     & Optional Full-Album / Extra Showcase Pack Mounts
-//   - Verified CC0-1.0 Public Domain Starter Asset Library + Auto `CREDITS.txt`
-//   - `citrine_studio.worker.js` + `citrine_tool_compiler.worker.js`
-//   - 4 Production Tabs: Hardware Inspector, Asset Workbench, Disc & ISO Studio,
-//     and Interactive `xterm.js` Virtual PTY (`citrine` CLI & `citrine ui` TUI)
+// Architecture:
+//   - Single Clean Active Workspace (`citrine_active_workspace`) persisted in
+//     IndexedDB + OPFS (with Clean Reset support in Settings)
+//   - Left Pane: Pure CodeMirror 6 editor holding ONLY Crystal (.cr) & project
+//     text/config files (`isCodeEditorFile`), with Focus Mode (`fa-expand`)
+//   - Right Pane: 7 Categorized Tabs (each with Focus Mode):
+//       1. `Files`    — Hierarchical collapsible source code tree + New/Upload
+//       2. `Assets`   — All game assets browser, previewer, FFmpeg converter,
+//                       CC0-1.0 library & optional example packs
+//       3. `Compile`  — Compile .ELF, SPRAM/RDRAM gauges, R5900/CBC/ELF/GIFtags
+//       4. `Disc&ISO` — Compact narrow-friendly LBA map, DISC.TOC & ISO export
+//       5. `Docs`     — Collapsible live Game Docs + Citrine SDK Guides & API
+//       6. `Load`     — 24 PS2 SDK Examples, Upload Project .ZIP & Blank Game
+//       7. `Terminal` — Interactive `xterm.js` Citrine CLI & Opal TUI over PTY
+//   - Real-Time Compiler & Asset Packer Logs Modal (`BroadcastChannel`)
+//   - Studio Settings Modal (Palette, Font Size, Wrap, Disc Defaults, Clean Reset)
 // =============================================================================
 
 import {
@@ -51,13 +58,15 @@ import {
 
 import { Terminal, FitAddon, WebLinksAddon } from '../vendor/xterm.bundle.js';
 import { CITRINE_EXAMPLES, CITRINE_CC0_LIBRARY } from './examples_catalog.generated.js';
-import { encodeWorkspaceToHash, decodeWorkspaceFromHash } from './share.js';
 import {
   isTextPath,
+  isCodeEditorFile,
+  isGameAssetPath,
   formatBytes,
-  listProjects,
   loadProjectRecord,
   saveProjectRecord,
+  deleteProjectRecord,
+  cleanResetAllBrowserStorage,
   writeBinaryAsset,
   readBinaryAsset,
   deleteBinaryAsset,
@@ -73,7 +82,28 @@ import { IsoStudioController } from './iso_studio.js';
 import { HardwareInspectorController } from './inspector.js';
 import { DocsViewerController } from './docs_viewer.js';
 
-const ACTIVE_PROJECT_KEY = 'citrine_active_project_id_v1';
+const WORKSPACE_ID = 'citrine_active_workspace';
+const LEGACY_ACTIVE_KEY = 'citrine_active_project_id_v1';
+const SETTINGS_STORAGE_KEY = 'citrine_studio_settings_v1';
+
+const DEFAULT_SETTINGS = {
+  fontSize: 13,
+  wordWrap: false,
+  releaseMode: false,
+  defaultMedia: 'auto',
+  packPak: true,
+  autoOpenLogs: false,
+};
+
+const RIGHT_PANEL_META = {
+  files: { icon: 'fa-solid fa-folder-tree', title: 'FILES // Source Tree' },
+  assets: { icon: 'fa-solid fa-cubes', title: 'ASSETS // Game Media & Converters' },
+  compile: { icon: 'fa-solid fa-microchip', title: 'COMPILE // BOOT.ELF & R5900 Inspector' },
+  iso: { icon: 'fa-solid fa-compact-disc', title: 'DISC & ISO // Optical Layout' },
+  docs: { icon: 'fa-solid fa-book', title: 'DOCS // Game & Citrine SDK' },
+  load: { icon: 'fa-solid fa-folder-open', title: 'LOAD // Examples & Project .ZIP' },
+  terminal: { icon: 'fa-solid fa-terminal', title: 'TERMINAL // Citrine CLI & Opal TUI' },
+};
 
 // SharedArrayBuffer PTY indices (matches `citrine_studio.worker.js`)
 const PTY_SEQ = 0;
@@ -89,74 +119,88 @@ const PTY_RING_OFFSET = 64;
 const PTY_RING_SIZE = 65536;
 const PTY_RING_MASK = 65535;
 
+function loadSavedSettings() {
+  try {
+    const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return Object.assign({}, DEFAULT_SETTINGS, parsed);
+    }
+  } catch (_) {}
+  return Object.assign({}, DEFAULT_SETTINGS);
+}
+
 const state = {
   studioReady: false,
   busy: false,
-  projects: [],
-  project: null, // { id, name, entry, exampleId, mountedExtras, discConfig, textFiles, binaryFiles }
+  settings: loadSavedSettings(),
+  project: null, // { id: WORKSPACE_ID, name, entry, exampleId, mountedExtras, discConfig, textFiles, binaryFiles }
   openTabs: [],
   activeFile: 'main.cr',
-  activeRightPanel: 'inspector',
+  activeRightPanel: 'files',
+  focusMode: 'none', // 'none' | 'editor' | 'right'
+  collapsedFolders: new Set(),
+  filesInlinePrompt: null, // null | { mode: 'new-file' | 'new-folder' | 'rename', targetPath?: string, defaultVal: string }
+  loadNewBlankOpen: false,
   lastIsoResult: null,
   examplesTier: 'ALL',
   examplesQuery: '',
   cc0Category: 'ALL',
   cc0Query: '',
   cliRunning: false,
+  buildActive: false,
+  buildStartTime: 0,
+  buildElapsedTimer: 0,
+  buildStage: 'Initializing WebAssembly',
+  buildStatusLabel: 'Booting…',
+  buildLogs: [],
+  autoOpenedThisBuild: false,
+  cleanResetArmed: false,
+  cleanResetTimer: 0,
 };
 
 // DOM References
 const el = {
-  statusPill: document.getElementById('status-pill'),
-  statusText: document.getElementById('status-text'),
-  versionLabel: document.getElementById('studio-version-label'),
-  headerCmd: document.getElementById('header-terminal-cmd'),
-  selProjects: document.getElementById('sel-projects'),
-  btnNewProject: document.getElementById('btn-new-project'),
-  btnCompile: document.getElementById('btn-compile'),
+  activeProjectPill: document.getElementById('active-project-pill'),
+  projectTitleBanner: document.getElementById('project-title-banner'),
   btnBuildIso: document.getElementById('btn-build-iso'),
-  btnFormat: document.getElementById('btn-format'),
+  btnExportZip: document.getElementById('btn-export-zip'),
   btnSaveLocal: document.getElementById('btn-save-local'),
   btnSaveLocalLabel: document.getElementById('btn-save-local-label'),
-  btnHeaderDocs: document.getElementById('btn-header-docs'),
-  btnExamples: document.getElementById('btn-examples-modal'),
-  btnMountExtras: document.getElementById('btn-mount-extras'),
-  btnMountExtrasLabel: document.getElementById('btn-mount-extras-label'),
-  btnCc0: document.getElementById('btn-cc0-modal'),
-  btnTreeCc0: document.getElementById('btn-tree-cc0'),
-  btnExportZip: document.getElementById('btn-export-zip'),
-  btnShare: document.getElementById('btn-share'),
-  btnShareLabel: document.getElementById('btn-share-label'),
-  btnPaletteCatalog: document.getElementById('btn-palette-catalog'),
 
-  projectTitleBanner: document.getElementById('project-title-banner'),
-  btnToggleExplorer: document.getElementById('btn-toggle-explorer'),
-  editorBodySplit: document.getElementById('editor-body-split'),
-  explorerTree: document.getElementById('explorer-tree'),
-  fileTabs: document.getElementById('file-tabs'),
-  btnAddFile: document.getElementById('btn-add-file'),
-  inpUploadFiles: document.getElementById('inp-upload-files'),
-  editorMount: document.getElementById('editor-mount'),
-  cursorPos: document.getElementById('cursor-pos'),
-  entryIndicator: document.getElementById('entry-indicator'),
+  btnCompilerLog: document.getElementById('btn-compiler-log'),
+  statusIcon: document.getElementById('status-icon'),
+  statusText: document.getElementById('status-text'),
+  compilerLogBadge: document.getElementById('compiler-log-badge'),
+  btnSettings: document.getElementById('btn-settings'),
 
   workspaceSplit: document.getElementById('workspace-split'),
   editorWindow: document.getElementById('editor-window'),
   outputWindow: document.getElementById('output-window'),
   splitGutter: document.getElementById('split-gutter'),
-  btnMaxEditor: document.getElementById('btn-max-editor'),
-  btnMaxOutput: document.getElementById('btn-max-output'),
 
+  activeFileBanner: document.getElementById('active-file-banner'),
+  btnFormat: document.getElementById('btn-format'),
+  btnFocusEditor: document.getElementById('btn-focus-editor'),
+  fileTabs: document.getElementById('file-tabs'),
+  editorMount: document.getElementById('editor-mount'),
+  cursorPos: document.getElementById('cursor-pos'),
+  entryIndicator: document.getElementById('entry-indicator'),
+
+  rightPaneHeading: document.getElementById('right-pane-heading'),
+  btnFocusOutput: document.getElementById('btn-focus-output'),
   panelTabs: document.getElementById('studio-panel-tabs'),
   progressStrip: document.getElementById('progress-strip'),
   progressStage: document.getElementById('progress-stage-label'),
   progressDetail: document.getElementById('progress-detail-label'),
   progressFill: document.getElementById('progress-bar-fill'),
 
-  panelInspector: document.getElementById('panel-inspector'),
-  panelWorkbench: document.getElementById('panel-workbench'),
+  panelFiles: document.getElementById('panel-files'),
+  panelAssets: document.getElementById('panel-assets'),
+  panelCompile: document.getElementById('panel-compile'),
   panelIso: document.getElementById('panel-iso'),
   panelDocs: document.getElementById('panel-docs'),
+  panelLoad: document.getElementById('panel-load'),
   panelTerminal: document.getElementById('panel-terminal'),
 
   termHost: document.getElementById('terminal-output'),
@@ -164,11 +208,31 @@ const el = {
   ptyInput: document.getElementById('pty-cmd-input'),
   btnClearTerm: document.getElementById('btn-clear-term'),
 
-  examplesModal: document.getElementById('examples-modal-overlay'),
-  examplesClose: document.getElementById('examples-modal-close'),
-  examplesTierBar: document.getElementById('examples-tier-bar'),
-  examplesSearch: document.getElementById('examples-search-input'),
-  examplesGrid: document.getElementById('examples-catalog-grid'),
+  inpUploadSource: document.getElementById('inp-upload-source'),
+  inpUploadAssets: document.getElementById('inp-upload-assets'),
+  inpUploadZip: document.getElementById('inp-upload-zip'),
+
+  compilerLogModal: document.getElementById('compiler-log-modal-overlay'),
+  compilerLogClose: document.getElementById('compiler-log-modal-close'),
+  btnCopyCompilerLog: document.getElementById('btn-copy-compiler-log'),
+  btnClearCompilerLog: document.getElementById('btn-clear-compiler-log'),
+  logModalStatus: document.getElementById('log-modal-status'),
+  logModalStage: document.getElementById('log-modal-stage'),
+  logModalElapsed: document.getElementById('log-modal-elapsed'),
+  versionLabel: document.getElementById('studio-version-label'),
+  compilerLogPre: document.getElementById('compiler-log-pre'),
+
+  settingsModal: document.getElementById('settings-modal-overlay'),
+  settingsClose: document.getElementById('settings-modal-close'),
+  btnPaletteCatalog: document.getElementById('btn-palette-catalog'),
+  setFontSize: document.getElementById('set-font-size'),
+  setWordWrap: document.getElementById('set-word-wrap'),
+  setReleaseMode: document.getElementById('set-release-mode'),
+  setDefaultMedia: document.getElementById('set-default-media'),
+  setPackPak: document.getElementById('set-pack-pak'),
+  setAutoLogModal: document.getElementById('set-auto-log-modal'),
+  btnCleanReset: document.getElementById('btn-clean-reset'),
+  btnCleanResetLabel: document.getElementById('btn-clean-reset-label'),
 
   cc0Modal: document.getElementById('cc0-modal-overlay'),
   cc0Close: document.getElementById('cc0-modal-close'),
@@ -185,9 +249,121 @@ function escHtml(s) {
     .replace(/"/g, '&quot;');
 }
 
+// -----------------------------------------------------------------------------
+// 1. Live Compiler & Asset Packer Logs Engine (`BroadcastChannel`)
+// -----------------------------------------------------------------------------
 function setStatusBadge(kind, text) {
-  el.statusPill.className = `header-status-badge status-${kind}`;
-  el.statusText.textContent = text;
+  if (el.btnCompilerLog) {
+    el.btnCompilerLog.className = `export-btn compiler-status-btn status-${kind}`;
+  }
+  if (el.statusText) {
+    el.statusText.textContent = text;
+  }
+  if (el.statusIcon) {
+    if (kind === 'booting' || kind === 'running') {
+      el.statusIcon.className = 'fa-solid fa-circle-notch fa-spin';
+    } else if (kind === 'error') {
+      el.statusIcon.className = 'fa-solid fa-triangle-exclamation';
+    } else {
+      el.statusIcon.className = 'fa-solid fa-circle-check';
+    }
+  }
+}
+
+function appendCompilerLogLine(level, text, stage = '') {
+  const clean = String(text || '').replace(/\r/g, '').trimEnd();
+  if (stage) {
+    state.buildStage = stage;
+    if (el.logModalStage) el.logModalStage.textContent = stage;
+  }
+  if (!clean) return;
+
+  const prefix = state.buildActive
+    ? `[+${((performance.now() - state.buildStartTime) / 1000).toFixed(2)}s]`
+    : `[${new Date().toLocaleTimeString([], { hour12: false })}]`;
+
+  const lines = clean.split('\n');
+  for (const ln of lines) {
+    if (!ln.trim()) continue;
+    state.buildLogs.push(`${prefix} ${ln}`);
+    if (state.buildActive && (/^\[pack_|^Compiling|^Linking|^Encoding|^Mastering/i.test(ln.trim()) || level === 'stage')) {
+      state.buildStage = ln.trim().slice(0, 90);
+      if (el.logModalStage) el.logModalStage.textContent = state.buildStage;
+      if (el.statusText) el.statusText.textContent = state.buildStage;
+    }
+  }
+  if (state.buildLogs.length > 600) {
+    state.buildLogs = state.buildLogs.slice(-600);
+  }
+  renderCompilerLogModalContents();
+}
+
+function renderCompilerLogModalContents() {
+  if (el.compilerLogBadge) {
+    el.compilerLogBadge.textContent = state.buildLogs.length > 0 ? `Logs (${state.buildLogs.length})` : 'Logs';
+  }
+  if (el.logModalStatus) {
+    el.logModalStatus.textContent = state.buildStatusLabel;
+  }
+  if (el.logModalStage) {
+    el.logModalStage.textContent = state.buildStage;
+  }
+  if (el.compilerLogPre) {
+    el.compilerLogPre.textContent =
+      state.buildLogs.length > 0
+        ? state.buildLogs.join('\n')
+        : 'No compiler or asset packer logs recorded yet. Run Compile .ELF or Build .ISO to view real-time toolchain output.';
+    el.compilerLogPre.scrollTop = el.compilerLogPre.scrollHeight;
+  }
+}
+
+function startBuildOperation(title) {
+  clearInterval(state.buildElapsedTimer);
+  state.buildActive = true;
+  state.buildStartTime = performance.now();
+  state.buildStatusLabel = 'Running…';
+  state.buildStage = title;
+  state.autoOpenedThisBuild = false;
+  if (el.logModalElapsed) el.logModalElapsed.textContent = '0.0s';
+  appendCompilerLogLine('stage', `── ${title} ──`, title);
+
+  state.buildElapsedTimer = setInterval(() => {
+    if (!state.buildActive) return;
+    const elapsedMs = performance.now() - state.buildStartTime;
+    if (el.logModalElapsed) {
+      el.logModalElapsed.textContent = `${(elapsedMs / 1000).toFixed(1)}s`;
+    }
+    if (state.settings.autoOpenLogs && elapsedMs > 2500 && !state.autoOpenedThisBuild) {
+      state.autoOpenedThisBuild = true;
+      openCompilerLogModal();
+    }
+  }, 150);
+}
+
+function finishBuildOperation(ok, summary) {
+  clearInterval(state.buildElapsedTimer);
+  const elapsedSec = state.buildStartTime > 0 ? ((performance.now() - state.buildStartTime) / 1000).toFixed(2) : '0.00';
+  state.buildActive = false;
+  state.buildStatusLabel = ok ? 'Succeeded' : 'Failed';
+  state.buildStage = summary;
+  if (el.logModalElapsed) el.logModalElapsed.textContent = `${elapsedSec}s`;
+  appendCompilerLogLine(ok ? 'info' : 'error', `${ok ? '✓' : '✗'} ${summary} (${elapsedSec}s)`, summary);
+}
+
+function openCompilerLogModal() {
+  renderCompilerLogModalContents();
+  el.compilerLogModal.classList.remove('hidden');
+}
+
+const hasBroadcastChannel = typeof BroadcastChannel !== 'undefined';
+if (hasBroadcastChannel) {
+  const logChan = new BroadcastChannel('citrine_build_logs_v1');
+  logChan.onmessage = (ev) => {
+    const msg = ev.data || {};
+    if (msg.type === 'build-log') {
+      appendCompilerLogLine(msg.level || 'info', msg.text || '', msg.stage || '');
+    }
+  };
 }
 
 function showProgress(text, pct = 50, detail = 'WebAssembly') {
@@ -202,9 +378,57 @@ function hideProgress() {
 }
 
 // -----------------------------------------------------------------------------
-// 1. CodeMirror 6 Editor Initialization
+// 2. Focus Modes (`none` | `editor` | `right`) with FontAwesome Icons
+// -----------------------------------------------------------------------------
+function getRightFocusIconClass() {
+  return state.focusMode === 'right' ? 'fa-solid fa-compress' : 'fa-solid fa-expand';
+}
+
+function syncFocusIcons() {
+  const editorFocused = state.focusMode === 'editor';
+  const rightFocused = state.focusMode === 'right';
+
+  if (el.btnFocusEditor) {
+    el.btnFocusEditor.classList.toggle('active', editorFocused);
+    const ic = el.btnFocusEditor.querySelector('i');
+    if (ic) ic.className = editorFocused ? 'fa-solid fa-compress' : 'fa-solid fa-expand';
+  }
+
+  if (el.btnFocusOutput) {
+    el.btnFocusOutput.classList.toggle('active', rightFocused);
+    const ic = el.btnFocusOutput.querySelector('i');
+    if (ic) ic.className = rightFocused ? 'fa-solid fa-compress' : 'fa-solid fa-expand';
+  }
+
+  if (el.outputWindow) {
+    el.outputWindow.querySelectorAll('[data-focus-tab]').forEach((btn) => {
+      btn.classList.toggle('active', rightFocused);
+      const ic = btn.querySelector('i');
+      if (ic) ic.className = rightFocused ? 'fa-solid fa-compress' : 'fa-solid fa-expand';
+    });
+  }
+}
+
+function setFocusMode(nextMode) {
+  const mode = nextMode === 'editor' || nextMode === 'right' ? nextMode : 'none';
+  state.focusMode = mode;
+  el.workspaceSplit.classList.toggle('focus-editor', mode === 'editor');
+  el.workspaceSplit.classList.toggle('focus-right', mode === 'right');
+  syncFocusIcons();
+  if (state.activeRightPanel === 'terminal') {
+    setTimeout(() => {
+      try { fitAddon.fit(); } catch (_) {}
+    }, 25);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// 3. CodeMirror 6 Editor Initialization (Crystal & Text Files ONLY)
 // -----------------------------------------------------------------------------
 const langCompartment = new Compartment();
+const fontSizeCompartment = new Compartment();
+const wrapCompartment = new Compartment();
+
 const crystalLang = StreamLanguage.define(crystal);
 const yamlLang = StreamLanguage.define(yaml);
 const studioHighlight = HighlightStyle.define([
@@ -213,6 +437,14 @@ const studioHighlight = HighlightStyle.define([
   { tag: [tags.comment, tags.lineComment], fontStyle: 'italic', opacity: '0.68' },
   { tag: [tags.string, tags.special(tags.string)], textDecoration: 'none' },
 ]);
+
+function makeFontSizeExtension(px) {
+  const size = Math.max(10, Math.min(22, Number(px) || 13));
+  return EditorView.theme({
+    '&': { fontSize: `${size}px` },
+    '.cm-content, .cm-gutters': { fontSize: `${size}px` },
+  });
+}
 
 let suppressEditorSave = false;
 let autosaveTimer = 0;
@@ -241,6 +473,8 @@ const editorView = new EditorView({
       highlightSelectionMatches(),
       lintGutter(),
       langCompartment.of(crystalLang),
+      fontSizeCompartment.of(makeFontSizeExtension(state.settings.fontSize)),
+      wrapCompartment.of(state.settings.wordWrap ? EditorView.lineWrapping : []),
       keymap.of([
         {
           key: 'Mod-Enter',
@@ -252,7 +486,7 @@ const editorView = new EditorView({
         {
           key: 'Mod-Shift-b',
           run: () => {
-            buildAndDownloadIso();
+            buildAndDownloadIso(true);
             return true;
           },
         },
@@ -277,7 +511,7 @@ const editorView = new EditorView({
           const line = update.state.doc.lineAt(pos);
           el.cursorPos.textContent = `Ln ${line.number}, Col ${pos - line.from + 1}`;
         }
-        if (update.docChanged && !suppressEditorSave && state.project && isTextPath(state.activeFile)) {
+        if (update.docChanged && !suppressEditorSave && state.project && isCodeEditorFile(state.activeFile)) {
           state.project.textFiles[state.activeFile] = update.state.doc.toString();
           scheduleAutosave();
           if (state.activeRightPanel === 'docs' && state.studioReady) {
@@ -301,6 +535,7 @@ function setEditorDocument(relPath, content) {
     effects: langCompartment.reconfigure(isYml ? yamlLang : crystalLang),
   });
   editorView.dispatch(setDiagnostics(editorView.state, []));
+  if (el.activeFileBanner) el.activeFileBanner.textContent = relPath;
   suppressEditorSave = false;
 }
 
@@ -327,7 +562,7 @@ function applyCompileDiagnostic(errObj) {
 }
 
 // -----------------------------------------------------------------------------
-// 2. Interactive `xterm.js` Terminal & Virtual PTY (`SharedArrayBuffer`)
+// 4. Interactive `xterm.js` Terminal & Virtual PTY (`SharedArrayBuffer`)
 // -----------------------------------------------------------------------------
 function buildXtermTheme(colors = {}) {
   const bg = colors.bgWindow || colors.bgColor || '#faf6ee';
@@ -380,10 +615,10 @@ xterm.onData((data) => {
 });
 
 xterm.writeln('\x1b[1m[CITRINE PS2 WEB STUDIO // INTERACTIVE VIRTUAL PTY]\x1b[0m');
-xterm.writeln('Type a command below or click a QUICK CLI pill (including full-screen \x1b[1mcitrine ui\x1b[0m Opal TUI!).\r\n');
+xterm.writeln('Run Citrine CLI commands or launch the full-screen \x1b[1mcitrine ui\x1b[0m Opal TUI.\r\n');
 
 // -----------------------------------------------------------------------------
-// 3. Dedicated Studio Worker RPC Client
+// 5. Dedicated Studio Worker RPC Client
 // -----------------------------------------------------------------------------
 const studioWorker = new Worker(new URL('./citrine_studio.worker.js', import.meta.url), { type: 'module' });
 let nextReqId = 1;
@@ -399,23 +634,40 @@ function callWorker(cmd, payload = {}, transfers = []) {
 
 studioWorker.onmessage = async (ev) => {
   const msg = ev.data || {};
+  if (msg.type === 'build-log') {
+    if (!hasBroadcastChannel) {
+      appendCompilerLogLine(msg.level || 'info', msg.text || '', msg.stage || '');
+    }
+    return;
+  }
   if (msg.type === 'boot-status') {
+    state.buildStatusLabel = 'Booting…';
+    state.buildStage = msg.text;
     setStatusBadge('booting', msg.text);
     showProgress(msg.text, msg.percent || 50, 'Boot');
+    renderCompilerLogModalContents();
     return;
   }
   if (msg.type === 'boot-error') {
+    state.buildStatusLabel = 'Boot Failed';
     setStatusBadge('error', 'WASM Boot Failed');
     hideProgress();
+    appendCompilerLogLine('error', `WASM Boot Error: ${msg.error}`);
     xterm.writeln(`\r\n\x1b[31m[Boot Error] ${msg.error}\x1b[0m`);
     return;
   }
   if (msg.type === 'ready') {
     state.studioReady = true;
+    state.buildStatusLabel = 'Ready';
+    state.buildStage = 'Idle (Toolchain Ready)';
     hideProgress();
     const v = msg.version || {};
-    el.versionLabel.textContent = `Citrine v${v.citrine_version || '0.3'} • Crystal ${v.crystal_version || '1.23'} • ${v.media_version || 'FFmpeg 7.1.1'}`;
-    setStatusBadge('ready', msg.fromCache ? 'Studio Ready (Cached)' : 'Studio Ready');
+    if (el.versionLabel) {
+      el.versionLabel.textContent = `Citrine v${v.citrine_version || '0.3'} • Crystal ${v.crystal_version || '1.23'} • ${v.media_version || 'FFmpeg 7.1.1'}`;
+    }
+    const readyText = msg.fromCache ? 'Studio Ready (Cached)' : 'Studio Ready';
+    setStatusBadge('ready', readyText);
+    appendCompilerLogLine('info', `Citrine v${v.citrine_version || '0.3'} (${v.media_version || 'FFmpeg 7.1.1'}) ready.`);
     xterm.writeln(`[Ready] Citrine v${v.citrine_version} (${v.media_version}) initialized.\r\n`);
     if (state.project) {
       docsCtrl.refreshGameDocs(false);
@@ -434,14 +686,10 @@ studioWorker.onmessage = async (ev) => {
       state.project.binaryFiles[f.path] = { size: f.size };
     }
     await saveProjectRecord(state.project);
-    renderExplorerTree();
+    assetsCtrl.refreshAssetList(false);
     return;
   }
-  if (msg.type === 'pty-stdout') {
-    xterm.write(msg.text);
-    return;
-  }
-  if (msg.type === 'pty-stderr') {
+  if (msg.type === 'pty-stdout' || msg.type === 'pty-stderr') {
     xterm.write(msg.text);
     return;
   }
@@ -470,24 +718,37 @@ studioWorker.onmessage = async (ev) => {
 studioWorker.postMessage({ cmd: 'init' });
 
 // -----------------------------------------------------------------------------
-// 4. Right-Pane Controllers (Inspector, Asset Workbench, Disc & ISO Studio)
+// 6. Categorized Right-Pane Navigation & Controllers (7 Tabs)
 // -----------------------------------------------------------------------------
 function switchRightPanel(panelName) {
-  state.activeRightPanel = panelName;
+  const normalized = panelName === 'workbench' ? 'assets' : panelName === 'inspector' ? 'compile' : panelName;
+  if (!RIGHT_PANEL_META[normalized]) return;
+  state.activeRightPanel = normalized;
+
+  const meta = RIGHT_PANEL_META[normalized];
+  if (el.rightPaneHeading) {
+    el.rightPaneHeading.innerHTML = `<i class="${meta.icon}"></i><span>${escHtml(meta.title)}</span>`;
+  }
+
   el.panelTabs.querySelectorAll('.panel-tab').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.panel === panelName);
+    btn.classList.toggle('active', btn.dataset.panel === normalized);
   });
-  el.panelInspector.classList.toggle('hidden', panelName !== 'inspector');
-  el.panelWorkbench.classList.toggle('hidden', panelName !== 'workbench');
-  el.panelIso.classList.toggle('hidden', panelName !== 'iso');
-  if (el.panelDocs) {
-    el.panelDocs.classList.toggle('hidden', panelName !== 'docs');
-  }
-  el.panelTerminal.classList.toggle('hidden', panelName !== 'terminal');
-  if (panelName === 'docs' && state.studioReady && state.project) {
+
+  el.panelFiles.classList.toggle('hidden', normalized !== 'files');
+  el.panelAssets.classList.toggle('hidden', normalized !== 'assets');
+  el.panelCompile.classList.toggle('hidden', normalized !== 'compile');
+  el.panelIso.classList.toggle('hidden', normalized !== 'iso');
+  el.panelDocs.classList.toggle('hidden', normalized !== 'docs');
+  el.panelLoad.classList.toggle('hidden', normalized !== 'load');
+  el.panelTerminal.classList.toggle('hidden', normalized !== 'terminal');
+
+  if (normalized === 'assets') {
+    assetsCtrl.refreshAssetList(true);
+  } else if (normalized === 'docs' && state.studioReady && state.project) {
     docsCtrl.refreshGameDocs(true);
-  }
-  if (panelName === 'terminal') {
+  } else if (normalized === 'load') {
+    renderLoadTabExamples();
+  } else if (normalized === 'terminal') {
     setTimeout(() => {
       try { fitAddon.fit(); } catch (_) {}
       if (ptyCtrl) {
@@ -496,19 +757,86 @@ function switchRightPanel(panelName) {
       }
     }, 20);
   }
+  syncFocusIcons();
 }
 
-const inspectorCtrl = new HardwareInspectorController(el.panelInspector, {
+function listSourceCodeFiles() {
+  if (!state.project) return [];
+  return Object.keys(state.project.textFiles).filter(isCodeEditorFile).sort();
+}
+
+function listAllGameAssets() {
+  if (!state.project) return [];
+  const map = new Map();
+  const enc = new TextEncoder();
+
+  for (const [path, meta] of Object.entries(state.project.binaryFiles || {})) {
+    map.set(path, {
+      path,
+      size: (meta && meta.size) || 0,
+      isCache: path.startsWith('.citrine/'),
+      isTextAsset: false,
+    });
+  }
+
+  for (const [path, content] of Object.entries(state.project.textFiles || {})) {
+    if (isGameAssetPath(path)) {
+      map.set(path, {
+        path,
+        size: enc.encode(content || '').byteLength,
+        isCache: path.startsWith('.citrine/'),
+        isTextAsset: true,
+      });
+    }
+  }
+
+  return Array.from(map.values()).sort((a, b) => {
+    if (a.isCache !== b.isCache) return a.isCache ? 1 : -1;
+    return a.path.localeCompare(b.path);
+  });
+}
+
+function getOptionalExtrasInfo() {
+  const proj = state.project;
+  if (!proj || !proj.exampleId || proj.mountedExtras) return null;
+  const ex = CITRINE_EXAMPLES.find((e) => e.id === proj.exampleId);
+  if (!ex || !Array.isArray(ex.optionalAssets) || ex.optionalAssets.length === 0) return null;
+  const extraBytes = ex.optionalAssets.reduce((acc, a) => acc + (a.size || 0), 0);
+  const label =
+    ex.id === '10_cd_player'
+      ? `+ Full Album (${formatBytes(extraBytes)})`
+      : `+ ${ex.optionalAssets.length} Extra Assets (${formatBytes(extraBytes)})`;
+  return {
+    available: true,
+    label,
+    tooltip: `Download & mount ${ex.optionalAssets.length} additional showcase assets (${formatBytes(extraBytes)}) into this workspace`,
+  };
+}
+
+const inspectorCtrl = new HardwareInspectorController(el.panelCompile, {
   compileAndInspect: (sym, cnt) => compileCurrentWorkspace(sym, cnt),
+  getReleaseMode: () => Boolean(state.project && state.project.discConfig && state.project.discConfig.release),
+  setReleaseMode: (val) => {
+    if (!state.project) return;
+    state.project.discConfig = Object.assign({}, state.project.discConfig, { release: Boolean(val) });
+    scheduleAutosave();
+  },
+  openCompilerLogs: () => openCompilerLogModal(),
+  getFocusIconClass: () => getRightFocusIconClass(),
 });
 
-const workbenchCtrl = new AssetWorkbenchController(el.panelWorkbench, {
+const assetsCtrl = new AssetWorkbenchController(el.panelAssets, {
+  listGameAssets: () => listAllGameAssets(),
+  deleteAsset: (relPath) => removeFileFromProject(relPath),
+  getOptionalExtrasInfo: () => getOptionalExtrasInfo(),
+  mountOptionalExtras: () => mountOptionalExampleAssets(),
   openCc0Modal: () => openCc0Modal(),
-  triggerUpload: () => el.inpUploadFiles.click(),
+  triggerUpload: () => el.inpUploadAssets.click(),
+  getFocusIconClass: () => getRightFocusIconClass(),
   copySnippet: async (code) => {
     try {
       await navigator.clipboard.writeText(code);
-      setStatusBadge('ready', 'Copied Citrine snippet!');
+      setStatusBadge('ready', 'Copied Citrine asset snippet!');
     } catch (_) {}
   },
   inspectAsset: async (relPath, opts = {}) => {
@@ -521,6 +849,7 @@ const workbenchCtrl = new AssetWorkbenchController(el.panelWorkbench, {
     });
   },
   convertAsset: async (relPath, kind, options) => {
+    startBuildOperation(`Converting ${relPath} → ${kind.toUpperCase()}`);
     showProgress(`Converting ${relPath} → ${kind.toUpperCase()}…`, 60, 'Embedded FFmpeg');
     setStatusBadge('running', `Converting ${relPath}…`);
     try {
@@ -532,8 +861,10 @@ const workbenchCtrl = new AssetWorkbenchController(el.panelWorkbench, {
         options,
       });
       if (!res || !res.ok) {
+        const errMsg = (res && res.error) || 'Asset conversion failed';
+        finishBuildOperation(false, errMsg);
         setStatusBadge('error', 'Conversion Failed');
-        xterm.writeln(`\r\n\x1b[31m[Convert Error] ${(res && res.error) || 'Failed'}\x1b[0m`);
+        xterm.writeln(`\r\n\x1b[31m[Convert Error] ${errMsg}\x1b[0m`);
         return;
       }
       const outRel = res.relOutputPath;
@@ -547,9 +878,10 @@ const workbenchCtrl = new AssetWorkbenchController(el.panelWorkbench, {
         }
       }
       await saveProjectRecord(state.project);
-      renderExplorerTree();
+      finishBuildOperation(true, `Built ${outRel}`);
       setStatusBadge('ready', `Built ${outRel} (${res.elapsed_ms} ms)`);
-      await workbenchCtrl.openAsset(outRel);
+      assetsCtrl.refreshAssetList(false);
+      await assetsCtrl.openAsset(outRel);
     } finally {
       hideProgress();
     }
@@ -558,7 +890,11 @@ const workbenchCtrl = new AssetWorkbenchController(el.panelWorkbench, {
 
 const isoStudioCtrl = new IsoStudioController(el.panelIso, {
   getDiscConfig: () =>
-    (state.project && state.project.discConfig) || { mediaType: 'auto', loose: false, release: false },
+    (state.project && state.project.discConfig) || {
+      mediaType: state.settings.defaultMedia,
+      loose: !state.settings.packPak,
+      release: state.settings.releaseMode,
+    },
   setDiscConfig: (cfg) => {
     if (!state.project) return;
     state.project.discConfig = Object.assign({}, state.project.discConfig, cfg);
@@ -566,13 +902,19 @@ const isoStudioCtrl = new IsoStudioController(el.panelIso, {
   },
   buildIso: () => buildAndDownloadIso(false),
   downloadLastIso: () => downloadBuiltIsoNow(),
+  getFocusIconClass: () => getRightFocusIconClass(),
 });
 
 const docsCtrl = new DocsViewerController(el.panelDocs, {
+  getFocusIconClass: () => getRightFocusIconClass(),
   extractGameDocs: async () => {
     if (!state.studioReady || !state.project) return null;
+    const codeOnlyMap = {};
+    for (const k of listSourceCodeFiles()) {
+      codeOnlyMap[k] = state.project.textFiles[k];
+    }
     return await callWorker('extract-docs', {
-      files: state.project.textFiles,
+      files: codeOnlyMap,
       clean: true,
       projectName: state.project.name,
       entry: state.project.entry || 'main.cr',
@@ -582,12 +924,11 @@ const docsCtrl = new DocsViewerController(el.panelDocs, {
     if (!state.project || !relFile) return;
     let targetFile = relFile;
     if (state.project.textFiles[targetFile] === undefined) {
-      const match = Object.keys(state.project.textFiles).find(
-        (k) => k === relFile || k.endsWith(`/${relFile}`)
-      );
+      const match = listSourceCodeFiles().find((k) => k === relFile || k.endsWith(`/${relFile}`));
       if (match) targetFile = match;
     }
     if (state.project.textFiles[targetFile] === undefined) return;
+    if (state.focusMode === 'right') setFocusMode('none');
     await openFileInStudio(targetFile);
     const totalLines = editorView.state.doc.lines;
     const clampedLine = Math.max(1, Math.min(totalLines, Number(lineNumber) || 1));
@@ -600,17 +941,15 @@ const docsCtrl = new DocsViewerController(el.panelDocs, {
   },
   openAsset: async (assetRef) => {
     if (!state.project || !assetRef) return;
-    const allPaths = [
-      ...Object.keys(state.project.binaryFiles || {}),
-      ...Object.keys(state.project.textFiles || {}),
-    ];
+    const allPaths = listAllGameAssets().map((a) => a.path);
     const clean = String(assetRef).replace(/^\.?\//, '');
     const match =
       allPaths.find((p) => p === clean) ||
       allPaths.find((p) => p === `assets/${clean}`) ||
       allPaths.find((p) => p.endsWith(`/${clean}`) || p.endsWith(clean));
     if (match) {
-      await openFileInStudio(match);
+      switchRightPanel('assets');
+      await assetsCtrl.openAsset(match);
     } else {
       setStatusBadge('ready', `Referenced disc path: ${clean}`);
     }
@@ -624,14 +963,460 @@ const docsCtrl = new DocsViewerController(el.panelDocs, {
 });
 
 // -----------------------------------------------------------------------------
-// 5. Project & File Management (IndexedDB + OPFS + Lazy Media Hydration)
+// 7. Tab 1 (`Files`): Hierarchical Collapsible Source Code Tree
+// -----------------------------------------------------------------------------
+function buildSourceFolderTree(paths) {
+  const root = { name: '', fullPath: '', folders: new Map(), files: [] };
+  for (const relPath of paths) {
+    const parts = relPath.split('/').filter(Boolean);
+    if (parts.length === 0) continue;
+    let node = root;
+    let prefix = '';
+    for (let i = 0; i < parts.length - 1; i++) {
+      const seg = parts[i];
+      prefix = prefix ? `${prefix}/${seg}` : seg;
+      if (!node.folders.has(seg)) {
+        node.folders.set(seg, { name: seg, fullPath: prefix, folders: new Map(), files: [] });
+      }
+      node = node.folders.get(seg);
+    }
+    node.files.push({ name: parts[parts.length - 1], fullPath: relPath });
+  }
+  return root;
+}
+
+function countSubtreeFiles(node) {
+  let total = node.files.length;
+  for (const child of node.folders.values()) {
+    total += countSubtreeFiles(child);
+  }
+  return total;
+}
+
+function renderFilesTreeTab() {
+  if (!state.project || !el.panelFiles) return;
+  const sourcePaths = listSourceCodeFiles();
+  const root = buildSourceFolderTree(sourcePaths);
+  const focusIcon = getRightFocusIconClass();
+  const enc = new TextEncoder();
+
+  const renderNodeHtml = (node, depth) => {
+    let html = '';
+    const sortedFolders = Array.from(node.folders.values()).sort((a, b) => a.name.localeCompare(b.name));
+    for (const folder of sortedFolders) {
+      const collapsed = state.collapsedFolders.has(folder.fullPath);
+      const pad = depth * 14 + 8;
+      const count = countSubtreeFiles(folder);
+      html += `
+        <div class="ftree-folder-row" data-toggle-folder="${escHtml(folder.fullPath)}" style="padding-left:${pad}px" title="${escHtml(folder.fullPath)}/ (${count} file${count === 1 ? '' : 's'})">
+          <div class="ftree-left">
+            <i class="fa-solid ${collapsed ? 'fa-chevron-right' : 'fa-chevron-down'}" style="width:10px;font-size:0.62rem"></i>
+            <i class="fa-solid ${collapsed ? 'fa-folder' : 'fa-folder-open'}"></i>
+            <span class="ftree-name"><strong>${escHtml(folder.name)}</strong></span>
+          </div>
+          <div class="ftree-right">
+            <span class="ftree-size">${count}</span>
+          </div>
+        </div>
+      `;
+      if (!collapsed) {
+        html += renderNodeHtml(folder, depth + 1);
+      }
+    }
+
+    const sortedFiles = node.files.slice().sort((a, b) => a.name.localeCompare(b.name));
+    for (const f of sortedFiles) {
+      const pad = depth * 14 + 14;
+      const isActive = f.fullPath === state.activeFile;
+      const isEntry = f.fullPath === state.project.entry;
+      const isCr = f.fullPath.endsWith('.cr');
+      const sz = formatBytes(enc.encode(state.project.textFiles[f.fullPath] || '').byteLength);
+      const iconCls = isCr ? 'fa-regular fa-gem' : 'fa-regular fa-file-lines';
+
+      html += `
+        <div class="ftree-file-row ${isActive ? 'active' : ''}" data-open-source="${escHtml(f.fullPath)}" style="padding-left:${pad}px" title="${escHtml(f.fullPath)}${isEntry ? ' (Main BOOT.ELF Entry)' : ''} • ${sz}">
+          <div class="ftree-left">
+            <i class="${iconCls}"></i>
+            <span class="ftree-name">${escHtml(f.name)}</span>
+          </div>
+          <div class="ftree-right">
+            ${
+              isEntry
+                ? `<span class="ftree-act-btn is-entry" title="Active BOOT.ELF entry file"><i class="fa-solid fa-star"></i></span>`
+                : isCr
+                ? `<button type="button" class="ftree-act-btn" data-set-entry="${escHtml(f.fullPath)}" title="Set ${escHtml(f.fullPath)} as BOOT.ELF entry file"><i class="fa-regular fa-star"></i></button>`
+                : ''
+            }
+            <button type="button" class="ftree-act-btn" data-rename-source="${escHtml(f.fullPath)}" title="Rename or move ${escHtml(f.fullPath)}">
+              <i class="fa-solid fa-pen"></i>
+            </button>
+            ${
+              !isEntry
+                ? `<button type="button" class="ftree-act-btn" data-del-source="${escHtml(f.fullPath)}" title="Delete ${escHtml(f.fullPath)}"><i class="fa-solid fa-trash-can"></i></button>`
+                : ''
+            }
+            <span class="ftree-size">${sz}</span>
+          </div>
+        </div>
+      `;
+    }
+    return html;
+  };
+
+  let inlineFormHtml = '';
+  if (state.filesInlinePrompt) {
+    const p = state.filesInlinePrompt;
+    const label =
+      p.mode === 'rename'
+        ? `Rename ${p.targetPath}:`
+        : p.mode === 'new-folder'
+        ? 'New folder/file path:'
+        : 'New file path:';
+    inlineFormHtml = `
+      <form id="files-inline-form" class="subtab-bar" style="border-bottom-style:dashed">
+        <span class="wb-meta">${escHtml(label)}</span>
+        <input id="files-inline-input" type="text" class="compact-search" style="flex:1" value="${escHtml(p.defaultVal)}" autocomplete="off" spellcheck="false" />
+        <button type="submit" class="export-btn mini-btn export-btn-primary">Apply</button>
+        <button type="button" id="files-inline-cancel" class="export-btn mini-btn">Cancel</button>
+      </form>
+    `;
+  }
+
+  el.panelFiles.innerHTML = `
+    <div class="files-shell">
+      <div class="subtab-bar">
+        <div class="subtab-bar-group">
+          <button type="button" id="files-btn-new-file" class="export-btn mini-btn icon-btn" title="Create a new Crystal (.cr) or text file">
+            <i class="fa-solid fa-file-circle-plus"></i>
+            <span>+ File</span>
+          </button>
+          <button type="button" id="files-btn-new-folder" class="export-btn mini-btn icon-btn" title="Create a new folder &amp; source file (e.g. src/scenes/menu.cr)">
+            <i class="fa-solid fa-folder-plus"></i>
+            <span>+ Folder</span>
+          </button>
+          <button type="button" id="files-btn-upload" class="export-btn mini-btn icon-btn" title="Upload local .cr, .md, .txt, or .yml source files">
+            <i class="fa-solid fa-file-arrow-up"></i>
+            <span>Upload</span>
+          </button>
+        </div>
+        <div class="subtab-bar-group">
+          <button type="button" id="files-btn-collapse-all" class="export-btn mini-btn icon-btn" title="Expand / collapse all folders">
+            <i class="fa-solid fa-sitemap"></i>
+          </button>
+          <button type="button" class="export-btn mini-btn icon-btn" data-focus-tab="files" title="Toggle Files Tab Focus Mode (Esc to exit)">
+            <i class="${escHtml(focusIcon)}"></i>
+          </button>
+        </div>
+      </div>
+      ${inlineFormHtml}
+      <div class="files-tree-scroll" role="tree" aria-label="Source Code File Tree">
+        ${renderNodeHtml(root, 0)}
+      </div>
+      <div class="files-footer-note">
+        <span>${sourcePaths.length} source/text file(s)</span>
+        <span title="Game textures, 3D models, fonts, audio &amp; video live in the Assets tab">Entry: <code>${escHtml(state.project.entry || 'main.cr')}</code></span>
+      </div>
+    </div>
+  `;
+
+  el.panelFiles.querySelector('#files-btn-new-file').addEventListener('click', () => {
+    state.filesInlinePrompt = { mode: 'new-file', defaultVal: 'src/helper.cr' };
+    renderFilesTreeTab();
+    const inp = el.panelFiles.querySelector('#files-inline-input');
+    if (inp) { inp.focus(); inp.select(); }
+  });
+
+  el.panelFiles.querySelector('#files-btn-new-folder').addEventListener('click', () => {
+    state.filesInlinePrompt = { mode: 'new-folder', defaultVal: 'src/entities/actor.cr' };
+    renderFilesTreeTab();
+    const inp = el.panelFiles.querySelector('#files-inline-input');
+    if (inp) { inp.focus(); inp.select(); }
+  });
+
+  el.panelFiles.querySelector('#files-btn-upload').addEventListener('click', () => {
+    el.inpUploadSource.click();
+  });
+
+  el.panelFiles.querySelector('#files-btn-collapse-all').addEventListener('click', () => {
+    if (state.collapsedFolders.size > 0) {
+      state.collapsedFolders.clear();
+    } else {
+      const collectFolders = (n) => {
+        for (const child of n.folders.values()) {
+          state.collapsedFolders.add(child.fullPath);
+          collectFolders(child);
+        }
+      };
+      collectFolders(root);
+    }
+    renderFilesTreeTab();
+  });
+
+  const inlineForm = el.panelFiles.querySelector('#files-inline-form');
+  if (inlineForm) {
+    const inp = el.panelFiles.querySelector('#files-inline-input');
+    el.panelFiles.querySelector('#files-inline-cancel').addEventListener('click', () => {
+      state.filesInlinePrompt = null;
+      renderFilesTreeTab();
+    });
+    inlineForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      let val = (inp.value || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
+      const promptState = state.filesInlinePrompt;
+      state.filesInlinePrompt = null;
+      if (!val) {
+        renderFilesTreeTab();
+        return;
+      }
+      if (val.endsWith('/')) val += 'init.cr';
+      if (!val.includes('.')) val += '.cr';
+
+      if (promptState.mode === 'rename' && promptState.targetPath) {
+        await renameSourceFile(promptState.targetPath, val);
+      } else {
+        await createNewSourceFile(val);
+      }
+    });
+  }
+
+  el.panelFiles.querySelectorAll('[data-toggle-folder]').forEach((row) => {
+    row.addEventListener('click', () => {
+      const fp = row.dataset.toggleFolder;
+      if (state.collapsedFolders.has(fp)) state.collapsedFolders.delete(fp);
+      else state.collapsedFolders.add(fp);
+      renderFilesTreeTab();
+    });
+  });
+
+  el.panelFiles.querySelectorAll('[data-open-source]').forEach((row) => {
+    row.addEventListener('click', (e) => {
+      const setEntryBtn = e.target.closest('[data-set-entry]');
+      if (setEntryBtn) {
+        e.stopPropagation();
+        state.project.entry = setEntryBtn.dataset.setEntry;
+        el.entryIndicator.textContent = `Entry: ${state.project.entry}`;
+        scheduleAutosave();
+        renderFileTabs();
+        renderFilesTreeTab();
+        return;
+      }
+      const renBtn = e.target.closest('[data-rename-source]');
+      if (renBtn) {
+        e.stopPropagation();
+        const targetPath = renBtn.dataset.renameSource;
+        state.filesInlinePrompt = { mode: 'rename', targetPath, defaultVal: targetPath };
+        renderFilesTreeTab();
+        const inp = el.panelFiles.querySelector('#files-inline-input');
+        if (inp) { inp.focus(); inp.select(); }
+        return;
+      }
+      const delBtn = e.target.closest('[data-del-source]');
+      if (delBtn) {
+        e.stopPropagation();
+        removeFileFromProject(delBtn.dataset.delSource);
+        return;
+      }
+      openFileInStudio(row.dataset.openSource);
+    });
+  });
+}
+
+async function createNewSourceFile(relPath, initialContent = null) {
+  if (!state.project) return;
+  const clean = String(relPath || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!clean) return;
+  if (state.project.textFiles[clean] === undefined) {
+    state.project.textFiles[clean] = initialContent != null ? initialContent : `# ${clean}\n`;
+    await saveProjectRecord(state.project);
+  }
+  // Ensure parent folders are expanded
+  const parts = clean.split('/');
+  let pfx = '';
+  for (let i = 0; i < parts.length - 1; i++) {
+    pfx = pfx ? `${pfx}/${parts[i]}` : parts[i];
+    state.collapsedFolders.delete(pfx);
+  }
+  await openFileInStudio(clean);
+}
+
+async function renameSourceFile(oldPath, newPath) {
+  if (!state.project || oldPath === newPath || state.project.textFiles[oldPath] === undefined) {
+    renderFilesTreeTab();
+    return;
+  }
+  state.project.textFiles[newPath] = state.project.textFiles[oldPath];
+  delete state.project.textFiles[oldPath];
+  if (state.project.entry === oldPath) {
+    state.project.entry = newPath;
+    el.entryIndicator.textContent = `Entry: ${newPath}`;
+  }
+  state.openTabs = state.openTabs.map((t) => (t === oldPath ? newPath : t));
+  if (state.activeFile === oldPath) state.activeFile = newPath;
+  await saveProjectRecord(state.project);
+  await openFileInStudio(state.activeFile);
+}
+
+// -----------------------------------------------------------------------------
+// 8. Tab 6 (`Load`): Examples Browser, Upload Project .ZIP & New Blank Project
+// -----------------------------------------------------------------------------
+function renderLoadTabShell() {
+  if (!el.panelLoad) return;
+  const focusIcon = getRightFocusIconClass();
+  el.panelLoad.innerHTML = `
+    <div class="load-shell">
+      <div class="subtab-bar">
+        <div id="load-tier-bar" class="subtab-bar-group" role="tablist"></div>
+        <div class="subtab-bar-group">
+          <input id="load-search-input" type="text" class="compact-search" placeholder="Search 24 examples…" autocomplete="off" />
+          <button type="button" class="export-btn mini-btn icon-btn" data-focus-tab="load" title="Toggle Load Tab Focus Mode (Esc to exit)">
+            <i class="${escHtml(focusIcon)}"></i>
+          </button>
+        </div>
+      </div>
+
+      <div class="load-actions-strip">
+        <div class="load-action-card">
+          <div class="load-action-text">
+            <strong>Upload Project .ZIP</strong>
+            <span title="Extract a saved Citrine .zip project as the active workspace">Open a saved <code>.zip</code> workspace</span>
+          </div>
+          <button type="button" id="btn-load-upload-zip" class="export-btn mini-btn export-btn-primary icon-btn" title="Select a .zip archive containing Crystal sources &amp; assets">
+            <i class="fa-solid fa-file-zipper"></i>
+            <span>Upload .ZIP</span>
+          </button>
+        </div>
+
+        <div class="load-action-card">
+          <div class="load-action-text">
+            <strong>New Blank Project</strong>
+            <span title="Start a clean 60 FPS PlayStation 2 game template">Clean 640×448 PS2 starter</span>
+          </div>
+          <button type="button" id="btn-load-new-blank" class="export-btn mini-btn icon-btn" title="Initialize a fresh PlayStation 2 game workspace">
+            <i class="fa-solid fa-plus"></i>
+            <span>New Blank</span>
+          </button>
+        </div>
+      </div>
+
+      <form id="load-blank-form" class="subtab-bar hidden" style="border-bottom-style:dashed">
+        <span class="wb-meta">Project Title:</span>
+        <input id="load-blank-name-input" type="text" class="compact-search" style="flex:1" value="My PlayStation 2 Game" autocomplete="off" />
+        <button type="submit" class="export-btn mini-btn export-btn-primary">Create Workspace</button>
+        <button type="button" id="load-blank-cancel" class="export-btn mini-btn">Cancel</button>
+      </form>
+
+      <div class="load-examples-scroll">
+        <div id="load-examples-grid" class="load-grid"></div>
+      </div>
+    </div>
+  `;
+
+  el.panelLoad.querySelector('#btn-load-upload-zip').addEventListener('click', () => {
+    el.inpUploadZip.click();
+  });
+
+  const blankForm = el.panelLoad.querySelector('#load-blank-form');
+  const blankInput = el.panelLoad.querySelector('#load-blank-name-input');
+  el.panelLoad.querySelector('#btn-load-new-blank').addEventListener('click', () => {
+    blankForm.classList.toggle('hidden');
+    if (!blankForm.classList.contains('hidden')) {
+      blankInput.focus();
+      blankInput.select();
+    }
+  });
+  el.panelLoad.querySelector('#load-blank-cancel').addEventListener('click', () => {
+    blankForm.classList.add('hidden');
+  });
+  blankForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const title = (blankInput.value || 'My PlayStation 2 Game').trim() || 'My PlayStation 2 Game';
+    blankForm.classList.add('hidden');
+    await loadNewBlankWorkspace(title);
+  });
+
+  const searchInput = el.panelLoad.querySelector('#load-search-input');
+  searchInput.addEventListener('input', () => {
+    state.examplesQuery = searchInput.value;
+    renderLoadTabExamples();
+  });
+
+  renderLoadTabExamples();
+}
+
+function renderLoadTabExamples() {
+  if (!el.panelLoad) return;
+  const tierBar = el.panelLoad.querySelector('#load-tier-bar');
+  const grid = el.panelLoad.querySelector('#load-examples-grid');
+  if (!tierBar || !grid) return;
+
+  const tiers = ['ALL', ...Array.from(new Set(CITRINE_EXAMPLES.map((e) => e.tier)))];
+  tierBar.innerHTML = tiers
+    .map(
+      (t) =>
+        `<button type="button" class="export-btn mini-btn ${state.examplesTier === t ? 'active' : ''}" data-ex-tier="${escHtml(t)}">${escHtml(t === 'ALL' ? 'All (24)' : t)}</button>`
+    )
+    .join('');
+  tierBar.querySelectorAll('[data-ex-tier]').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.examplesTier = b.dataset.exTier;
+      renderLoadTabExamples();
+    });
+  });
+
+  const q = state.examplesQuery.trim().toLowerCase();
+  const filtered = CITRINE_EXAMPLES.filter((e) => {
+    if (state.examplesTier !== 'ALL' && e.tier !== state.examplesTier) return false;
+    if (!q) return true;
+    return (
+      e.id.toLowerCase().includes(q) ||
+      e.title.toLowerCase().includes(q) ||
+      e.summary.toLowerCase().includes(q) ||
+      e.tier.toLowerCase().includes(q)
+    );
+  });
+
+  grid.innerHTML = filtered
+    .map((ex) => {
+      const binBytes = (ex.binaryAssets || []).reduce((s, a) => s + (a.size || 0), 0);
+      const isCurrent = Boolean(state.project && state.project.exampleId === ex.id);
+      const metaText = `${Object.keys(ex.files).length} .cr${binBytes > 0 ? ` • ${formatBytes(binBytes)}` : ' • Instant'}${ex.usesMacroTools ? ' • Asset Packer' : ''}`;
+      return `
+        <div class="example-card ${isCurrent ? 'is-active' : ''}">
+          <div>
+            <div class="example-card-top">
+              <span>${escHtml(ex.title)}</span>
+              <span class="wb-badge">${escHtml(ex.tier)}</span>
+            </div>
+            <p class="example-card-desc" style="margin-top:0.25rem">${escHtml(ex.summary)}</p>
+          </div>
+          <div class="example-card-foot">
+            <span title="${escHtml(metaText)}">${escHtml(metaText)}</span>
+            <button type="button" class="export-btn mini-btn ${isCurrent ? '' : 'mini-btn-accent'} icon-btn" data-open-example="${escHtml(ex.id)}" title="${isCurrent ? 'Reset & reload fresh copy of this example' : `Load ${escHtml(ex.title)} into workspace`}">
+              <i class="fa-solid ${isCurrent ? 'fa-rotate-right' : 'fa-folder-open'}"></i>
+              <span>${isCurrent ? 'Reload' : 'Load'}</span>
+            </button>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  grid.querySelectorAll('[data-open-example]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      await loadExampleIntoWorkspace(btn.dataset.openExample);
+    });
+  });
+}
+
+// -----------------------------------------------------------------------------
+// 9. Single-Workspace Lifecycle, Hydration & Left File Tabs
 // -----------------------------------------------------------------------------
 function scheduleAutosave() {
   if (!state.project) return;
   clearTimeout(autosaveTimer);
   autosaveTimer = setTimeout(() => {
     saveProjectRecord(state.project).catch(() => {});
-  }, 350);
+  }, 320);
 }
 
 async function getProjectFileBytes(relPath) {
@@ -661,77 +1446,178 @@ async function materializeFullWorkspaceMap() {
   return Object.assign({}, hydratedBins, state.project.textFiles);
 }
 
+function buildDefaultDiscConfig() {
+  return {
+    mediaType: state.settings.defaultMedia || 'auto',
+    loose: !state.settings.packPak,
+    release: Boolean(state.settings.releaseMode),
+  };
+}
+
 function createProjectFromExample(ex) {
-  const id = `ex_${ex.id}`;
   const binaryFiles = {};
   for (const b of ex.binaryAssets || []) {
     binaryFiles[b.path] = { size: b.size, url: b.url, sha: b.sha };
   }
   return {
-    id,
+    id: WORKSPACE_ID,
     name: ex.title,
     entry: ex.entry || 'main.cr',
     exampleId: ex.id,
     mountedExtras: false,
-    discConfig: { mediaType: 'auto', loose: false, release: false },
+    discConfig: buildDefaultDiscConfig(),
     textFiles: Object.assign({}, ex.files),
     binaryFiles,
   };
 }
 
+async function loadExampleIntoWorkspace(exampleId) {
+  const ex = CITRINE_EXAMPLES.find((e) => e.id === exampleId);
+  if (!ex) return false;
+  await deleteProjectRecord(WORKSPACE_ID);
+  const proj = createProjectFromExample(ex);
+  await activateProject(proj);
+  setStatusBadge('ready', `Loaded ${ex.title}`);
+  return true;
+}
+
+async function loadNewBlankWorkspace(rawTitle) {
+  const cleanTitle = String(rawTitle || 'My PlayStation 2 Game').trim() || 'My PlayStation 2 Game';
+  const safeStr = cleanTitle.replace(/"/g, '');
+  const starterCode = [
+    `# ${safeStr}`,
+    '# DualShock 2 / Keyboard starter template running at 60 FPS on PlayStation 2.',
+    'require "citrine"',
+    '',
+    `Citrine.init_window(640, 448, "${safeStr}")`,
+    'Citrine.set_target_fps(60)',
+    '',
+    'frame = 0',
+    'while Citrine.window_open?',
+    '  frame += 1',
+    '  Citrine.begin_drawing',
+    '  Citrine.clear_background(Citrine::Color.new(18_u8, 20_u8, 30_u8, 255_u8))',
+    `  Citrine.draw_text("${safeStr} // PlayStation 2", 40, 48, 20, Citrine::Color::RAYWHITE)`,
+    '  Citrine.draw_circle(320 + (Math.cos(frame * 0.05) * 140).to_i, 240, 24, Citrine::Color::GOLD)',
+    '  Citrine.end_drawing',
+    'end',
+    '',
+    'Citrine.close_window',
+    '',
+  ].join('\n');
+
+  await deleteProjectRecord(WORKSPACE_ID);
+  await activateProject({
+    id: WORKSPACE_ID,
+    name: cleanTitle,
+    entry: 'main.cr',
+    exampleId: null,
+    mountedExtras: false,
+    discConfig: buildDefaultDiscConfig(),
+    textFiles: { 'main.cr': starterCode },
+    binaryFiles: {},
+  });
+  switchRightPanel('files');
+  setStatusBadge('ready', `Created ${cleanTitle}`);
+}
+
+async function loadProjectFromZipFile(zipFile) {
+  if (!zipFile) return;
+  showProgress(`Extracting ${zipFile.name}…`, 45, 'Project ZIP');
+  try {
+    const zipBytes = new Uint8Array(await zipFile.arrayBuffer());
+    const entries = await extractZipArchive(zipBytes);
+    if (!entries || entries.length === 0) {
+      setStatusBadge('error', 'Empty .ZIP archive');
+      return;
+    }
+
+    await deleteProjectRecord(WORKSPACE_ID);
+    const textFiles = {};
+    const binaryFiles = {};
+    const dec = new TextDecoder('utf-8');
+
+    for (const ent of entries) {
+      if (isTextPath(ent.name) && ent.data.byteLength < 512 * 1024) {
+        textFiles[ent.name] = dec.decode(ent.data);
+      } else {
+        await writeBinaryAsset(WORKSPACE_ID, ent.name, ent.data);
+        binaryFiles[ent.name] = { size: ent.data.byteLength };
+      }
+    }
+
+    const crFiles = Object.keys(textFiles).filter((p) => p.endsWith('.cr')).sort();
+    const entry =
+      textFiles['main.cr'] !== undefined
+        ? 'main.cr'
+        : crFiles.find((p) => !p.startsWith('tools/')) || crFiles[0] || 'main.cr';
+    if (Object.keys(textFiles).length === 0) {
+      textFiles['main.cr'] = 'require "citrine"\n';
+    }
+
+    const projName = zipFile.name.replace(/\.zip$/i, '') || 'Imported PS2 Project';
+    await activateProject({
+      id: WORKSPACE_ID,
+      name: projName,
+      entry,
+      exampleId: null,
+      mountedExtras: false,
+      discConfig: buildDefaultDiscConfig(),
+      textFiles,
+      binaryFiles,
+    });
+    switchRightPanel('files');
+    setStatusBadge('ready', `Loaded ${projName} (${entries.length} files)`);
+  } catch (err) {
+    setStatusBadge('error', 'Invalid Project .ZIP');
+    console.error('[CitrineStudio] ZIP load error:', err);
+  } finally {
+    hideProgress();
+  }
+}
+
 async function activateProject(proj) {
+  proj.id = proj.localDiskMounted ? proj.id : WORKSPACE_ID;
+  if (!proj.discConfig) proj.discConfig = buildDefaultDiscConfig();
+
   state.project = proj;
   state.lastIsoResult = null;
+  state.collapsedFolders.clear();
+  state.filesInlinePrompt = null;
+  inspectorCtrl.setCompileReport(null);
   isoStudioCtrl.setBuildReport(null);
-  localStorage.setItem(ACTIVE_PROJECT_KEY, proj.id);
+  isoStudioCtrl.render();
 
   await saveProjectRecord(proj);
-  state.projects = await listProjects();
-  renderProjectDropdown();
 
   el.projectTitleBanner.textContent = proj.name;
   el.entryIndicator.textContent = `Entry: ${proj.entry || 'main.cr'}`;
-  el.headerCmd.textContent = `citrine iso ${proj.entry || 'main.cr'} -o ${proj.exampleId || proj.id}.iso`;
 
-  updateMountExtrasButton();
   if (el.btnSaveLocal) {
     el.btnSaveLocal.classList.toggle('hidden', !proj.localDiskMounted);
   }
 
   const entryName = proj.entry || 'main.cr';
-  const textKeys = Object.keys(proj.textFiles).sort();
+  const codeKeys = listSourceCodeFiles();
   const orderedTabs =
-    proj.textFiles[entryName] !== undefined
-      ? [entryName, ...textKeys.filter((k) => k !== entryName)]
-      : textKeys;
-  state.openTabs = orderedTabs.slice(0, 5);
+    codeKeys.includes(entryName)
+      ? [entryName, ...codeKeys.filter((k) => k !== entryName)]
+      : codeKeys;
+  state.openTabs = orderedTabs.slice(0, 6);
   const firstTab = state.openTabs[0] || entryName;
-  openFileInStudio(firstTab);
-  renderExplorerTree();
+
+  if (proj.textFiles[firstTab] !== undefined) {
+    state.activeFile = firstTab;
+    setEditorDocument(firstTab, proj.textFiles[firstTab]);
+  }
+  renderFileTabs();
+  renderFilesTreeTab();
+  assetsCtrl.resetSelection();
+  renderLoadTabExamples();
 
   if (state.studioReady) {
     docsCtrl.refreshGameDocs(false);
   }
-}
-
-function updateMountExtrasButton() {
-  const proj = state.project;
-  if (!proj || !proj.exampleId) {
-    el.btnMountExtras.classList.add('hidden');
-    return;
-  }
-  const ex = CITRINE_EXAMPLES.find((e) => e.id === proj.exampleId);
-  if (!ex || !Array.isArray(ex.optionalAssets) || ex.optionalAssets.length === 0 || proj.mountedExtras) {
-    el.btnMountExtras.classList.add('hidden');
-    return;
-  }
-  const extraBytes = ex.optionalAssets.reduce((acc, a) => acc + (a.size || 0), 0);
-  const label =
-    ex.id === '10_cd_player'
-      ? `[ + FULL 13-TRACK ALBUM (${formatBytes(extraBytes)}) ]`
-      : `[ + MOUNT ALL ${ex.optionalAssets.length} EXTRA FORMATS (${formatBytes(extraBytes)}) ]`;
-  el.btnMountExtrasLabel.textContent = label;
-  el.btnMountExtras.classList.remove('hidden');
 }
 
 async function mountOptionalExampleAssets() {
@@ -744,7 +1630,6 @@ async function mountOptionalExampleAssets() {
     proj.binaryFiles[asset.path] = { size: asset.size, url: asset.url, sha: asset.sha };
   }
 
-  // If 23_model_viewer, add the extra CC0 format `add_model` lines to `main.cr`
   if (ex.id === '23_model_viewer' && proj.textFiles['main.cr']) {
     const extraLines = [
       'add_model "models_src/obj/sword_shield_gold.obj", "Royal Sword & Shield", "Weapons & Gear", "KayKit • CC0"',
@@ -772,34 +1657,31 @@ async function mountOptionalExampleAssets() {
   }
 
   proj.mountedExtras = true;
-  await hydrateLazyBinaryAssets(proj, (txt, pct) => showProgress(txt, pct, 'Full Pack'));
+  await hydrateLazyBinaryAssets(proj, (txt, pct) => showProgress(txt, pct, 'Extra Pack'));
   hideProgress();
   await saveProjectRecord(proj);
-  updateMountExtrasButton();
-  renderExplorerTree();
+  assetsCtrl.refreshAssetList(true);
   setStatusBadge('ready', `Mounted ${ex.optionalAssets.length} extra assets!`);
-}
-
-function renderProjectDropdown() {
-  const opts = [];
-  for (const p of state.projects) {
-    const sel = state.project && p.id === state.project.id ? 'selected' : '';
-    opts.push(`<option value="${escHtml(p.id)}" ${sel}>${escHtml(p.name)}</option>`);
-  }
-  el.selProjects.innerHTML = opts.join('');
 }
 
 function renderFileTabs() {
   if (!state.project) return;
+  // Strictly guarantee ONLY Crystal & text files appear in Left Editor tabs!
+  state.openTabs = state.openTabs.filter((p) => state.project.textFiles[p] !== undefined && isCodeEditorFile(p));
+  if (state.openTabs.length === 0 && state.project.textFiles[state.project.entry] !== undefined) {
+    state.openTabs = [state.project.entry];
+  }
+
   el.fileTabs.innerHTML = state.openTabs
     .map((path) => {
       const active = path === state.activeFile ? 'active' : '';
       const base = path.includes('/') ? path.slice(path.lastIndexOf('/') + 1) : path;
+      const isCr = path.endsWith('.cr');
       const closeBtn =
         path !== state.project.entry
           ? `<span class="file-tab-close" data-close-tab="${escHtml(path)}" title="Close tab">×</span>`
           : '';
-      return `<button type="button" class="file-tab ${active}" data-open-tab="${escHtml(path)}" title="${escHtml(path)}">${escHtml(base)} ${closeBtn}</button>`;
+      return `<button type="button" class="file-tab ${active}" data-open-tab="${escHtml(path)}" title="${escHtml(path)}"><i class="${isCr ? 'fa-regular fa-gem' : 'fa-regular fa-file-lines'}" style="margin-right:0.25rem;opacity:0.8"></i>${escHtml(base)} ${closeBtn}</button>`;
     })
     .join('');
 
@@ -822,79 +1704,27 @@ function renderFileTabs() {
   });
 }
 
-function renderExplorerTree() {
-  if (!state.project) return;
-  const textPaths = Object.keys(state.project.textFiles).sort();
-  const binPaths = Object.keys(state.project.binaryFiles)
-    .filter((p) => !p.startsWith('.citrine/'))
-    .sort();
-  const cachePaths = Object.keys(state.project.binaryFiles)
-    .filter((p) => p.startsWith('.citrine/'))
-    .sort();
-
-  const renderGroup = (title, list, isBin) => {
-    if (list.length === 0) return '';
-    const items = list
-      .map((p) => {
-        const active = p === state.activeFile ? 'active' : '';
-        const sz = isBin
-          ? formatBytes((state.project.binaryFiles[p] && state.project.binaryFiles[p].size) || 0)
-          : formatBytes((state.project.textFiles[p] || '').length);
-        const canDel = p !== state.project.entry;
-        return `
-          <div class="tree-item ${active}" data-tree-path="${escHtml(p)}" data-tree-bin="${isBin ? '1' : '0'}">
-            <span class="tree-item-name" title="${escHtml(p)}">${p === state.project.entry ? '★ ' : ''}${escHtml(p)}</span>
-            <span class="tree-item-meta">${sz}</span>
-            ${canDel ? `<button type="button" class="tree-item-del" data-del-path="${escHtml(p)}" title="Delete file">×</button>` : ''}
-          </div>`;
-      })
-      .join('');
-    return `<div class="tree-group-label">${escHtml(title)} (${list.length})</div>${items}`;
-  };
-
-  el.explorerTree.innerHTML =
-    renderGroup('Source & Config', textPaths, false) +
-    renderGroup('Project Assets', binPaths, true) +
-    renderGroup('Compiled PS2 Cache', cachePaths, true);
-
-  el.explorerTree.querySelectorAll('[data-tree-path]').forEach((row) => {
-    row.addEventListener('click', (e) => {
-      const delBtn = e.target.closest('[data-del-path]');
-      if (delBtn) {
-        e.stopPropagation();
-        removeFileFromProject(delBtn.dataset.delPath);
-        return;
-      }
-      openFileInStudio(row.dataset.treePath);
-    });
-  });
-}
-
 async function openFileInStudio(relPath) {
-  if (!state.project) return;
-  if (state.project.textFiles[relPath] !== undefined) {
+  if (!state.project || !relPath) return;
+
+  // Source / Text Editor file -> open in Left CodeMirror Editor
+  if (state.project.textFiles[relPath] !== undefined && isCodeEditorFile(relPath)) {
     state.activeFile = relPath;
     if (!state.openTabs.includes(relPath)) state.openTabs.push(relPath);
     setEditorDocument(relPath, state.project.textFiles[relPath]);
     renderFileTabs();
-    renderExplorerTree();
-    // If `.json`/`.fnt`/`.bdf`/`.gltf`/`.dae`/`.obj` text-based asset, also preview in Asset Workbench!
-    if (/\.(fnt|bdf|hex|gltf|dae|obj)$/i.test(relPath) || (/fonts/i.test(relPath) && /\.json$/i.test(relPath))) {
-      switchRightPanel('workbench');
-      workbenchCtrl.openAsset(relPath);
-    }
+    renderFilesTreeTab();
     return;
   }
 
-  // Binary or PS2 compiled asset -> open directly in Visual Asset Workbench!
-  state.activeFile = relPath;
-  renderExplorerTree();
-  switchRightPanel('workbench');
-  await workbenchCtrl.openAsset(relPath);
+  // Game Asset (binary OR text-encoded asset format like .obj/.gltf/.bdf/.fnt) -> open in `Assets` tab!
+  switchRightPanel('assets');
+  await assetsCtrl.openAsset(relPath);
 }
 
 async function removeFileFromProject(relPath) {
   if (!state.project || relPath === state.project.entry) return;
+  const wasCode = state.project.textFiles[relPath] !== undefined && isCodeEditorFile(relPath);
   delete state.project.textFiles[relPath];
   if (state.project.binaryFiles[relPath]) {
     delete state.project.binaryFiles[relPath];
@@ -902,11 +1732,16 @@ async function removeFileFromProject(relPath) {
   }
   state.openTabs = state.openTabs.filter((t) => t !== relPath);
   await saveProjectRecord(state.project);
-  if (state.activeFile === relPath) {
-    openFileInStudio(state.project.entry);
+
+  if (wasCode) {
+    if (state.activeFile === relPath) {
+      await openFileInStudio(state.openTabs[0] || state.project.entry);
+    } else {
+      renderFileTabs();
+      renderFilesTreeTab();
+    }
   } else {
-    renderFileTabs();
-    renderExplorerTree();
+    assetsCtrl.refreshAssetList(false);
   }
 }
 
@@ -916,7 +1751,7 @@ async function ingestWorkerSnapshotChanges(snapshot) {
   for (const rel of Object.keys(snapshot)) {
     if (rel.startsWith('.citrine/cache/tool_manifest')) continue;
     const bytes = snapshot[rel];
-    if (isTextPath(rel) && bytes.byteLength < 512 * 1024) {
+    if (isCodeEditorFile(rel) && bytes.byteLength < 512 * 1024) {
       state.project.textFiles[rel] = dec.decode(bytes);
     } else {
       await writeBinaryAsset(state.project.id, rel, bytes);
@@ -924,11 +1759,13 @@ async function ingestWorkerSnapshotChanges(snapshot) {
     }
   }
   await saveProjectRecord(state.project);
-  renderExplorerTree();
+  renderFileTabs();
+  renderFilesTreeTab();
+  assetsCtrl.refreshAssetList(false);
 }
 
 // -----------------------------------------------------------------------------
-// 6. CoreToolchain Actions: Format, Compile & Inspect, Build & Download `.ISO`, CLI
+// 10. Core Toolchain Actions: Format, Compile .ELF, Build .ISO & CLI
 // -----------------------------------------------------------------------------
 async function formatCurrentEditorFile() {
   if (!state.project || !state.activeFile.endsWith('.cr')) return;
@@ -939,7 +1776,7 @@ async function formatCurrentEditorFile() {
     setEditorDocument(state.activeFile, res.formatted);
     state.project.textFiles[state.activeFile] = res.formatted;
     scheduleAutosave();
-    setStatusBadge('ready', 'Formatted Crystal source');
+    setStatusBadge('ready', `Formatted ${state.activeFile}`);
   } else if (res) {
     applyCompileDiagnostic(res);
     setStatusBadge('error', `Syntax error (Ln ${res.line})`);
@@ -949,7 +1786,9 @@ async function formatCurrentEditorFile() {
 async function compileCurrentWorkspace(disasmSymbol = 'main', disasmCount = 96) {
   if (!state.project || state.busy) return;
   state.busy = true;
-  setStatusBadge('running', 'Compiling PS2 BOOT.ELF…');
+  const entry = state.project.entry || 'main.cr';
+  startBuildOperation(`Compile BOOT.ELF (${entry})`);
+  setStatusBadge('running', `Compiling ${entry} → BOOT.ELF…`);
   showProgress('Compiling Crystal → Citrine-32 .cbc → R5900 BOOT.ELF…', 45, 'Compiler');
 
   try {
@@ -957,22 +1796,25 @@ async function compileCurrentWorkspace(disasmSymbol = 'main', disasmCount = 96) 
     const res = await callWorker('compile', {
       files,
       clean: true,
-      entry: state.project.entry || 'main.cr',
+      entry,
       release: Boolean(state.project.discConfig && state.project.discConfig.release),
       disasmSymbol,
       disasmCount,
     });
 
     if (!res || !res.ok) {
+      const errMsg = (res && res.error) || 'Compilation failed';
       applyCompileDiagnostic(res);
+      finishBuildOperation(false, errMsg);
       setStatusBadge('error', 'Compile Error');
-      xterm.writeln(`\r\n\x1b[31m[Compile Error] ${(res && res.error) || 'Failed'}\x1b[0m`);
+      xterm.writeln(`\r\n\x1b[31m[Compile Error] ${errMsg}\x1b[0m`);
       return;
     }
 
     applyCompileDiagnostic(null);
     inspectorCtrl.setCompileReport(res);
-    switchRightPanel('inspector');
+    switchRightPanel('compile');
+    finishBuildOperation(true, `BOOT.ELF ready (${formatBytes(res.elf_bytes)}, ${res.elapsed_ms} ms)`);
     setStatusBadge('ready', `BOOT.ELF ready (${res.elapsed_ms} ms)`);
   } finally {
     state.busy = false;
@@ -983,6 +1825,8 @@ async function compileCurrentWorkspace(disasmSymbol = 'main', disasmCount = 96) 
 async function buildAndDownloadIso(autoDownload = true) {
   if (!state.project || state.busy) return;
   state.busy = true;
+  const entry = state.project.entry || 'main.cr';
+  startBuildOperation(`Build PlayStation 2 .ISO (${state.project.name})`);
   setStatusBadge('running', 'Mastering PlayStation 2 .ISO…');
   showProgress('Compiling BOOT.ELF, packing CPA1 .PAK & mastering ISO9660/UDF…', 55, 'ISO Studio');
 
@@ -993,16 +1837,18 @@ async function buildAndDownloadIso(autoDownload = true) {
       projectId: state.project.id,
       files,
       clean: true,
-      entry: state.project.entry || 'main.cr',
+      entry,
       release: Boolean(cfg.release),
       loose: Boolean(cfg.loose),
       mediaType: cfg.mediaType || 'auto',
     });
 
     if (!res || !res.ok) {
+      const errMsg = (res && res.error) || 'ISO build failed';
       applyCompileDiagnostic(res);
+      finishBuildOperation(false, errMsg);
       setStatusBadge('error', 'ISO Build Failed');
-      xterm.writeln(`\r\n\x1b[31m[ISO Build Error] ${(res && res.error) || 'Failed'}\x1b[0m`);
+      xterm.writeln(`\r\n\x1b[31m[ISO Build Error] ${errMsg}\x1b[0m`);
       return;
     }
 
@@ -1010,7 +1856,9 @@ async function buildAndDownloadIso(autoDownload = true) {
     state.lastIsoResult = res;
     isoStudioCtrl.setBuildReport(res);
     switchRightPanel('iso');
-    setStatusBadge('ready', `Built .ISO (${formatBytes(res.iso_bytes)} in ${res.elapsed_ms} ms)`);
+    const summary = `${res.media_type} .ISO (${formatBytes(res.iso_bytes)}, ${res.total_sectors} sectors)`;
+    finishBuildOperation(true, summary);
+    setStatusBadge('ready', `Built .ISO (${formatBytes(res.iso_bytes)})`);
     xterm.writeln(
       `\r\n\x1b[32m[ISO Ready]\x1b[0m ${res.media_type} — ${formatBytes(res.iso_bytes)} (${res.total_sectors} sectors, ${res.elapsed_ms} ms)\r\n`
     );
@@ -1079,120 +1927,73 @@ async function runCitrineCliCommand(rawCmdLine) {
 }
 
 // -----------------------------------------------------------------------------
-// 7. File Upload, Drag-and-Drop & `.ZIP` Import / Export
+// 11. Scoped Uploads (Source vs Assets vs Project .ZIP vs Drag-and-Drop)
 // -----------------------------------------------------------------------------
-async function importUploadedFiles(fileList) {
+async function importSourceFiles(fileList) {
   if (!state.project || !fileList || fileList.length === 0) return;
+  let firstCode = '';
+  const dec = new TextDecoder('utf-8');
+  for (const file of fileList) {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const clean = file.name.replace(/\\/g, '/').replace(/^\/+/, '');
+    if (isCodeEditorFile(clean)) {
+      state.project.textFiles[clean] = dec.decode(bytes);
+      if (!firstCode) firstCode = clean;
+    } else {
+      const target = `assets/${clean}`;
+      await writeBinaryAsset(state.project.id, target, bytes);
+      state.project.binaryFiles[target] = { size: bytes.byteLength };
+    }
+  }
+  await saveProjectRecord(state.project);
+  renderFilesTreeTab();
+  assetsCtrl.refreshAssetList(false);
+  if (firstCode) await openFileInStudio(firstCode);
+  setStatusBadge('ready', `Uploaded ${fileList.length} source file(s)`);
+}
 
-  // Check if user dropped a single `.iso` or `.pak` for inspection
+async function importAssetFiles(fileList) {
+  if (!state.project || !fileList || fileList.length === 0) return;
+  let firstAsset = '';
+  for (const file of fileList) {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const clean = file.name.replace(/\\/g, '/').replace(/^\/+/, '');
+    const rel = clean.startsWith('assets/') ? clean : `assets/${clean}`;
+    await writeBinaryAsset(state.project.id, rel, bytes);
+    state.project.binaryFiles[rel] = { size: bytes.byteLength };
+    if (!firstAsset) firstAsset = rel;
+  }
+  await saveProjectRecord(state.project);
+  switchRightPanel('assets');
+  assetsCtrl.refreshAssetList(false);
+  if (firstAsset) await assetsCtrl.openAsset(firstAsset);
+  setStatusBadge('ready', `Added ${fileList.length} game asset(s)`);
+}
+
+async function handleDroppedFiles(fileList) {
+  if (!state.project || !fileList || fileList.length === 0) return;
   if (fileList.length === 1 && /\.(iso|pak)$/i.test(fileList[0].name)) {
     switchRightPanel('iso');
     await isoStudioCtrl.inspectExternalDiscOrPak(fileList[0]);
     return;
   }
-
-  let firstImported = '';
-  for (const file of fileList) {
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    if (/\.zip$/i.test(file.name)) {
-      const entries = await extractZipArchive(bytes);
-      const dec = new TextDecoder('utf-8');
-      for (const ent of entries) {
-        if (isTextPath(ent.name) && ent.data.byteLength < 512 * 1024) {
-          state.project.textFiles[ent.name] = dec.decode(ent.data);
-        } else {
-          await writeBinaryAsset(state.project.id, ent.name, ent.data);
-          state.project.binaryFiles[ent.name] = { size: ent.data.byteLength };
-        }
-        if (!firstImported) firstImported = ent.name;
-      }
-    } else {
-      const rel = isTextPath(file.name) ? file.name : `assets/${file.name}`;
-      if (isTextPath(file.name) && bytes.byteLength < 512 * 1024) {
-        state.project.textFiles[rel] = new TextDecoder('utf-8').decode(bytes);
-      } else {
-        await writeBinaryAsset(state.project.id, rel, bytes);
-        state.project.binaryFiles[rel] = { size: bytes.byteLength };
-      }
-      if (!firstImported) firstImported = rel;
-    }
+  if (fileList.length === 1 && /\.zip$/i.test(fileList[0].name)) {
+    await loadProjectFromZipFile(fileList[0]);
+    return;
   }
-
-  await saveProjectRecord(state.project);
-  renderExplorerTree();
-  if (firstImported) openFileInStudio(firstImported);
-  setStatusBadge('ready', `Imported ${fileList.length} item(s)`);
+  const srcFiles = [];
+  const assetFiles = [];
+  for (const f of fileList) {
+    if (isCodeEditorFile(f.name)) srcFiles.push(f);
+    else assetFiles.push(f);
+  }
+  if (srcFiles.length > 0) await importSourceFiles(srcFiles);
+  if (assetFiles.length > 0) await importAssetFiles(assetFiles);
 }
 
 // -----------------------------------------------------------------------------
-// 8. Modals: All 24 SDK Examples & Curated CC0-1.0 Starter Asset Library
+// 12. CC0-1.0 Public Domain Asset Library Modal (Triggered from `Assets` Tab)
 // -----------------------------------------------------------------------------
-function renderExamplesModal() {
-  const tiers = ['ALL', ...Array.from(new Set(CITRINE_EXAMPLES.map((e) => e.tier)))];
-  el.examplesTierBar.innerHTML = tiers
-    .map(
-      (t) =>
-        `<button type="button" class="export-btn mini-btn ${state.examplesTier === t ? 'active' : ''}" data-ex-tier="${escHtml(t)}">[ ${escHtml(t.toUpperCase())} ]</button>`
-    )
-    .join('');
-  el.examplesTierBar.querySelectorAll('[data-ex-tier]').forEach((b) => {
-    b.addEventListener('click', () => {
-      state.examplesTier = b.dataset.exTier;
-      renderExamplesModal();
-    });
-  });
-
-  const q = state.examplesQuery.trim().toLowerCase();
-  const filtered = CITRINE_EXAMPLES.filter((e) => {
-    if (state.examplesTier !== 'ALL' && e.tier !== state.examplesTier) return false;
-    if (!q) return true;
-    return (
-      e.id.toLowerCase().includes(q) ||
-      e.title.toLowerCase().includes(q) ||
-      e.summary.toLowerCase().includes(q) ||
-      e.tier.toLowerCase().includes(q)
-    );
-  });
-
-  el.examplesGrid.innerHTML = filtered
-    .map((ex) => {
-      const binBytes = (ex.binaryAssets || []).reduce((s, a) => s + (a.size || 0), 0);
-      const optCount = (ex.optionalAssets || []).length;
-      return `
-        <div class="cc0-card">
-          <div>
-            <div class="cc0-card-head">
-              <span>${escHtml(ex.title)}</span>
-              <span class="cc0-license-pill">${escHtml(ex.tier)}</span>
-            </div>
-            <p class="wb-muted" style="margin-top:0.3rem">${escHtml(ex.summary)}</p>
-          </div>
-          <div>
-            <div class="cc0-credit-box">
-              Files: ${Object.keys(ex.files).length} Crystal • Media: ${binBytes > 0 ? formatBytes(binBytes) : '0 B (Instant)'}
-              ${ex.usesMacroTools ? ' • Macro Tool' : ''}${optCount > 0 ? ` • +${optCount} optional extras` : ''}
-            </div>
-            <div class="cc0-card-actions" style="margin-top:0.4rem">
-              <button type="button" class="export-btn mini-btn mini-btn-accent" data-open-example="${escHtml(ex.id)}">[ OPEN IN STUDIO ]</button>
-            </div>
-          </div>
-        </div>
-      `;
-    })
-    .join('');
-
-  el.examplesGrid.querySelectorAll('[data-open-example]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const ex = CITRINE_EXAMPLES.find((e) => e.id === btn.dataset.openExample);
-      if (!ex) return;
-      el.examplesModal.classList.add('hidden');
-      const existing = await loadProjectRecord(`ex_${ex.id}`);
-      const proj = existing || createProjectFromExample(ex);
-      await activateProject(proj);
-    });
-  });
-}
-
 function openCc0Modal() {
   renderCc0Modal();
   el.cc0Modal.classList.remove('hidden');
@@ -1200,18 +2001,18 @@ function openCc0Modal() {
 
 function renderCc0Modal() {
   const cats = [
-    { id: 'ALL', label: 'ALL CC0' },
-    { id: 'models', label: '3D MODELS (6 FORMATS)' },
-    { id: 'fonts', label: 'FONTS (8 FORMATS)' },
-    { id: 'textures', label: 'TEXTURES & SPRITES' },
-    { id: 'sfx', label: 'SOUND EFFECTS' },
-    { id: 'music', label: 'MUSIC LOOPS' },
-    { id: 'video', label: 'FMV VIDEO' },
+    { id: 'ALL', label: 'All CC0' },
+    { id: 'models', label: '3D Models' },
+    { id: 'fonts', label: 'Fonts' },
+    { id: 'textures', label: 'Textures' },
+    { id: 'sfx', label: 'SFX' },
+    { id: 'music', label: 'Music' },
+    { id: 'video', label: 'Video' },
   ];
   el.cc0CatBar.innerHTML = cats
     .map(
       (c) =>
-        `<button type="button" class="export-btn mini-btn ${state.cc0Category === c.id ? 'active' : ''}" data-cc0-cat="${c.id}">[ ${c.label} ]</button>`
+        `<button type="button" class="export-btn mini-btn ${state.cc0Category === c.id ? 'active' : ''}" data-cc0-cat="${c.id}">${c.label}</button>`
     )
     .join('');
   el.cc0CatBar.querySelectorAll('[data-cc0-cat]').forEach((b) => {
@@ -1243,15 +2044,15 @@ function renderCc0Modal() {
             <span>${escHtml(it.title)}</span>
             <span class="cc0-license-pill">${escHtml(it.license)} • ${escHtml(it.format)}</span>
           </div>
-          <div class="cc0-credit-box" style="margin-top:0.35rem">
+          <div class="cc0-credit-box" style="margin-top:0.3rem">
             <div><strong>Author:</strong> ${escHtml(it.author)}</div>
             <div><strong>Pack:</strong> <a href="${escHtml(it.sourceUrl)}" target="_blank" rel="noopener">${escHtml(it.pack)}</a></div>
             <div><strong>File:</strong> <code>${escHtml(it.filename)}</code> (${formatBytes(it.sizeBytes)})</div>
           </div>
         </div>
         <div class="cc0-card-actions">
-          <button type="button" class="export-btn mini-btn mini-btn-accent" data-add-cc0="${escHtml(it.id)}">[ + ADD TO PROJECT ]</button>
-          <button type="button" class="export-btn mini-btn" data-copy-cc0="${escHtml(it.id)}">[ COPY SNIPPET ]</button>
+          <button type="button" class="export-btn mini-btn mini-btn-accent icon-btn" data-add-cc0="${escHtml(it.id)}"><i class="fa-solid fa-plus"></i> Add Asset</button>
+          <button type="button" class="export-btn mini-btn icon-btn" data-copy-cc0="${escHtml(it.id)}"><i class="fa-regular fa-copy"></i> Snippet</button>
         </div>
       </div>`
     )
@@ -1274,195 +2075,143 @@ function renderCc0Modal() {
       const item = CITRINE_CC0_LIBRARY.find((x) => x.id === btn.dataset.addCc0);
       if (!item || !state.project) return;
       btn.disabled = true;
-      btn.textContent = '[ IMPORTING… ]';
+      btn.textContent = 'Importing…';
       try {
         const targetRel = `${item.targetDir}/${item.filename}`;
         const resp = await fetch(item.url, { credentials: 'same-origin' });
         if (!resp.ok) throw new Error(`HTTP ${resp.status} fetching ${item.url}`);
         const bytes = new Uint8Array(await resp.arrayBuffer());
 
-        if (isTextPath(targetRel) && bytes.byteLength < 512 * 1024) {
-          state.project.textFiles[targetRel] = new TextDecoder('utf-8').decode(bytes);
-        } else {
-          await writeBinaryAsset(state.project.id, targetRel, bytes);
-          state.project.binaryFiles[targetRel] = { size: bytes.byteLength, url: item.url };
-        }
+        await writeBinaryAsset(state.project.id, targetRel, bytes);
+        state.project.binaryFiles[targetRel] = { size: bytes.byteLength, url: item.url };
 
         for (const comp of item.companions || []) {
           const compRel = `${item.targetDir}/${comp.filename}`;
           const cr = await fetch(comp.url, { credentials: 'same-origin' });
           if (cr.ok) {
             const cb = new Uint8Array(await cr.arrayBuffer());
-            if (isTextPath(compRel) && cb.byteLength < 512 * 1024) {
-              state.project.textFiles[compRel] = new TextDecoder('utf-8').decode(cb);
-            } else {
-              await writeBinaryAsset(state.project.id, compRel, cb);
-              state.project.binaryFiles[compRel] = { size: cb.byteLength, url: comp.url };
-            }
+            await writeBinaryAsset(state.project.id, compRel, cb);
+            state.project.binaryFiles[compRel] = { size: cb.byteLength, url: comp.url };
           }
         }
 
-        // Automatically record original author credit in `CREDITS.txt`!
+        // Record original author credit in `CREDITS.txt` (code/text file -> visible in Files & Left Editor)
         appendCc0Attribution(state.project.textFiles, item, targetRel);
         if (!state.openTabs.includes('CREDITS.txt')) state.openTabs.push('CREDITS.txt');
 
         await saveProjectRecord(state.project);
         renderFileTabs();
-        renderExplorerTree();
+        renderFilesTreeTab();
         el.cc0Modal.classList.add('hidden');
         setStatusBadge('ready', `Added ${item.filename} + CREDITS.txt`);
-        await openFileInStudio(targetRel);
+        switchRightPanel('assets');
+        assetsCtrl.refreshAssetList(false);
+        await assetsCtrl.openAsset(targetRel);
       } catch (err) {
         setStatusBadge('error', 'CC0 Import Error');
         console.error(err);
       } finally {
         btn.disabled = false;
-        btn.textContent = '[ + ADD TO PROJECT ]';
+        btn.innerHTML = '<i class="fa-solid fa-plus"></i> Add Asset';
       }
     });
   });
 }
 
 // -----------------------------------------------------------------------------
-// 9. UI Event Wiring & Initial Workspace Boot
+// 13. Settings Menu & Clean Reset
+// -----------------------------------------------------------------------------
+function persistSettings() {
+  try {
+    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(state.settings));
+  } catch (_) {}
+}
+
+function syncSettingsControlsFromState() {
+  if (el.setFontSize) el.setFontSize.value = String(state.settings.fontSize || 13);
+  if (el.setWordWrap) el.setWordWrap.checked = Boolean(state.settings.wordWrap);
+  if (el.setReleaseMode) el.setReleaseMode.checked = Boolean(state.settings.releaseMode);
+  if (el.setDefaultMedia) el.setDefaultMedia.value = state.settings.defaultMedia || 'auto';
+  if (el.setPackPak) el.setPackPak.checked = Boolean(state.settings.packPak);
+  if (el.setAutoLogModal) el.setAutoLogModal.checked = Boolean(state.settings.autoOpenLogs);
+}
+
+function disarmCleanResetButton() {
+  clearTimeout(state.cleanResetTimer);
+  state.cleanResetArmed = false;
+  if (el.btnCleanReset) el.btnCleanReset.classList.remove('confirming');
+  if (el.btnCleanResetLabel) el.btnCleanResetLabel.textContent = 'Clean Reset';
+}
+
+async function performCleanResetAndReload() {
+  disarmCleanResetButton();
+  if (el.btnCleanReset) el.btnCleanReset.disabled = true;
+  if (el.btnCleanResetLabel) el.btnCleanResetLabel.textContent = 'Resetting…';
+  setStatusBadge('running', 'Resetting Citrine Studio…');
+  try {
+    studioWorker.terminate();
+  } catch (_) {}
+  await cleanResetAllBrowserStorage();
+  location.reload();
+}
+
+// -----------------------------------------------------------------------------
+// 14. UI Event Wiring & Boot
 // -----------------------------------------------------------------------------
 function wireUiEvents() {
   if (window.PaletteEngine) {
     window.PaletteEngine.initDom();
     const syncPalette = (ev) => {
       const pe = window.PaletteEngine;
-      const cols = (ev && ev.detail && ev.detail.colors) || (pe && pe.currentPalette ? pe.getResolvedColors(pe.currentPalette) : {});
+      const cols =
+        (ev && ev.detail && ev.detail.colors) ||
+        (pe && pe.currentPalette ? pe.getResolvedColors(pe.currentPalette) : {});
       xterm.options.theme = buildXtermTheme(cols);
     };
     document.addEventListener('palettechange', syncPalette);
     syncPalette();
     if (el.btnPaletteCatalog) {
-      el.btnPaletteCatalog.addEventListener('click', () => window.PaletteEngine.openPaletteModal());
+      el.btnPaletteCatalog.addEventListener('click', () => {
+        el.settingsModal.classList.add('hidden');
+        window.PaletteEngine.openPaletteModal();
+      });
     }
   }
 
+  // Clicking project banner pill jumps straight to the `Load` tab
+  if (el.activeProjectPill) {
+    el.activeProjectPill.addEventListener('click', () => switchRightPanel('load'));
+  }
+
+  // Right-pane tab clicks + double-click Focus Mode
   el.panelTabs.querySelectorAll('.panel-tab').forEach((btn) => {
     btn.addEventListener('click', () => switchRightPanel(btn.dataset.panel));
+    btn.addEventListener('dblclick', () => {
+      switchRightPanel(btn.dataset.panel);
+      setFocusMode(state.focusMode === 'right' ? 'none' : 'right');
+    });
   });
 
-  el.btnCompile.addEventListener('click', () => compileCurrentWorkspace());
+  // Focus Mode buttons (Left Editor, Right Window Header & Delegated `[data-focus-tab]` in every tab)
+  el.btnFocusEditor.addEventListener('click', () => {
+    setFocusMode(state.focusMode === 'editor' ? 'none' : 'editor');
+  });
+  el.btnFocusOutput.addEventListener('click', () => {
+    setFocusMode(state.focusMode === 'right' ? 'none' : 'right');
+  });
+  el.outputWindow.addEventListener('click', (e) => {
+    const focusBtn = e.target.closest('[data-focus-tab]');
+    if (!focusBtn) return;
+    const tabName = focusBtn.dataset.focusTab;
+    if (tabName && tabName !== state.activeRightPanel) {
+      switchRightPanel(tabName);
+    }
+    setFocusMode(state.focusMode === 'right' ? 'none' : 'right');
+  });
+
+  // Primary Actions: Build .ISO, Export .ZIP, Format, Save Local
   el.btnBuildIso.addEventListener('click', () => buildAndDownloadIso(true));
   el.btnFormat.addEventListener('click', () => formatCurrentEditorFile());
-  el.btnMountExtras.addEventListener('click', () => mountOptionalExampleAssets());
-
-  if (el.btnHeaderDocs) {
-    el.btnHeaderDocs.addEventListener('click', () => switchRightPanel('docs'));
-  }
-
-  if (el.btnSaveLocal) {
-    el.btnSaveLocal.addEventListener('click', async () => {
-      if (!state.project || !state.project.localDiskMounted) return;
-      el.btnSaveLocal.disabled = true;
-      if (el.btnSaveLocalLabel) el.btnSaveLocalLabel.textContent = '[ SAVING… ]';
-      try {
-        const resp = await fetch('./api/local-project/save', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ textFiles: state.project.textFiles }),
-        });
-        const data = await resp.json();
-        if (resp.ok && data && data.ok) {
-          setStatusBadge('ready', `Saved ${data.written || 0} file(s) to disk`);
-          if (el.btnSaveLocalLabel) {
-            el.btnSaveLocalLabel.textContent = '[ SAVED TO DISK! ]';
-            setTimeout(() => {
-              el.btnSaveLocalLabel.textContent = '[ SAVE TO DISK ]';
-            }, 1800);
-          }
-        } else {
-          setStatusBadge('error', (data && data.error) || 'Disk save failed');
-          if (el.btnSaveLocalLabel) el.btnSaveLocalLabel.textContent = '[ SAVE TO DISK ]';
-        }
-      } catch (err) {
-        setStatusBadge('error', 'Disk save error');
-        if (el.btnSaveLocalLabel) el.btnSaveLocalLabel.textContent = '[ SAVE TO DISK ]';
-      } finally {
-        el.btnSaveLocal.disabled = false;
-      }
-    });
-  }
-
-  el.btnExamples.addEventListener('click', () => {
-    renderExamplesModal();
-    el.examplesModal.classList.remove('hidden');
-  });
-  el.examplesClose.addEventListener('click', () => el.examplesModal.classList.add('hidden'));
-  el.examplesSearch.addEventListener('input', () => {
-    state.examplesQuery = el.examplesSearch.value;
-    renderExamplesModal();
-  });
-
-  el.btnCc0.addEventListener('click', () => openCc0Modal());
-  el.btnTreeCc0.addEventListener('click', () => openCc0Modal());
-  el.cc0Close.addEventListener('click', () => el.cc0Modal.classList.add('hidden'));
-  el.cc0Search.addEventListener('input', () => {
-    state.cc0Query = el.cc0Search.value;
-    renderCc0Modal();
-  });
-
-  el.selProjects.addEventListener('change', async () => {
-    const rec = await loadProjectRecord(el.selProjects.value);
-    if (rec) await activateProject(rec);
-  });
-
-  el.btnNewProject.addEventListener('click', async () => {
-    const rawName = prompt('New PlayStation 2 Project Name:', 'my_ps2_game');
-    if (!rawName) return;
-    const slug = rawName.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '_') || 'my_ps2_game';
-    const id = `proj_${slug}_${Date.now().toString(36)}`;
-    const starterCode = [
-      'require "citrine"',
-      '',
-      `Citrine.init_window(640, 448, "${rawName.replace(/"/g, '')}")`,
-      'Citrine.set_target_fps(60)',
-      '',
-      'frame = 0',
-      'while Citrine.window_open?',
-      '  frame += 1',
-      '  Citrine.begin_drawing',
-      '  Citrine.clear_background(Citrine::Color.new(18_u8, 20_u8, 30_u8, 255_u8))',
-      `  Citrine.draw_text("${rawName.replace(/"/g, '')} // PlayStation 2", 40, 48, 20, Citrine::Color::RAYWHITE)`,
-      '  Citrine.draw_circle(320 + (Math.cos(frame * 0.05) * 140).to_i, 240, 24, Citrine::Color::GOLD)',
-      '  Citrine.end_drawing',
-      'end',
-      '',
-      'Citrine.close_window',
-      '',
-    ].join('\n');
-    await activateProject({
-      id,
-      name: rawName.trim(),
-      entry: 'main.cr',
-      exampleId: null,
-      mountedExtras: false,
-      discConfig: { mediaType: 'auto', loose: false, release: false },
-      textFiles: { 'main.cr': starterCode },
-      binaryFiles: {},
-    });
-  });
-
-  el.btnAddFile.addEventListener('click', async () => {
-    if (!state.project) return;
-    const name = prompt('New workspace file path (e.g. src/player.cr or tools/pack.cr):', 'src/helper.cr');
-    if (!name) return;
-    const clean = name.trim().replace(/\\/g, '/').replace(/^\/+/, '');
-    if (!clean) return;
-    if (state.project.textFiles[clean] === undefined) {
-      state.project.textFiles[clean] = `# ${clean}\n`;
-      await saveProjectRecord(state.project);
-    }
-    openFileInStudio(clean);
-  });
-
-  el.inpUploadFiles.addEventListener('change', async () => {
-    await importUploadedFiles(el.inpUploadFiles.files);
-    el.inpUploadFiles.value = '';
-  });
 
   el.btnExportZip.addEventListener('click', async () => {
     if (!state.project) return;
@@ -1473,55 +2222,179 @@ function wireUiEvents() {
       const slug = (state.project.exampleId || state.project.name || 'citrine_project')
         .toLowerCase()
         .replace(/[^a-z0-9_-]+/g, '_');
-      await triggerDownloadFileOrBlob(zipBlob, `${slug}.zip`);
+      await triggerDownloadFileOrBlob(zipBlob, `${slug || 'citrine_project'}.zip`);
     } finally {
       hideProgress();
     }
   });
 
-  el.btnShare.addEventListener('click', async () => {
-    if (!state.project) return;
-    const hash = await encodeWorkspaceToHash({
-      name: state.project.name,
-      entry: state.project.entry,
-      files: state.project.textFiles,
+  if (el.btnSaveLocal) {
+    el.btnSaveLocal.addEventListener('click', async () => {
+      if (!state.project || !state.project.localDiskMounted) return;
+      el.btnSaveLocal.disabled = true;
+      if (el.btnSaveLocalLabel) el.btnSaveLocalLabel.textContent = 'Saving…';
+      try {
+        const resp = await fetch('./api/local-project/save', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ textFiles: state.project.textFiles }),
+        });
+        const data = await resp.json();
+        if (resp.ok && data && data.ok) {
+          setStatusBadge('ready', `Saved ${data.written || 0} file(s) to disk`);
+          if (el.btnSaveLocalLabel) {
+            el.btnSaveLocalLabel.textContent = 'Saved!';
+            setTimeout(() => {
+              el.btnSaveLocalLabel.textContent = 'Save to Disk';
+            }, 1600);
+          }
+        } else {
+          setStatusBadge('error', (data && data.error) || 'Disk save failed');
+          if (el.btnSaveLocalLabel) el.btnSaveLocalLabel.textContent = 'Save to Disk';
+        }
+      } catch (_) {
+        setStatusBadge('error', 'Disk save error');
+        if (el.btnSaveLocalLabel) el.btnSaveLocalLabel.textContent = 'Save to Disk';
+      } finally {
+        el.btnSaveLocal.disabled = false;
+      }
     });
-    history.replaceState(null, '', hash);
+  }
+
+  // Scoped Hidden File Inputs
+  el.inpUploadSource.addEventListener('change', async () => {
+    await importSourceFiles(el.inpUploadSource.files);
+    el.inpUploadSource.value = '';
+  });
+  el.inpUploadAssets.addEventListener('change', async () => {
+    await importAssetFiles(el.inpUploadAssets.files);
+    el.inpUploadAssets.value = '';
+  });
+  el.inpUploadZip.addEventListener('change', async () => {
+    const f = el.inpUploadZip.files && el.inpUploadZip.files[0];
+    if (f) await loadProjectFromZipFile(f);
+    el.inpUploadZip.value = '';
+  });
+
+  // Compiler Logs Modal
+  el.btnCompilerLog.addEventListener('click', () => openCompilerLogModal());
+  el.compilerLogClose.addEventListener('click', () => el.compilerLogModal.classList.add('hidden'));
+  el.btnClearCompilerLog.addEventListener('click', () => {
+    state.buildLogs = [];
+    renderCompilerLogModalContents();
+  });
+  el.btnCopyCompilerLog.addEventListener('click', async () => {
     try {
-      await navigator.clipboard.writeText(location.href);
-      el.btnShareLabel.textContent = '[ COPIED URL! ]';
-      setTimeout(() => { el.btnShareLabel.textContent = '[ SHARE ]'; }, 2000);
+      await navigator.clipboard.writeText(state.buildLogs.join('\n'));
+      setStatusBadge('ready', 'Copied compiler logs!');
     } catch (_) {}
   });
 
-  el.btnToggleExplorer.addEventListener('click', () => {
-    el.editorBodySplit.classList.toggle('explorer-collapsed');
+  // Settings Modal & Clean Reset
+  syncSettingsControlsFromState();
+  el.btnSettings.addEventListener('click', () => {
+    disarmCleanResetButton();
+    syncSettingsControlsFromState();
+    el.settingsModal.classList.remove('hidden');
+  });
+  el.settingsClose.addEventListener('click', () => {
+    disarmCleanResetButton();
+    el.settingsModal.classList.add('hidden');
   });
 
-  el.btnMaxEditor.addEventListener('click', () => {
-    el.workspaceSplit.classList.toggle('max-left');
-    el.workspaceSplit.classList.remove('max-right');
-  });
-  el.btnMaxOutput.addEventListener('click', () => {
-    el.workspaceSplit.classList.toggle('max-right');
-    el.workspaceSplit.classList.remove('max-left');
-    setTimeout(() => { try { fitAddon.fit(); } catch (_) {} }, 30);
+  el.setFontSize.addEventListener('change', () => {
+    const px = parseInt(el.setFontSize.value, 10) || 13;
+    state.settings.fontSize = px;
+    editorView.dispatch({ effects: fontSizeCompartment.reconfigure(makeFontSizeExtension(px)) });
+    persistSettings();
   });
 
-  // Split Gutter Drag Resizer
+  el.setWordWrap.addEventListener('change', () => {
+    state.settings.wordWrap = el.setWordWrap.checked;
+    editorView.dispatch({
+      effects: wrapCompartment.reconfigure(state.settings.wordWrap ? EditorView.lineWrapping : []),
+    });
+    persistSettings();
+  });
+
+  el.setReleaseMode.addEventListener('change', () => {
+    state.settings.releaseMode = el.setReleaseMode.checked;
+    persistSettings();
+    if (state.project) {
+      state.project.discConfig = Object.assign({}, state.project.discConfig, {
+        release: state.settings.releaseMode,
+      });
+      scheduleAutosave();
+      inspectorCtrl.render();
+    }
+  });
+
+  el.setDefaultMedia.addEventListener('change', () => {
+    state.settings.defaultMedia = el.setDefaultMedia.value;
+    persistSettings();
+    if (state.project) {
+      state.project.discConfig = Object.assign({}, state.project.discConfig, {
+        mediaType: state.settings.defaultMedia,
+      });
+      scheduleAutosave();
+      isoStudioCtrl.render();
+    }
+  });
+
+  el.setPackPak.addEventListener('change', () => {
+    state.settings.packPak = el.setPackPak.checked;
+    persistSettings();
+    if (state.project) {
+      state.project.discConfig = Object.assign({}, state.project.discConfig, {
+        loose: !state.settings.packPak,
+      });
+      scheduleAutosave();
+      isoStudioCtrl.render();
+    }
+  });
+
+  el.setAutoLogModal.addEventListener('change', () => {
+    state.settings.autoOpenLogs = el.setAutoLogModal.checked;
+    persistSettings();
+  });
+
+  el.btnCleanReset.addEventListener('click', async () => {
+    if (!state.cleanResetArmed) {
+      state.cleanResetArmed = true;
+      el.btnCleanReset.classList.add('confirming');
+      if (el.btnCleanResetLabel) el.btnCleanResetLabel.textContent = 'Click Again to Confirm Reset';
+      state.cleanResetTimer = setTimeout(() => disarmCleanResetButton(), 4500);
+      return;
+    }
+    await performCleanResetAndReload();
+  });
+
+  // CC0 Library Modal
+  el.cc0Close.addEventListener('click', () => el.cc0Modal.classList.add('hidden'));
+  el.cc0Search.addEventListener('input', () => {
+    state.cc0Query = el.cc0Search.value;
+    renderCc0Modal();
+  });
+
+  // Split Gutter Drag Resizer (double-click resets 48fr/52fr)
   let gutterDragging = false;
   el.splitGutter.addEventListener('pointerdown', (e) => {
+    if (state.focusMode !== 'none') return;
     gutterDragging = true;
     el.splitGutter.setPointerCapture(e.pointerId);
   });
   el.splitGutter.addEventListener('pointermove', (e) => {
     if (!gutterDragging) return;
     const rect = el.workspaceSplit.getBoundingClientRect();
-    const pct = Math.max(25, Math.min(75, ((e.clientX - rect.left) / rect.width) * 100));
-    el.workspaceSplit.style.gridTemplateColumns = `${pct}% 8px minmax(0, 1fr)`;
+    const pct = Math.max(25, Math.min(72, ((e.clientX - rect.left) / rect.width) * 100));
+    el.workspaceSplit.style.gridTemplateColumns = `${pct}% 10px minmax(0, 1fr)`;
   });
   el.splitGutter.addEventListener('pointerup', () => {
     gutterDragging = false;
+    try { fitAddon.fit(); } catch (_) {}
+  });
+  el.splitGutter.addEventListener('dblclick', () => {
+    el.workspaceSplit.style.gridTemplateColumns = '';
     try { fitAddon.fit(); } catch (_) {}
   });
 
@@ -1559,16 +2432,28 @@ function wireUiEvents() {
     dragDepth = 0;
     document.body.classList.remove('studio-drag-active');
     if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      await importUploadedFiles(e.dataTransfer.files);
+      await handleDroppedFiles(e.dataTransfer.files);
     }
   });
 
+  // Escape closes open modals first, otherwise exits Focus Mode
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
-      el.examplesModal.classList.add('hidden');
-      el.cc0Modal.classList.add('hidden');
+      const anyModalOpen =
+        !el.compilerLogModal.classList.contains('hidden') ||
+        !el.settingsModal.classList.contains('hidden') ||
+        !el.cc0Modal.classList.contains('hidden');
+      if (anyModalOpen) {
+        el.compilerLogModal.classList.add('hidden');
+        el.settingsModal.classList.add('hidden');
+        el.cc0Modal.classList.add('hidden');
+        disarmCleanResetButton();
+      } else if (state.focusMode !== 'none') {
+        setFocusMode('none');
+      }
     }
   });
+
   window.addEventListener('resize', () => {
     if (state.activeRightPanel === 'terminal') {
       try { fitAddon.fit(); } catch (_) {}
@@ -1577,30 +2462,10 @@ function wireUiEvents() {
 }
 
 async function bootStudioUi() {
+  renderLoadTabShell();
   wireUiEvents();
 
-  // 1. Check `#v1=` shared URL workspace first
-  if (location.hash && location.hash.length > 4) {
-    try {
-      const shared = await decodeWorkspaceFromHash(location.hash);
-      if (shared && shared.files) {
-        const proj = {
-          id: `shared_${Date.now().toString(36)}`,
-          name: shared.name || 'Shared PS2 Workspace',
-          entry: shared.entry || 'main.cr',
-          exampleId: null,
-          mountedExtras: false,
-          discConfig: { mediaType: 'auto', loose: false, release: false },
-          textFiles: shared.files,
-          binaryFiles: {},
-        };
-        await activateProject(proj);
-        return;
-      }
-    } catch (_) {}
-  }
-
-  // 1.5 Check if launched locally via `citrine editor <project_dir>`
+  // 1. Check if launched locally via `citrine editor <project_dir>`
   try {
     const lpResp = await fetch('./api/local-project', { cache: 'no-store', credentials: 'same-origin' });
     if (lpResp.ok) {
@@ -1613,7 +2478,7 @@ async function bootStudioUi() {
             url: `./api/local-project/file?path=${encodeURIComponent(b.path)}`,
           };
         }
-        const localProj = {
+        await activateProject({
           id: lp.id || 'local_project',
           name: lp.name || 'Local PS2 Project',
           entry: lp.entry || 'main.cr',
@@ -1621,35 +2486,38 @@ async function bootStudioUi() {
           mountedExtras: false,
           localDiskMounted: true,
           localRootPath: lp.root_path || '',
-          discConfig: { mediaType: 'auto', loose: false, release: false },
+          discConfig: buildDefaultDiscConfig(),
           textFiles: Object.assign({}, lp.textFiles || {}),
           binaryFiles,
-        };
-        await activateProject(localProj);
+        });
         return;
       }
     }
-  } catch (_) {
-    // Static hosting (GitHub Pages / file bundle) — no `/api/local-project` endpoint
-  }
+  } catch (_) {}
 
-  // 2. Restore previously active IndexedDB project or seed `01_hello_world`
-  state.projects = await listProjects();
-  const savedId = localStorage.getItem(ACTIVE_PROJECT_KEY);
-  if (savedId) {
-    const savedRec = await loadProjectRecord(savedId);
-    if (savedRec) {
-      await activateProject(savedRec);
-      return;
-    }
-  }
-  if (state.projects.length > 0) {
-    await activateProject(state.projects[0]);
+  // 2. Restore active single-workspace record from IndexedDB
+  const activeRec = await loadProjectRecord(WORKSPACE_ID);
+  if (activeRec) {
+    await activateProject(activeRec);
     return;
   }
 
-  const defaultEx = CITRINE_EXAMPLES[0];
-  await activateProject(createProjectFromExample(defaultEx));
+  // 3. One-time migration from legacy multi-project key if present
+  try {
+    const legacyId = localStorage.getItem(LEGACY_ACTIVE_KEY);
+    if (legacyId) {
+      const legacyRec = await loadProjectRecord(legacyId);
+      localStorage.removeItem(LEGACY_ACTIVE_KEY);
+      if (legacyRec) {
+        legacyRec.id = WORKSPACE_ID;
+        await activateProject(legacyRec);
+        return;
+      }
+    }
+  } catch (_) {}
+
+  // 4. Default to `01_hello_world`
+  await activateProject(createProjectFromExample(CITRINE_EXAMPLES[0]));
 }
 
 // Expose deterministic automation & inspection handle for headless browser E2E specs
@@ -1674,8 +2542,14 @@ window.__citrineStudio = {
     cliRunning: state.cliRunning,
     projectId: state.project ? state.project.id : null,
     projectName: state.project ? state.project.name : null,
+    exampleId: state.project ? state.project.exampleId : null,
     activeFile: state.activeFile,
+    openEditorTabs: state.openTabs.slice(),
     activeRightPanel: state.activeRightPanel,
+    focusMode: state.focusMode,
+    sourceCodeFiles: listSourceCodeFiles(),
+    gameAssetsCount: listAllGameAssets().filter((a) => !a.isCache).length,
+    gameAssetPaths: listAllGameAssets().filter((a) => !a.isCache).map((a) => a.path),
     textFileNames: state.project ? Object.keys(state.project.textFiles).sort() : [],
     binaryFileNames: state.project ? Object.keys(state.project.binaryFiles).sort() : [],
     examplesCount: CITRINE_EXAMPLES.length,
@@ -1683,23 +2557,37 @@ window.__citrineStudio = {
     lastIsoBytes: state.lastIsoResult ? state.lastIsoResult.iso_bytes : 0,
     lastIsoSectors: state.lastIsoResult ? state.lastIsoResult.total_sectors : 0,
     lastCompileOk: Boolean(inspectorCtrl.lastReport && inspectorCtrl.lastReport.ok),
+    compilerLogsCount: state.buildLogs.length,
+    settings: Object.assign({}, state.settings),
   }),
   getEditorCode: () => editorView.state.doc.toString(),
   setEditorCode: (code) => {
     setEditorDocument(state.activeFile, code);
-    if (state.project) {
+    if (state.project && isCodeEditorFile(state.activeFile)) {
       state.project.textFiles[state.activeFile] = code;
       scheduleAutosave();
     }
   },
+  createFile: (relPath, content = null) => createNewSourceFile(relPath, content),
   getProjectTextFile: (rel) => (state.project ? state.project.textFiles[rel] : undefined),
   getTerminalText: () => terminalLogRing,
+  getCompilerLogs: () => state.buildLogs.slice(),
+  openCompilerLogs: () => openCompilerLogModal(),
   sendPtyInput: (txt) => pushPtyInput(txt),
   compile: () => compileCurrentWorkspace(),
   buildIso: (autoDl = false) => buildAndDownloadIso(autoDl),
   format: () => formatCurrentEditorFile(),
   runCli: (cmd) => runCitrineCliCommand(cmd),
   switchPanel: (p) => switchRightPanel(p),
+  setFocusMode: (m) => setFocusMode(m),
+  getFocusMode: () => state.focusMode,
+  loadExample: (id) => loadExampleIntoWorkspace(id),
+  createProjectZipBlob: async () => {
+    const allFiles = await materializeFullWorkspaceMap();
+    return await createProjectZipBlob(allFiles);
+  },
+  loadProjectZipFile: (file) => loadProjectFromZipFile(file),
+  cleanReset: () => performCleanResetAndReload(),
   openFile: (rel) => openFileInStudio(rel),
   getCursorLine: () => editorView.state.doc.lineAt(editorView.state.selection.main.head).number,
   openDocs: async (scope = 'game', targetId = null) => {
@@ -1711,6 +2599,7 @@ window.__citrineStudio = {
   getDocsState: () => ({
     scope: docsCtrl.scope,
     selectedId: docsCtrl.selectedId,
+    navCollapsed: docsCtrl.navCollapsed,
     gameTypesCount: docsCtrl.gameDocs && docsCtrl.gameDocs.types ? docsCtrl.gameDocs.types.length : 0,
     gameTypeNames: docsCtrl.gameDocs && docsCtrl.gameDocs.types ? docsCtrl.gameDocs.types.map((t) => t.full_name) : [],
     gamePagesCount: docsCtrl.gameDocs && docsCtrl.gameDocs.pages ? docsCtrl.gameDocs.pages.length : 0,

@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>CITRINE STUDIO // SOL.VIN — In-Browser PlayStation 2 Web IDE, Asset Workbench &amp; ISO Builder</title>
-  <meta name="description" content="Write PlayStation 2 games in Crystal, convert 3D models, pan-Unicode fonts, textures, SPU2 audio, and CVF2 video via statically embedded FFmpeg WebAssembly, inspect MIPS R5900 + GS GIFtags, and export bootable PS2 .ISO discs 100% client-side." />
+  <title>CITRINE STUDIO // SOL.VIN — PlayStation 2 Web IDE &amp; ISO Builder</title>
+  <meta name="description" content="Write PlayStation 2 games in Crystal, manage and convert PS2 assets via statically embedded FFmpeg WebAssembly, inspect MIPS R5900 + GS GIFtags, browse live game &amp; SDK docs, and export bootable PS2 .ISO discs 100% client-side." />
   <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
   <link rel="icon" type="image/png" sizes="32x32" href="./favicon-32x32.png" />
   <link rel="icon" type="image/png" sizes="16x16" href="./favicon-16x16.png" />
@@ -16,186 +16,177 @@
       window.PaletteEngine.initHead(window.SITE_PALETTES);
     }
   </script>
+  <link rel="stylesheet" href="./vendor/fontawesome/css/fontawesome.min.css" />
+  <link rel="stylesheet" href="./vendor/fontawesome/css/solid.min.css" />
+  <link rel="stylesheet" href="./vendor/fontawesome/css/regular.min.css" />
   <link rel="stylesheet" href="./vendor/xterm.css" />
   <link rel="stylesheet" href="./styles/wavellite.css" />
   <link rel="stylesheet" href="./styles/studio.css" />
 </head>
 <body>
   <div class="terminal-container" id="top">
-    <!-- Canonical SOL.VIN Terminal Header -->
-    <header class="terminal-header">
+    <!-- Compact SOL.VIN Brand Header -->
+    <header class="terminal-header studio-compact-header">
       <div class="terminal-header-top">
         <div class="header-left-container">
           <div id="header-cube-app" title="Spinning 3D Isometric Cube (Left-click: Fast Spin | Right-click: Center)"></div>
         </div>
 
         <div class="header-center-brand">
-          <a href="https://sol.vin" class="terminal-logo-link" title="[ SOL.VIN HOME ]" aria-label="[ SOL.VIN HOME ]">
+          <a href="https://sol.vin" class="terminal-logo-link" title="SOL.VIN Home" aria-label="SOL.VIN Home">
             <div class="terminal-logo" role="img" aria-label="SOL.VIN Logo"></div>
           </a>
           <div class="wavellite-brand-line">
-            <svg class="project-icon-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><path fill="currentColor" d="M116.7 33.8c4.5-6.1 11.7-9.8 19.3-9.8l240 0c7.6 0 14.8 3.6 19.3 9.8l112 152c6.8 9.2 6.1 21.9-1.5 30.4l-232 256c-4.5 5-11 7.9-17.8 7.9s-13.2-2.9-17.8-7.9l-232-256c-7.7-8.5-8.3-21.2-1.5-30.4l112-152z"/></svg>
-            <span>[ CITRINE STUDIO // PLAYSTATION 2 WEBASSEMBLY IDE &amp; ISO MASTERING ]</span>
+            <i class="fa-regular fa-gem"></i>
+            <span>CITRINE STUDIO // PLAYSTATION 2 WEBASSEMBLY IDE</span>
           </div>
         </div>
 
         <div class="header-right-controls">
           <div id="header-menu-content" class="header-menu-content">
-            <button
-              id="palette-swap-btn"
-              class="palette-swap-btn"
-              type="button"
-              aria-label="Swap Color Palette"
-              title="Left-click: Next | Right-click: Prev | Left Hold: Palette Selection Menu | Right Hold: Reset Default"
-            >
-              [ PALETTE: <span id="palette-color-preview" class="palette-color-preview">●</span><span id="palette-name-label">Warm Paper (Default)</span> ]
-            </button>
-
             <div class="header-download-links">
-              <button type="button" id="btn-palette-catalog" class="export-btn" title="Open SOL.VIN 102-Palette Catalog">
-                <span>[ PALETTES ]</span>
+              <button
+                id="palette-swap-btn"
+                class="palette-swap-btn"
+                type="button"
+                aria-label="Swap Color Palette"
+                title="Left-click: Next Palette | Right-click: Previous | Hold: 102-Palette Catalog"
+              >
+                <i class="fa-solid fa-palette"></i>
+                <span id="palette-color-preview" class="palette-color-preview">●</span>
+                <span id="palette-name-label">Warm Paper</span>
               </button>
-              <button type="button" id="btn-header-docs" class="export-btn" title="Open Unified Citrine SDK &amp; Current Game Documentation Viewer">
-                <span>[ DOCS ]</span>
-              </button>
-              <a href="https://github.com/sol-vin/citrine" target="_blank" rel="noopener" class="export-btn" title="Citrine GitHub Repository">
-                <span>[ GITHUB ]</span>
+              <a href="https://github.com/sol-vin/citrine" target="_blank" rel="noopener" class="export-btn icon-only-btn" title="Citrine GitHub Repository" aria-label="Citrine GitHub Repository">
+                <i class="fa-solid fa-code-branch"></i>
               </a>
             </div>
           </div>
         </div>
       </div>
-
-      <div class="terminal-subtitle">
-        <span id="header-terminal-cmd" class="terminal-prompt">citrine iso main.cr -o game.iso --target=mips64r5900el-ps2-elf</span>
-        <span class="header-build-info">
-          <span id="studio-version-label">Citrine PS2 SDK • Embedded FFmpeg 7.1.1 • In-Browser WebAssembly</span>
-          <span id="status-pill" class="header-status-badge status-booting">
-            [ <span class="status-dot"></span><span id="status-text">Booting Citrine WASM…</span> ]
-          </span>
-        </span>
-      </div>
     </header>
 
-    <!-- Primary Studio Command Bar -->
-    <nav class="nav-bar-container command-bar-container" aria-label="Citrine Studio Controls">
+    <!-- Streamlined Primary Action Bar (Only Core Actions Visible) -->
+    <nav class="nav-bar-container command-bar-container studio-action-nav" aria-label="Citrine Studio Primary Controls">
       <div class="command-toolbar studio-toolbar-wrap">
         <div class="command-toolbar-group">
-          <div class="solvin-select-wrap" title="Switch Persistent Browser Project (IndexedDB + OPFS)">
-            <select id="sel-projects" class="select-control" aria-label="Select Project"></select>
+          <div class="active-project-pill" id="active-project-pill" title="Active workspace (use the Load tab to switch examples or upload a .zip)">
+            <i class="fa-solid fa-gamepad"></i>
+            <span id="project-title-banner">01 · Hello PlayStation 2</span>
           </div>
-          <button id="btn-new-project" class="export-btn" type="button" title="Create a clean PlayStation 2 project">[ + NEW ]</button>
 
-          <button id="btn-compile" class="export-btn export-btn-primary" type="button" title="Compile .cr → .cbc → MIPS R5900 BOOT.ELF &amp; Inspect (Ctrl+Enter)">
-            <span id="btn-compile-label">[ COMPILE .ELF ]</span>
+          <button id="btn-build-iso" class="export-btn export-btn-primary" type="button" title="Compile project &amp; export bootable PlayStation 2 .ISO disc (Ctrl+Shift+B)">
+            <i class="fa-solid fa-compact-disc"></i>
+            <span id="btn-iso-label">Build .ISO</span>
           </button>
 
-          <button id="btn-build-iso" class="export-btn export-btn-primary" type="button" title="Master &amp; Download Bootable PlayStation 2 .ISO Disc (Ctrl+Shift+B)">
-            <span id="btn-iso-label">[ BUILD &amp; EXPORT PS2 .ISO ]</span>
+          <button id="btn-export-zip" class="export-btn" type="button" title="Export workspace (Crystal sources, assets &amp; CREDITS.txt) as .zip">
+            <i class="fa-solid fa-file-zipper"></i>
+            <span>Export .ZIP</span>
           </button>
 
-          <button id="btn-format" class="export-btn" type="button" title="Format current Crystal file (Ctrl+Shift+F)">
-            <span>[ FORMAT ]</span>
-          </button>
-
-          <button id="btn-save-local" class="export-btn hidden" type="button" title="Write workspace files back to the local directory mounted by citrine editor">
-            <span id="btn-save-local-label">[ SAVE TO DISK ]</span>
+          <button id="btn-save-local" class="export-btn hidden" type="button" title="Save modified source files back to the local folder mounted by citrine editor">
+            <i class="fa-solid fa-floppy-disk"></i>
+            <span id="btn-save-local-label">Save to Disk</span>
           </button>
         </div>
 
         <div class="command-toolbar-group">
-          <button id="btn-examples-modal" class="export-btn" type="button" title="Browse All 24 Self-Contained Citrine PS2 SDK Examples">
-            <span id="btn-examples-label">[ EXAMPLES (24) ]</span>
+          <button id="btn-compiler-log" class="export-btn compiler-status-btn status-booting" type="button" title="Open live Compiler &amp; Asset Packer Logs">
+            <i id="status-icon" class="fa-solid fa-circle-notch fa-spin"></i>
+            <span id="status-text" class="status-text-truncate">Booting Citrine WASM…</span>
+            <span id="compiler-log-badge" class="log-count-pill">Logs</span>
           </button>
 
-          <button id="btn-mount-extras" class="export-btn hidden" type="button" title="Fetch &amp; Mount Full Album / Extra Showcase Assets into Project">
-            <span id="btn-mount-extras-label">[ + MOUNT FULL PACK ]</span>
-          </button>
-
-          <button id="btn-cc0-modal" class="export-btn" type="button" title="Import Verified CC0-1.0 Public Domain 3D Models, Fonts, Textures, SFX &amp; Music (with Auto-Credits)">
-            <span>[ + CC0 ASSET LIBRARY ]</span>
-          </button>
-
-          <button id="btn-export-zip" class="export-btn" type="button" title="Export entire project (source, assets &amp; CREDITS.txt) as .zip">
-            <span>[ .ZIP ]</span>
-          </button>
-
-          <button id="btn-share" class="export-btn" type="button" title="Encode source workspace into shareable #v1= URL">
-            <span id="btn-share-label">[ SHARE ]</span>
+          <button id="btn-settings" class="export-btn" type="button" title="Studio Settings &amp; Clean Reset">
+            <i class="fa-solid fa-gear"></i>
+            <span>Settings</span>
           </button>
         </div>
       </div>
     </nav>
 
-    <!-- Dual Retro Terminal-Window Split Workspace -->
+    <!-- Dual Split Workspace (Supports Focus Mode on Left Editor & Every Right Tab) -->
     <main id="workspace-split" class="workspace-split">
-      <!-- Left Window: Workspace Tree Explorer + Multi-File CodeMirror 6 Editor -->
-      <section id="editor-window" class="terminal-window pane editor-pane" aria-label="Citrine Workspace &amp; Crystal Editor">
+      <!-- Left Window: Crystal / Text Source Code Editor ONLY -->
+      <section id="editor-window" class="terminal-window pane editor-pane" aria-label="Crystal &amp; Text Editor">
         <div class="window-header">
           <h1 class="window-title">
-            WORKSPACE // <span id="project-title-banner">01_hello_world</span> // Crystal Source &amp; PS2 Assets
+            <i class="fa-solid fa-file-code"></i>
+            <span>EDITOR //</span>
+            <span id="active-file-banner">main.cr</span>
           </h1>
           <div class="window-controls">
-            <button type="button" id="btn-toggle-explorer" class="export-btn mini-btn" title="Toggle Project File Tree">[ TREE ]</button>
-            <button type="button" id="btn-max-editor" class="export-btn mini-btn" title="Maximize Editor Pane">[ MAX ]</button>
+            <button id="btn-format" class="export-btn mini-btn icon-btn" type="button" title="Format current Crystal file (Ctrl+Shift+F)">
+              <i class="fa-solid fa-wand-magic-sparkles"></i>
+              <span>Format</span>
+            </button>
+            <button type="button" id="btn-focus-editor" class="export-btn mini-btn icon-btn" title="Toggle Text Editor Focus Mode (Esc to exit)" aria-label="Toggle Text Editor Focus Mode">
+              <i class="fa-solid fa-expand"></i>
+            </button>
           </div>
         </div>
 
-        <div class="pane-header">
-          <div id="file-tabs" class="file-tabs" role="tablist"></div>
-          <div class="pane-tools">
-            <button id="btn-add-file" class="export-btn tab-add-btn" type="button" title="Create new .cr / .txt file in workspace">[ + FILE ]</button>
-            <label class="export-btn tab-add-btn wb-file-btn" title="Upload images, 3D models, fonts, audio, video, or .zip into workspace">
-              [ + UPLOAD ]
-              <input id="inp-upload-files" type="file" multiple class="hidden" />
-            </label>
-          </div>
+        <div class="pane-header editor-tabs-bar">
+          <div id="file-tabs" class="file-tabs" role="tablist" aria-label="Open Crystal and Text Files"></div>
         </div>
 
-        <div id="editor-body-split" class="editor-body-split">
-          <aside class="explorer-sidebar" aria-label="Project File Explorer">
-            <div class="explorer-header">
-              <span>FILES &amp; ASSETS</span>
-              <div class="explorer-actions">
-                <button type="button" id="btn-tree-cc0" class="export-btn mini-btn" title="Add CC0 Public Domain Asset">+CC0</button>
-              </div>
-            </div>
-            <div id="explorer-tree" class="explorer-tree"></div>
-            <div class="explorer-drop-hint">Drop files / .zip anywhere</div>
-          </aside>
-
-          <div class="editor-code-col">
-            <div id="editor-mount" class="editor-mount"></div>
-          </div>
+        <div class="editor-code-col">
+          <div id="editor-mount" class="editor-mount"></div>
         </div>
 
         <footer class="pane-footer">
           <span id="cursor-pos">Ln 1, Col 1</span>
-          <span id="entry-indicator">Entry: main.cr</span>
-          <span class="shortcut-hint">[ CTRL+ENTER: COMPILE .ELF | CTRL+SHIFT+B: BUILD .ISO | CTRL+SHIFT+F: FORMAT ]</span>
+          <span id="entry-indicator" title="Entry file compiled into BOOT.ELF (change in Files tab)">Entry: main.cr</span>
+          <span class="shortcut-hint" title="Keyboard shortcuts">Ctrl+Enter: Compile • Ctrl+Shift+B: .ISO • Ctrl+Shift+F: Format</span>
         </footer>
       </section>
 
-      <div id="split-gutter" class="split-gutter" role="separator" aria-orientation="vertical" tabindex="0" title="Drag to resize editor and workbench windows"></div>
+      <div id="split-gutter" class="split-gutter" role="separator" aria-orientation="vertical" tabindex="0" title="Drag to resize editor and tools panes (double-click to reset 50/50)"></div>
 
-      <!-- Right Window: 5 Dedicated PlayStation 2 Production Tabs -->
-      <section id="output-window" class="terminal-window pane output-pane" aria-label="PS2 Asset Workbench, ISO Studio, Docs Viewer, R5900 Inspector and Terminal">
+      <!-- Right Window: Categorized Project, Asset, Build, ISO, Docs, Load & Terminal Tabs -->
+      <section id="output-window" class="terminal-window pane output-pane" aria-label="Project Tools, Assets, Compiler, Disc ISO, Docs, Load and Terminal">
         <div class="window-header">
-          <h1 class="window-title">
-            EMOTION ENGINE // Inspector, Asset Workbench, Optical Disc, Docs &amp; PTY
+          <h1 id="right-pane-heading" class="window-title">
+            <i class="fa-solid fa-folder-tree"></i>
+            <span>FILES // Source Tree</span>
           </h1>
           <div class="window-controls">
-            <button type="button" id="btn-max-output" class="export-btn mini-btn" title="Maximize Workbench Pane">[ MAX ]</button>
+            <button type="button" id="btn-focus-output" class="export-btn mini-btn icon-btn" title="Toggle Focus Mode for active tab (double-click any tab or press Esc to exit)" aria-label="Toggle Right Tab Focus Mode">
+              <i class="fa-solid fa-expand"></i>
+            </button>
           </div>
         </div>
 
-        <div class="pane-header">
+        <div class="pane-header right-tabs-header">
           <div id="studio-panel-tabs" class="panel-tabs" role="tablist">
-            <button class="panel-tab active" data-panel="inspector" role="tab" type="button" title="ELF32, MIPS R5900 + MMI Disassembly, 16 KB SPRAM &amp; GS GIFtags">[ INSPECTOR · R5900 ]</button>
-            <button class="panel-tab" data-panel="workbench" role="tab" type="button" title="Visual PlayStation 2 Asset Workbench (.cbt / .cbm / .cbf / .vag / .cas / .cvf)">[ WORKBENCH ]</button>
-            <button class="panel-tab" data-panel="iso" role="tab" type="button" title="ISO9660 / UDF 1.02 Optical Disc Mastering &amp; LBA Sector Map">[ DISC &amp; ISO ]</button>
-            <button class="panel-tab" data-panel="docs" role="tab" type="button" title="Unified Citrine SDK &amp; Current Game Documentation Viewer">[ DOCS ]</button>
-            <button class="panel-tab" data-panel="terminal" role="tab" type="button" title="Interactive Citrine CLI &amp; Opal TUI Virtual PTY">[ TERMINAL ]</button>
+            <button class="panel-tab active" data-panel="files" role="tab" type="button" title="Files — Hierarchical source code tree, create/rename files &amp; upload source (double-click to focus)">
+              <i class="fa-solid fa-folder-tree"></i>
+              <span>Files</span>
+            </button>
+            <button class="panel-tab" data-panel="assets" role="tab" type="button" title="Assets — Browse all game assets, preview 3D/textures/fonts/audio/video, convert formats &amp; import CC0 assets (double-click to focus)">
+              <i class="fa-solid fa-cubes"></i>
+              <span>Assets</span>
+            </button>
+            <button class="panel-tab" data-panel="compile" role="tab" type="button" title="Compile — Build BOOT.ELF, inspect MIPS R5900 disassembly, 16 KB SPRAM budgets &amp; GS GIFtags (double-click to focus)">
+              <i class="fa-solid fa-microchip"></i>
+              <span>Compile</span>
+            </button>
+            <button class="panel-tab" data-panel="iso" role="tab" type="button" title="Disc &amp; ISO — Configure CD/DVD optical layout, inspect LBA sectors &amp; download bootable PS2 .ISO (double-click to focus)">
+              <i class="fa-solid fa-compact-disc"></i>
+              <span>Disc &amp; ISO</span>
+            </button>
+            <button class="panel-tab" data-panel="docs" role="tab" type="button" title="Docs — Live documentation for your active game &amp; Citrine PS2 SDK guides/API (double-click to focus)">
+              <i class="fa-solid fa-book"></i>
+              <span>Docs</span>
+            </button>
+            <button class="panel-tab" data-panel="load" role="tab" type="button" title="Load — Open any of the 24 PS2 SDK examples, upload a project .ZIP, or start a blank game (double-click to focus)">
+              <i class="fa-solid fa-folder-open"></i>
+              <span>Load</span>
+            </button>
+            <button class="panel-tab" data-panel="terminal" role="tab" type="button" title="Terminal — Interactive Citrine CLI &amp; Opal TUI virtual PTY (double-click to focus)">
+              <i class="fa-solid fa-terminal"></i>
+              <span>Terminal</span>
+            </button>
           </div>
         </div>
 
@@ -209,74 +200,209 @@
           </div>
         </div>
 
-        <!-- Tab 1: Hardware Inspector (SPRAM / RDRAM / R5900 / .cbc / ELF32 / GIFtag) -->
-        <div id="panel-inspector" class="panel-body active"></div>
+        <!-- Tab 1: Files (Hierarchical Crystal & Text Source Tree + New/Upload Source) -->
+        <div id="panel-files" class="panel-body active"></div>
 
-        <!-- Tab 2: Visual PS2 Asset Workbench (.cbt / .cbm / .cbf / .vag+.cas / .cvf) -->
-        <div id="panel-workbench" class="panel-body hidden"></div>
+        <!-- Tab 2: Assets (All Game Assets Browser + Converter + Previewer + CC0 Library) -->
+        <div id="panel-assets" class="panel-body hidden"></div>
 
-        <!-- Tab 3: Disc & ISO9660 / UDF 1.02 Studio -->
+        <!-- Tab 3: Compile (Compile BOOT.ELF + SPRAM/RDRAM Gauges + R5900/CBC/ELF/GIF Inspector) -->
+        <div id="panel-compile" class="panel-body hidden"></div>
+
+        <!-- Tab 4: Disc & ISO (Clean Compact LBA Layout + DISC.TOC + PS2 .ISO Mastering) -->
         <div id="panel-iso" class="panel-body hidden"></div>
 
-        <!-- Tab 4: Unified Citrine SDK & Live Current Game Docs Viewer -->
+        <!-- Tab 5: Docs (Responsive Narrow-Friendly Current Game Docs + Citrine SDK Guides & API) -->
         <div id="panel-docs" class="panel-body hidden"></div>
 
-        <!-- Tab 5: Interactive xterm.js Citrine CLI & Opal TUI Virtual PTY -->
+        <!-- Tab 6: Load (Examples Catalog + Upload Project .ZIP + New Blank Project) -->
+        <div id="panel-load" class="panel-body hidden"></div>
+
+        <!-- Tab 7: Terminal (Interactive xterm.js Citrine CLI & Opal TUI Virtual PTY) -->
         <div id="panel-terminal" class="panel-body panel-terminal-body hidden">
-          <div class="pty-quick-bar">
-            <span>QUICK CLI:</span>
-            <button type="button" class="export-btn mini-btn" data-cli-cmd="help">[ citrine help ]</button>
-            <button type="button" class="export-btn mini-btn" data-cli-cmd="ui">[ citrine ui (Opal TUI) ]</button>
-            <button type="button" class="export-btn mini-btn" data-cli-cmd="compile main.cr">[ compile ]</button>
-            <button type="button" class="export-btn mini-btn" data-cli-cmd="inspect main.cr --gif --disasm main --count 24">[ inspect --disasm ]</button>
-            <button type="button" class="export-btn mini-btn" data-cli-cmd="iso main.cr -o game.iso --map">[ iso --map ]</button>
-            <button type="button" id="btn-clear-term" class="export-btn mini-btn">[ CLEAR ]</button>
+          <div class="subtab-bar">
+            <div class="pty-quick-pills">
+              <button type="button" class="export-btn mini-btn" data-cli-cmd="help" title="Show Citrine CLI commands">help</button>
+              <button type="button" class="export-btn mini-btn" data-cli-cmd="ui" title="Launch interactive full-screen Opal TUI dashboard">ui (TUI)</button>
+              <button type="button" class="export-btn mini-btn" data-cli-cmd="compile main.cr" title="Compile entry file to Citrine bytecode">compile</button>
+              <button type="button" class="export-btn mini-btn" data-cli-cmd="inspect main.cr --gif --disasm main --count 24" title="Disassemble R5900 &amp; GS GIF packets">inspect</button>
+              <button type="button" class="export-btn mini-btn" data-cli-cmd="iso main.cr -o game.iso --map" title="Master PS2 ISO &amp; print LBA map">iso --map</button>
+              <button type="button" id="btn-clear-term" class="export-btn mini-btn" title="Clear terminal output"><i class="fa-solid fa-eraser"></i></button>
+            </div>
+            <button type="button" class="export-btn mini-btn icon-btn" data-focus-tab="terminal" title="Toggle Terminal Focus Mode">
+              <i class="fa-solid fa-expand"></i>
+            </button>
           </div>
           <div id="terminal-output" class="xterm-host" aria-label="Citrine Virtual PTY Terminal"></div>
           <form id="pty-cmd-form" class="pty-cmd-input-row">
-            <span>citrine&gt;</span>
-            <input id="pty-cmd-input" type="text" class="pty-cmd-input" placeholder="Run any citrine CLI subcommand (e.g. inspect main.cr --gif, import texture assets/logo.png, ui)…" autocomplete="off" spellcheck="false" />
-            <button type="submit" class="export-btn mini-btn mini-btn-accent">[ RUN CLI ]</button>
+            <span class="pty-prompt-label">citrine&gt;</span>
+            <input id="pty-cmd-input" type="text" class="pty-cmd-input" placeholder="Run citrine command (help, ui, inspect main.cr --gif)…" autocomplete="off" spellcheck="false" />
+            <button type="submit" class="export-btn mini-btn mini-btn-accent" title="Execute CLI command"><i class="fa-solid fa-play"></i> Run</button>
           </form>
         </div>
       </section>
     </main>
   </div>
 
-  <!-- Modal 1: All 24 SDK Examples Catalog -->
-  <div id="examples-modal-overlay" class="skill-modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="examples-modal-title">
-    <div class="terminal-window skill-modal-window examples-catalog-window">
+  <!-- Hidden Global File Inputs Triggered from Files / Assets / Load Tabs -->
+  <input id="inp-upload-source" type="file" multiple accept=".cr,.yml,.yaml,.txt,.md,.cnf,.rc,.csv,.srt" class="hidden" />
+  <input id="inp-upload-assets" type="file" multiple class="hidden" />
+  <input id="inp-upload-zip" type="file" accept=".zip" class="hidden" />
+
+  <!-- Modal 1: Live Compiler & Asset Packer Logs Modal -->
+  <div id="compiler-log-modal-overlay" class="skill-modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="compiler-log-modal-title">
+    <div class="terminal-window skill-modal-window studio-modal-lg">
       <div class="window-header window-header-flex">
-        <h1 id="examples-modal-title" class="window-title palette-modal-title">
-          EXAMPLES // All 24 PlayStation 2 SDK Examples // Fundamentals, 3D/VU1, Concurrency, Streaming &amp; Viewers
+        <h1 id="compiler-log-modal-title" class="window-title palette-modal-title">
+          <i class="fa-solid fa-terminal"></i> COMPILER &amp; ASSET PACKER LOGS
         </h1>
         <div class="window-controls">
-          <button type="button" id="examples-modal-close" class="export-btn mini-btn">[ ✕ CLOSE ]</button>
+          <button type="button" id="btn-copy-compiler-log" class="export-btn mini-btn" title="Copy full compiler log to clipboard">
+            <i class="fa-regular fa-copy"></i> Copy
+          </button>
+          <button type="button" id="btn-clear-compiler-log" class="export-btn mini-btn" title="Clear log history">
+            <i class="fa-solid fa-eraser"></i> Clear
+          </button>
+          <button type="button" id="compiler-log-modal-close" class="export-btn mini-btn" title="Close modal">
+            <i class="fa-solid fa-xmark"></i> Close
+          </button>
         </div>
       </div>
-      <div class="window-body examples-modal-body">
-        <div class="examples-top-controls">
-          <div id="examples-tier-bar" class="examples-tier-bar" role="tablist"></div>
-          <div class="examples-search-row">
-            <div class="examples-search-wrap">
-              <input id="examples-search-input" type="text" class="examples-search-input" placeholder="Search 24 PlayStation 2 examples by title, subsystem, format, or number…" autocomplete="off" />
-            </div>
+      <div class="window-body studio-modal-body">
+        <div class="compiler-info-grid">
+          <div class="compiler-info-card">
+            <span class="info-k">Status</span>
+            <strong id="log-modal-status">Booting…</strong>
+          </div>
+          <div class="compiler-info-card">
+            <span class="info-k">Current Stage</span>
+            <strong id="log-modal-stage">Initializing WebAssembly</strong>
+          </div>
+          <div class="compiler-info-card">
+            <span class="info-k">Elapsed</span>
+            <strong id="log-modal-elapsed">0.0s</strong>
+          </div>
+          <div class="compiler-info-card">
+            <span class="info-k">Toolchain</span>
+            <strong id="studio-version-label">Citrine PS2 • FFmpeg 7.1.1 WASM</strong>
           </div>
         </div>
-        <div id="examples-catalog-grid" class="cc0-grid"></div>
+        <pre id="compiler-log-pre" class="compiler-log-pre" aria-live="polite"></pre>
       </div>
     </div>
   </div>
 
-  <!-- Modal 2: Curated CC0-1.0 Public Domain Starter Asset Library (with Author Credits) -->
+  <!-- Modal 2: Studio Settings & Clean Reset Modal -->
+  <div id="settings-modal-overlay" class="skill-modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
+    <div class="terminal-window skill-modal-window studio-modal-md">
+      <div class="window-header window-header-flex">
+        <h1 id="settings-modal-title" class="window-title palette-modal-title">
+          <i class="fa-solid fa-gear"></i> CITRINE STUDIO SETTINGS
+        </h1>
+        <div class="window-controls">
+          <button type="button" id="settings-modal-close" class="export-btn mini-btn" title="Close Settings">
+            <i class="fa-solid fa-xmark"></i> Close
+          </button>
+        </div>
+      </div>
+      <div class="window-body studio-modal-body settings-body">
+        <section class="settings-section">
+          <h3 class="settings-heading"><i class="fa-solid fa-sliders"></i> Editor &amp; Appearance</h3>
+          <div class="settings-row">
+            <div>
+              <strong>Color Palette Theme</strong>
+              <p class="settings-desc">Choose from 102 SOL.VIN retro &amp; high-contrast palettes.</p>
+            </div>
+            <button type="button" id="btn-palette-catalog" class="export-btn mini-btn">
+              <i class="fa-solid fa-palette"></i> Browse Palettes
+            </button>
+          </div>
+          <div class="settings-row">
+            <div>
+              <strong>Editor Font Size</strong>
+              <p class="settings-desc">CodeMirror 6 monospace font size (px).</p>
+            </div>
+            <select id="set-font-size" class="select-control compact-select">
+              <option value="11">11 px (Compact)</option>
+              <option value="12">12 px</option>
+              <option value="13" selected>13 px (Default)</option>
+              <option value="14">14 px</option>
+              <option value="15">15 px</option>
+              <option value="16">16 px (Large)</option>
+            </select>
+          </div>
+          <div class="settings-row">
+            <div>
+              <strong>Line Wrapping</strong>
+              <p class="settings-desc">Wrap long lines inside the Crystal code editor.</p>
+            </div>
+            <label class="wb-chk"><input type="checkbox" id="set-word-wrap" /> Enable Wrap</label>
+          </div>
+        </section>
+
+        <section class="settings-section">
+          <h3 class="settings-heading"><i class="fa-solid fa-microchip"></i> Compiler &amp; Optical Disc Defaults</h3>
+          <div class="settings-row">
+            <div>
+              <strong>Release Optimization (<code>--release</code>)</strong>
+              <p class="settings-desc">Enable release bytecode optimizations &amp; omit debug symbol maps.</p>
+            </div>
+            <label class="wb-chk"><input type="checkbox" id="set-release-mode" /> Release Build</label>
+          </div>
+          <div class="settings-row">
+            <div>
+              <strong>Default Optical Disc Format</strong>
+              <p class="settings-desc">Target media for PlayStation 2 <code>.ISO</code> mastering.</p>
+            </div>
+            <select id="set-default-media" class="select-control compact-select">
+              <option value="auto" selected>Auto (CD / DVD UDF 1.02)</option>
+              <option value="cd">CD-ROM (ISO9660)</option>
+              <option value="dvd">DVD-ROM (ISO9660 + UDF 1.02)</option>
+            </select>
+          </div>
+          <div class="settings-row">
+            <div>
+              <strong>Pack Assets into <code>ASSETS.PAK</code></strong>
+              <p class="settings-desc">Bundle static assets into 2,048-byte aligned <code>CPA1</code> archives.</p>
+            </div>
+            <label class="wb-chk"><input type="checkbox" id="set-pack-pak" checked /> Pack .PAK</label>
+          </div>
+          <div class="settings-row">
+            <div>
+              <strong>Auto-Open Logs on Long Asset Packs</strong>
+              <p class="settings-desc">Automatically pop open Compiler Logs if a compile-time packer runs &gt; 2.5s.</p>
+            </div>
+            <label class="wb-chk"><input type="checkbox" id="set-auto-log-modal" /> Auto-Open Logs</label>
+          </div>
+        </section>
+
+        <section class="settings-section settings-danger-zone">
+          <h3 class="settings-heading"><i class="fa-solid fa-rotate-left"></i> Storage &amp; Clean Reset</h3>
+          <div class="settings-row">
+            <div>
+              <strong>Clean Reset Web Studio</strong>
+              <p class="settings-desc">Wipes browser IndexedDB, OPFS cached assets &amp; ISOs, WebAssembly CacheStorage, Service Workers, and saved preferences, then reloads fresh.</p>
+            </div>
+            <div class="clean-reset-actions">
+              <button type="button" id="btn-clean-reset" class="export-btn mini-btn danger-btn">
+                <i class="fa-solid fa-trash-can"></i> <span id="btn-clean-reset-label">Clean Reset</span>
+              </button>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 3: Curated CC0-1.0 Public Domain Asset Library (Opened from Assets Tab) -->
   <div id="cc0-modal-overlay" class="skill-modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="cc0-modal-title">
     <div class="terminal-window skill-modal-window examples-catalog-window">
       <div class="window-header window-header-flex">
         <h1 id="cc0-modal-title" class="window-title palette-modal-title">
-          CC0-1.0 STARTER ASSET LIBRARY // Public Domain 3D Models, Pan-Unicode Fonts, Textures, Audio &amp; Video
+          <i class="fa-solid fa-boxes-stacked"></i> CC0-1.0 PUBLIC DOMAIN ASSET LIBRARY
         </h1>
         <div class="window-controls">
-          <button type="button" id="cc0-modal-close" class="export-btn mini-btn">[ ✕ CLOSE ]</button>
+          <button type="button" id="cc0-modal-close" class="export-btn mini-btn"><i class="fa-solid fa-xmark"></i> Close</button>
         </div>
       </div>
       <div class="window-body examples-modal-body">
@@ -284,17 +410,17 @@
           <div id="cc0-cat-bar" class="examples-tier-bar" role="tablist"></div>
           <div class="examples-search-row">
             <div class="examples-search-wrap">
-              <input id="cc0-search-input" type="text" class="examples-search-input" placeholder="Filter CC0-1.0 assets by format (.glb, .obj, .fbx, .dae, .stl, .ttf, .otf, .woff, .fnt, .bdf, .png, .ogg, .wav, .webm), author, or pack…" autocomplete="off" />
+              <input id="cc0-search-input" type="text" class="examples-search-input" placeholder="Search CC0-1.0 3D models, fonts, textures, SFX &amp; music by format or author…" autocomplete="off" />
             </div>
           </div>
         </div>
-        <p class="wb-meta">Adding any asset imports it into your workspace <code>assets/</code> folder and automatically appends the original creator's attribution to <code>CREDITS.txt</code>.</p>
+        <p class="wb-meta">Importing an asset adds it to your game's <code>assets/</code> directory and records creator attribution in <code>CREDITS.txt</code>.</p>
         <div id="cc0-catalog-grid" class="cc0-grid"></div>
       </div>
     </div>
   </div>
 
-  <!-- Modal 3: Canonical SOL.VIN 102-Palette Picker -->
+  <!-- Modal 4: Canonical SOL.VIN 102-Palette Picker -->
   <div id="palette-picker-modal-overlay" class="skill-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="palette-picker-modal-title">
     <div class="terminal-window skill-modal-window palette-picker-window">
       <div class="window-header window-header-flex">
@@ -302,13 +428,13 @@
           THEME // SOL.VIN Palette Selector // 102 Color Palettes
         </h1>
         <div class="window-controls">
-          <button type="button" id="palette-picker-modal-close" class="export-btn mini-btn">[ ✕ CLOSE ]</button>
+          <button type="button" id="palette-picker-modal-close" class="export-btn mini-btn"><i class="fa-solid fa-xmark"></i> Close</button>
         </div>
       </div>
       <div class="window-body palette-modal-body">
         <div class="palette-modal-top-bar">
-          <p class="palette-modal-text">Select a theme palette from the SOL.VIN catalog to customize editor, workbench, and terminal chrome:</p>
-          <button id="palette-picker-random-btn" type="button" class="export-btn export-btn-bold-sm">[ RANDOM // Palette ]</button>
+          <p class="palette-modal-text">Select a theme palette from the SOL.VIN catalog:</p>
+          <button id="palette-picker-random-btn" type="button" class="export-btn export-btn-bold-sm"><i class="fa-solid fa-shuffle"></i> Random Palette</button>
         </div>
         <div id="palette-picker-grid"></div>
       </div>
