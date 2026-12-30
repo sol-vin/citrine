@@ -338,8 +338,26 @@ export class AssetWorkbenchController {
 
   snippetForPath(relPath, type) {
     const vfsPath = relPath.replace(/^assets\//, '');
-    switch (type) {
+    const pipeline = this.detectSourcePipeline(relPath);
+    let effType = type;
+    if (!effType || effType === 'media_probe' || effType === 'generic' || effType === 'unknown') {
+      effType = pipeline;
+    }
+    if (effType === 'audio') {
+      const audKindEl = this.detailEl ? this.detailEl.querySelector('#wb-aud-kind') : null;
+      if (audKindEl && audKindEl.value === 'vag') {
+        effType = 'vag';
+      } else if (/\.vag$/i.test(relPath)) {
+        effType = 'vag';
+      } else if (!audKindEl && /\.wav$/i.test(relPath) && !/music|album|bgm|ost/i.test(relPath)) {
+        effType = 'vag';
+      } else {
+        effType = 'cas';
+      }
+    }
+    switch (effType) {
       case 'cbt':
+      case 'source_image':
       case 'texture':
         return `tex = Citrine::Texture.load("${vfsPath}")\nCitrine.draw_texture(tex, 64, 64, Citrine::Color::WHITE)`;
       case 'cbm':
@@ -351,11 +369,14 @@ export class AssetWorkbenchController {
       case 'vag':
         return `sfx = Citrine::Sound.load("${vfsPath}")\nCitrine.play_sound(sfx)`;
       case 'cas':
-      case 'audio':
         return `music = Citrine::Music.load("${vfsPath}")\nCitrine.play_music_stream(music)`;
       case 'cvf':
+      case 'cvf1':
+      case 'cvf2':
       case 'video':
-        return `video = Citrine::Video.load("${vfsPath}")\nvideo.play`;
+        return `video = Citrine::Video.load("${vfsPath}")\nvideo.play\n# Inside your game loop:\n# video.update(Citrine.get_frame_time)\n# video.draw(0, 0, 640, 448)`;
+      case 'ccol':
+        return `require "citrine/collision3d"\nworld = Citrine::Collision3D::CollisionWorld3D.load("${vfsPath}")`;
       default:
         return `# Asset: ${relPath}`;
     }

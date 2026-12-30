@@ -155,6 +155,30 @@ module Citrine
         "Slice(UInt8)"
       when "Citrine::Channel"
         "Channel"
+      when "Citrine::Vector2"
+        "Vector2"
+      when "Citrine::Color"
+        "Color"
+      when "Rectangle", "Citrine::Rect", "Citrine::Rectangle"
+        "Rect"
+      when "Citrine::Vector3"
+        "Vector3"
+      when "Citrine::Camera3D"
+        "Camera3D"
+      when "Citrine::Texture"
+        "Texture"
+      when "Citrine::SpriteSheet"
+        "SpriteSheet"
+      when "Citrine::Font"
+        "Font"
+      when "Citrine::Sound"
+        "Sound"
+      when "Citrine::Music"
+        "Music"
+      when "Video", "Citrine::Video", "Citrine::VideoStream"
+        "VideoStream"
+      when "Citrine::Random"
+        "Random"
       when "File::Stream", "Citrine::File::Stream"
         "FileStream"
       when "Char"
@@ -470,6 +494,11 @@ module Citrine
         if full.starts_with?("Color::") || full.starts_with?("Citrine::Color::")
           return "Color"
         end
+        if full.starts_with?("Button::") || full.starts_with?("Citrine::Button::") ||
+           full.starts_with?("Port::") || full.starts_with?("Citrine::Port::") ||
+           full.starts_with?("TextAlign::") || full.starts_with?("Citrine::TextAlign::")
+          return "Int32"
+        end
         if node.names.size >= 2
           ename = node.names[0...-1].join("::")
           return ename if @enums.has_key?(ename)
@@ -780,7 +809,10 @@ module Citrine
         return "Controller" unless user_type_defines_method?(node.obj, node.name, depth)
       when "index", "=~"
         return "Int32?" unless user_type_defines_method?(node.obj, node.name, depth)
-      when "to_i", "to_i8", "to_i16", "to_i32", "to_i64", "to_u8", "to_u16", "to_u32", "to_u64", "ord", "byte_at", "bytesize", "size", "length", "count", "capacity", "arity", "pos", "address", "heap_size", "free_bytes", "unmapped_bytes", "total_bytes", "<=>", "sign"
+      when "length"
+        return "Float32" if infer_expr_type(node.obj, depth) == "Vector2"
+        return "Int32" unless user_type_defines_method?(node.obj, node.name, depth)
+      when "to_i", "to_i8", "to_i16", "to_i32", "to_i64", "to_u8", "to_u16", "to_u32", "to_u64", "ord", "byte_at", "bytesize", "size", "count", "capacity", "arity", "pos", "address", "heap_size", "free_bytes", "unmapped_bytes", "total_bytes", "<=>", "sign"
         return "Int32" unless user_type_defines_method?(node.obj, node.name, depth)
       when "call"
         rt = infer_expr_type(node.obj, depth)
@@ -795,10 +827,29 @@ module Citrine
       when "stats"
         return "GC::Stats" if obj_s == "GC" || obj_s.ends_with?("::GC")
         return "Int32" unless user_type_defines_method?(node.obj, node.name, depth)
-      when "==", "!=", "<", "<=", ">", ">=", "===", "!", "nil?", "empty?", "includes?", "has_key?", "any?", "all?", "none?", "excludes_end?", "even?", "odd?", "zero?", "positive?", "negative?", "ascii_number?", "ascii_letter?", "ascii_whitespace?", "starts_with?", "ends_with?", "matches?", "button_down?", "button_pressed?", "button_released?", "is_pressed?", "is_down?", "is_released?", "window_open?"
+      when "==", "!=", "<", "<=", ">", ">=", "===", "!", "nil?", "empty?", "includes?", "has_key?", "any?", "all?", "none?", "excludes_end?", "even?", "odd?", "zero?", "positive?", "negative?", "ascii_number?", "ascii_letter?", "ascii_whitespace?", "starts_with?", "ends_with?", "matches?", "button_down?", "button_pressed?", "button_released?", "is_pressed?", "is_down?", "is_released?", "window_open?", "window_should_close?"
         return "Bool"
-      when "sin", "cos", "tan", "sqrt", "atan2", "hypot"
+      when "sin", "cos", "tan", "sqrt", "atan2", "hypot",
+           "get_frame_time", "delta_time", "sound_duration"
         return "Float32"
+      when "get_fps", "get_screen_width", "screen_width", "get_screen_height", "screen_height", "get_video_mode", "video_mode"
+        return "Int32"
+      when "load_music_stream"
+        return "Music"
+      when "hex", "from_hex"
+        if obj_s == "Color" || obj_s == "Citrine::Color"
+          return "Color"
+        end
+      when "fade", "with_alpha", "alpha"
+        if obj_s == "Color" || obj_s == "Citrine::Color"
+          return "Color"
+        end
+        rt_c = infer_expr_type(node.obj, depth)
+        return "Color" if rt_c == "Color" || rt_c == "Citrine::Color"
+      when "zero", "one"
+        if obj_s == "Vector2" || obj_s == "Citrine::Vector2"
+          return "Vector2"
+        end
       when "**"
         lt = infer_expr_type(node.obj, depth)
         rt = infer_expr_type(node.args.first?, depth)
@@ -944,6 +995,9 @@ module Citrine
         end
         lt = infer_expr_type(node.obj, depth)
         rt = infer_expr_type(node.args.first?, depth)
+        if lt == "Vector2"
+          return "Vector2"
+        end
         if node.name == "+" && (is_string_type?(lt) || is_string_type?(rt))
           return "String"
         end
@@ -983,6 +1037,10 @@ module Citrine
           case node.name
           when "r", "g", "b", "a" then return "UInt8"
           when "to_u32"           then return "UInt32"
+          end
+        elsif clean_rt == "Vector2"
+          case node.name
+          when "x", "y", "dot", "length", "length_squared" then return "Float32"
           end
         end
         base_cls = clean_rt.split("(").first

@@ -887,9 +887,4 @@ module Citrine
       font.draw(text, tx.to_i32, ty.to_i32, eff_sz, col)
     end
   end
-
-  # Renders text using a `Font` loaded from `.cbf` (`CBF1`) at `(x, y)` with `size` and `color`.
-  def self.draw_text_ex(font : Font, text : String, x : Number, y : Number, size : Number = 16, color : Color = Color::White) : Nil
-    font.draw(text, x.to_i32, y.to_i32, size.to_i32, color)
-  end
 end

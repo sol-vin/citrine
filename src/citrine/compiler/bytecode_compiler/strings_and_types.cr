@@ -251,7 +251,7 @@ module Citrine
       when "window_open?"                                                                                                 then NativeId::WindowOpen
       when "set_target_fps"                                                                                               then NativeId::SetTargetFPS
       when "get_fps"                                                                                                      then NativeId::GetFPS
-      when "get_delta_time"                                                                                               then NativeId::GetDeltaTime
+      when "get_delta_time", "get_frame_time", "delta_time"                                                               then NativeId::GetDeltaTime
       when "set_video_mode", "video_mode="                                                                                then NativeId::SetVideoMode
       when "get_video_mode", "video_mode"                                                                                 then NativeId::GetVideoMode
       when "begin_drawing"                                                                                                then NativeId::BeginDrawing
@@ -400,7 +400,7 @@ module Citrine
       when "StaticArray"                                                                                     then TypeKind::StaticArray.value
       when "Pointer"                                                                                         then TypeKind::Pointer.value
       when "Box"                                                                                             then TypeKind::Box.value
-      when "Vector2"                                                                                         then TypeKind::Vector2.value
+      when "Vector2", "Citrine::Vector2"                                                                     then TypeKind::Vector2.value
       when "Regex"                                                                                           then TypeKind::Regex.value
       when "Channel"                                                                                         then TypeKind::Channel.value
       when "Hash", "NamedTuple"                                                                              then TypeKind::Hash.value
@@ -426,7 +426,163 @@ module Citrine
       end
     end
 
-    # Recursively evaluates compile-time constant AST expressions (literals, nested paths,
+    NAMED_COLORS = {
+      # Neutrals & Achromatics
+      "WHITE"         => ColorVal.new(255_u8, 255_u8, 255_u8, 255_u8).to_u32,
+      "RAYWHITE"      => ColorVal.new(245_u8, 245_u8, 245_u8, 255_u8).to_u32,
+      "SNOW"          => ColorVal.new(255_u8, 250_u8, 250_u8, 255_u8).to_u32,
+      "IVORY"         => ColorVal.new(255_u8, 255_u8, 240_u8, 255_u8).to_u32,
+      "GHOSTWHITE"    => ColorVal.new(248_u8, 248_u8, 255_u8, 255_u8).to_u32,
+      "WHITESMOKE"    => ColorVal.new(245_u8, 245_u8, 245_u8, 255_u8).to_u32,
+      "GAINSBORO"     => ColorVal.new(220_u8, 220_u8, 220_u8, 255_u8).to_u32,
+      "LIGHTGRAY"     => ColorVal.new(200_u8, 200_u8, 200_u8, 255_u8).to_u32,
+      "LIGHTGREY"     => ColorVal.new(200_u8, 200_u8, 200_u8, 255_u8).to_u32,
+      "SILVER"        => ColorVal.new(192_u8, 192_u8, 192_u8, 255_u8).to_u32,
+      "GRAY"          => ColorVal.new(128_u8, 128_u8, 128_u8, 255_u8).to_u32,
+      "GREY"          => ColorVal.new(128_u8, 128_u8, 128_u8, 255_u8).to_u32,
+      "SLATEGRAY"     => ColorVal.new(112_u8, 128_u8, 144_u8, 255_u8).to_u32,
+      "SLATEGREY"     => ColorVal.new(112_u8, 128_u8, 144_u8, 255_u8).to_u32,
+      "DIMGRAY"       => ColorVal.new(105_u8, 105_u8, 105_u8, 255_u8).to_u32,
+      "DIMGREY"       => ColorVal.new(105_u8, 105_u8, 105_u8, 255_u8).to_u32,
+      "DARKGRAY"      => ColorVal.new(80_u8, 80_u8, 80_u8, 255_u8).to_u32,
+      "DARKGREY"      => ColorVal.new(80_u8, 80_u8, 80_u8, 255_u8).to_u32,
+      "CHARCOAL"      => ColorVal.new(54_u8, 69_u8, 79_u8, 255_u8).to_u32,
+      "DARKSLATEGRAY" => ColorVal.new(47_u8, 79_u8, 79_u8, 255_u8).to_u32,
+      "DARKSLATEGREY" => ColorVal.new(47_u8, 79_u8, 79_u8, 255_u8).to_u32,
+      "JET"           => ColorVal.new(34_u8, 34_u8, 34_u8, 255_u8).to_u32,
+      "BLACK"         => ColorVal.new(0_u8, 0_u8, 0_u8, 255_u8).to_u32,
+      "TRANSPARENT"   => ColorVal.new(0_u8, 0_u8, 0_u8, 0_u8).to_u32,
+      "BLANK"         => ColorVal.new(0_u8, 0_u8, 0_u8, 0_u8).to_u32,
+
+      # Reds & Pinks
+      "RED"        => ColorVal.new(255_u8, 0_u8, 0_u8, 255_u8).to_u32,
+      "LIGHTRED"   => ColorVal.new(255_u8, 102_u8, 102_u8, 255_u8).to_u32,
+      "DARKRED"    => ColorVal.new(139_u8, 0_u8, 0_u8, 255_u8).to_u32,
+      "MAROON"     => ColorVal.new(190_u8, 33_u8, 55_u8, 255_u8).to_u32,
+      "CRIMSON"    => ColorVal.new(220_u8, 20_u8, 60_u8, 255_u8).to_u32,
+      "FIREBRICK"  => ColorVal.new(178_u8, 34_u8, 34_u8, 255_u8).to_u32,
+      "INDIANRED"  => ColorVal.new(205_u8, 92_u8, 92_u8, 255_u8).to_u32,
+      "SCARLET"    => ColorVal.new(255_u8, 36_u8, 0_u8, 255_u8).to_u32,
+      "RUBY"       => ColorVal.new(224_u8, 17_u8, 95_u8, 255_u8).to_u32,
+      "TOMATO"     => ColorVal.new(255_u8, 99_u8, 71_u8, 255_u8).to_u32,
+      "CORAL"      => ColorVal.new(255_u8, 127_u8, 80_u8, 255_u8).to_u32,
+      "LIGHTCORAL" => ColorVal.new(240_u8, 128_u8, 128_u8, 255_u8).to_u32,
+      "SALMON"     => ColorVal.new(250_u8, 128_u8, 114_u8, 255_u8).to_u32,
+      "PINK"       => ColorVal.new(255_u8, 109_u8, 194_u8, 255_u8).to_u32,
+      "LIGHTPINK"  => ColorVal.new(255_u8, 182_u8, 193_u8, 255_u8).to_u32,
+      "HOTPINK"    => ColorVal.new(255_u8, 105_u8, 180_u8, 255_u8).to_u32,
+      "DEEPPINK"   => ColorVal.new(255_u8, 20_u8, 147_u8, 255_u8).to_u32,
+      "ROSE"       => ColorVal.new(255_u8, 0_u8, 127_u8, 255_u8).to_u32,
+
+      # Oranges, Yellows & Browns
+      "ORANGE"      => ColorVal.new(255_u8, 165_u8, 0_u8, 255_u8).to_u32,
+      "DARKORANGE"  => ColorVal.new(255_u8, 140_u8, 0_u8, 255_u8).to_u32,
+      "ORANGERED"   => ColorVal.new(255_u8, 69_u8, 0_u8, 255_u8).to_u32,
+      "PEACH"       => ColorVal.new(255_u8, 218_u8, 185_u8, 255_u8).to_u32,
+      "APRICOT"     => ColorVal.new(251_u8, 206_u8, 177_u8, 255_u8).to_u32,
+      "AMBER"       => ColorVal.new(255_u8, 191_u8, 0_u8, 255_u8).to_u32,
+      "CITRINE"     => ColorVal.new(228_u8, 208_u8, 10_u8, 255_u8).to_u32,
+      "GOLD"        => ColorVal.new(255_u8, 203_u8, 0_u8, 255_u8).to_u32,
+      "GOLDENROD"   => ColorVal.new(218_u8, 165_u8, 32_u8, 255_u8).to_u32,
+      "YELLOW"      => ColorVal.new(255_u8, 255_u8, 0_u8, 255_u8).to_u32,
+      "LIGHTYELLOW" => ColorVal.new(255_u8, 255_u8, 224_u8, 255_u8).to_u32,
+      "LEMON"       => ColorVal.new(255_u8, 247_u8, 0_u8, 255_u8).to_u32,
+      "CREAM"       => ColorVal.new(255_u8, 253_u8, 208_u8, 255_u8).to_u32,
+      "KHAKI"       => ColorVal.new(240_u8, 230_u8, 140_u8, 255_u8).to_u32,
+      "DARKKHAKI"   => ColorVal.new(189_u8, 183_u8, 107_u8, 255_u8).to_u32,
+      "WHEAT"       => ColorVal.new(245_u8, 222_u8, 179_u8, 255_u8).to_u32,
+      "BEIGE"       => ColorVal.new(211_u8, 176_u8, 131_u8, 255_u8).to_u32,
+      "TAN"         => ColorVal.new(210_u8, 180_u8, 140_u8, 255_u8).to_u32,
+      "PERU"        => ColorVal.new(205_u8, 133_u8, 63_u8, 255_u8).to_u32,
+      "CHOCOLATE"   => ColorVal.new(210_u8, 105_u8, 30_u8, 255_u8).to_u32,
+      "SIENNA"      => ColorVal.new(160_u8, 82_u8, 45_u8, 255_u8).to_u32,
+      "SADDLEBROWN" => ColorVal.new(139_u8, 69_u8, 19_u8, 255_u8).to_u32,
+      "BROWN"       => ColorVal.new(127_u8, 106_u8, 79_u8, 255_u8).to_u32,
+      "DARKBROWN"   => ColorVal.new(76_u8, 63_u8, 47_u8, 255_u8).to_u32,
+      "BRONZE"      => ColorVal.new(205_u8, 127_u8, 50_u8, 255_u8).to_u32,
+      "COPPER"      => ColorVal.new(184_u8, 115_u8, 51_u8, 255_u8).to_u32,
+
+      # Greens
+      "GREEN"          => ColorVal.new(0_u8, 255_u8, 0_u8, 255_u8).to_u32,
+      "LIME"           => ColorVal.new(0_u8, 158_u8, 47_u8, 255_u8).to_u32,
+      "LIMEGREEN"      => ColorVal.new(50_u8, 205_u8, 50_u8, 255_u8).to_u32,
+      "DARKGREEN"      => ColorVal.new(0_u8, 117_u8, 44_u8, 255_u8).to_u32,
+      "LIGHTGREEN"     => ColorVal.new(144_u8, 238_u8, 144_u8, 255_u8).to_u32,
+      "PALEGREEN"      => ColorVal.new(152_u8, 251_u8, 152_u8, 255_u8).to_u32,
+      "SPRINGGREEN"    => ColorVal.new(0_u8, 255_u8, 127_u8, 255_u8).to_u32,
+      "CHARTREUSE"     => ColorVal.new(127_u8, 255_u8, 0_u8, 255_u8).to_u32,
+      "LAWNGREEN"      => ColorVal.new(124_u8, 252_u8, 0_u8, 255_u8).to_u32,
+      "YELLOWGREEN"    => ColorVal.new(154_u8, 205_u8, 50_u8, 255_u8).to_u32,
+      "FORESTGREEN"    => ColorVal.new(34_u8, 139_u8, 34_u8, 255_u8).to_u32,
+      "SEAGREEN"       => ColorVal.new(46_u8, 139_u8, 87_u8, 255_u8).to_u32,
+      "EMERALD"        => ColorVal.new(80_u8, 200_u8, 120_u8, 255_u8).to_u32,
+      "JADE"           => ColorVal.new(0_u8, 168_u8, 107_u8, 255_u8).to_u32,
+      "MINT"           => ColorVal.new(62_u8, 180_u8, 137_u8, 255_u8).to_u32,
+      "OLIVE"          => ColorVal.new(128_u8, 128_u8, 0_u8, 255_u8).to_u32,
+      "DARKOLIVEGREEN" => ColorVal.new(85_u8, 107_u8, 47_u8, 255_u8).to_u32,
+
+      # Cyans & Blues
+      "CYAN"           => ColorVal.new(0_u8, 255_u8, 255_u8, 255_u8).to_u32,
+      "AQUA"           => ColorVal.new(0_u8, 255_u8, 255_u8, 255_u8).to_u32,
+      "LIGHTCYAN"      => ColorVal.new(224_u8, 255_u8, 255_u8, 255_u8).to_u32,
+      "DARKCYAN"       => ColorVal.new(0_u8, 139_u8, 139_u8, 255_u8).to_u32,
+      "TEAL"           => ColorVal.new(0_u8, 128_u8, 128_u8, 255_u8).to_u32,
+      "TURQUOISE"      => ColorVal.new(64_u8, 224_u8, 208_u8, 255_u8).to_u32,
+      "AQUAMARINE"     => ColorVal.new(127_u8, 255_u8, 212_u8, 255_u8).to_u32,
+      "SKYBLUE"        => ColorVal.new(102_u8, 191_u8, 255_u8, 255_u8).to_u32,
+      "DEEPSKYBLUE"    => ColorVal.new(0_u8, 191_u8, 255_u8, 255_u8).to_u32,
+      "LIGHTBLUE"      => ColorVal.new(173_u8, 216_u8, 230_u8, 255_u8).to_u32,
+      "POWDERBLUE"     => ColorVal.new(176_u8, 224_u8, 230_u8, 255_u8).to_u32,
+      "CADETBLUE"      => ColorVal.new(95_u8, 158_u8, 160_u8, 255_u8).to_u32,
+      "STEELBLUE"      => ColorVal.new(70_u8, 130_u8, 180_u8, 255_u8).to_u32,
+      "CORNFLOWERBLUE" => ColorVal.new(100_u8, 149_u8, 237_u8, 255_u8).to_u32,
+      "DODGERBLUE"     => ColorVal.new(30_u8, 144_u8, 255_u8, 255_u8).to_u32,
+      "ROYALBLUE"      => ColorVal.new(65_u8, 105_u8, 225_u8, 255_u8).to_u32,
+      "COBALT"         => ColorVal.new(0_u8, 71_u8, 171_u8, 255_u8).to_u32,
+      "AZURE"          => ColorVal.new(0_u8, 127_u8, 255_u8, 255_u8).to_u32,
+      "BLUE"           => ColorVal.new(0_u8, 0_u8, 255_u8, 255_u8).to_u32,
+      "MEDIUMBLUE"     => ColorVal.new(0_u8, 0_u8, 205_u8, 255_u8).to_u32,
+      "DARKBLUE"       => ColorVal.new(0_u8, 82_u8, 172_u8, 255_u8).to_u32,
+      "NAVY"           => ColorVal.new(0_u8, 0_u8, 128_u8, 255_u8).to_u32,
+      "MIDNIGHTBLUE"   => ColorVal.new(25_u8, 25_u8, 112_u8, 255_u8).to_u32,
+
+      # Purples, Violets & Magentas
+      "MAGENTA"       => ColorVal.new(255_u8, 0_u8, 255_u8, 255_u8).to_u32,
+      "FUCHSIA"       => ColorVal.new(255_u8, 0_u8, 255_u8, 255_u8).to_u32,
+      "DARKMAGENTA"   => ColorVal.new(139_u8, 0_u8, 139_u8, 255_u8).to_u32,
+      "PURPLE"        => ColorVal.new(128_u8, 0_u8, 128_u8, 255_u8).to_u32,
+      "DARKPURPLE"    => ColorVal.new(112_u8, 31_u8, 126_u8, 255_u8).to_u32,
+      "REBECCAPURPLE" => ColorVal.new(102_u8, 51_u8, 153_u8, 255_u8).to_u32,
+      "INDIGO"        => ColorVal.new(75_u8, 0_u8, 130_u8, 255_u8).to_u32,
+      "SLATEBLUE"     => ColorVal.new(106_u8, 90_u8, 205_u8, 255_u8).to_u32,
+      "VIOLET"        => ColorVal.new(135_u8, 60_u8, 190_u8, 255_u8).to_u32,
+      "BLUEVIOLET"    => ColorVal.new(138_u8, 43_u8, 226_u8, 255_u8).to_u32,
+      "ORCHID"        => ColorVal.new(218_u8, 112_u8, 214_u8, 255_u8).to_u32,
+      "PLUM"          => ColorVal.new(221_u8, 160_u8, 221_u8, 255_u8).to_u32,
+      "THISTLE"       => ColorVal.new(216_u8, 191_u8, 216_u8, 255_u8).to_u32,
+      "LAVENDER"      => ColorVal.new(230_u8, 230_u8, 250_u8, 255_u8).to_u32,
+      "LILAC"         => ColorVal.new(200_u8, 162_u8, 200_u8, 255_u8).to_u32,
+    }
+
+    NAMED_BUTTONS = {
+      "CROSS"    => Button::Cross.value.to_i32,
+      "CIRCLE"   => Button::Circle.value.to_i32,
+      "SQUARE"   => Button::Square.value.to_i32,
+      "TRIANGLE" => Button::Triangle.value.to_i32,
+      "UP"       => Button::Up.value.to_i32,
+      "DOWN"     => Button::Down.value.to_i32,
+      "LEFT"     => Button::Left.value.to_i32,
+      "RIGHT"    => Button::Right.value.to_i32,
+      "L1"       => Button::L1.value.to_i32,
+      "R1"       => Button::R1.value.to_i32,
+      "L2"       => Button::L2.value.to_i32,
+      "R2"       => Button::R2.value.to_i32,
+      "L3"       => Button::L3.value.to_i32,
+      "R3"       => Button::R3.value.to_i32,
+      "START"    => Button::Start.value.to_i32,
+      "SELECT"   => Button::Select.value.to_i32,
+    }
+
     # parenthesized expressions, unary/binary arithmetic & bitwise ops, and Color.new).
     private def eval_constant_ast(ast_node : Crystal::ASTNode, depth : Int32 = 0) : ConstValue?
       return nil if depth > 16
@@ -468,6 +624,19 @@ module Citrine
           b = parse_u8.call(ast_node.args[2]?)
           a = ast_node.args.size >= 4 ? parse_u8.call(ast_node.args[3]?) : 255_u8
           return ConstValue.new(ConstType::Color, uint_val: ColorVal.new(r, g, b, a).to_u32)
+        elsif (ast_node.name == "hex" || ast_node.name == "from_hex") && ast_node.obj.to_s.ends_with?("Color") && ast_node.args.size >= 1
+          if (rgb_cv = eval_constant_ast(ast_node.args[0], depth + 1)) && rgb_cv.type == ConstType::Int32
+            u = rgb_cv.uint_val != 0_u32 ? rgb_cv.uint_val : rgb_cv.int_val.to_u32!
+            a_val = if ast_node.args.size >= 2 && (a_cv = eval_constant_ast(ast_node.args[1], depth + 1)) && a_cv.type == ConstType::Int32
+                      a_cv.int_val.clamp(0, 255).to_u8
+                    else
+                      255_u8
+                    end
+            return ConstValue.new(
+              ConstType::Color,
+              uint_val: ColorVal.new(((u >> 16) & 0xFF_u32).to_u8, ((u >> 8) & 0xFF_u32).to_u8, (u & 0xFF_u32).to_u8, a_val).to_u32
+            )
+          end
         end
 
         obj = ast_node.obj
@@ -593,6 +762,18 @@ module Citrine
           end
         end
       end
+      if (str.starts_with?("Color::") || str.starts_with?("Citrine::Color::"))
+        color_key = node.names.last.upcase.gsub("_", "")
+        if packed_color = NAMED_COLORS[color_key]?
+          return ConstValue.new(ConstType::Color, uint_val: packed_color)
+        end
+      elsif (str.starts_with?("Button::") || str.starts_with?("Citrine::Button::") || str.starts_with?("PadButton::") || str.starts_with?("Citrine::PadButton::"))
+        btn_key = node.names.last.upcase.gsub("_", "")
+        if btn_val = NAMED_BUTTONS[btn_key]?
+          return ConstValue.new(ConstType::Int32, int_val: btn_val)
+        end
+      end
+
       case str
       when "GL::POINTS", "GLMode::Points", "Citrine::GL::POINTS", "Citrine::GL::Mode::Points"                                 then ConstValue.new(ConstType::Int32, int_val: 0)
       when "GL::LINES", "GLMode::Lines", "Citrine::GL::LINES", "Citrine::GL::Mode::Lines"                                     then ConstValue.new(ConstType::Int32, int_val: 1)
@@ -659,30 +840,11 @@ module Citrine
       when "UInt32::MIN", "UInt16::MIN", "UInt8::MIN"                                                                      then ConstValue.new(ConstType::Int32, int_val: 0)
       when "UInt16::MAX"                                                                                                   then ConstValue.new(ConstType::Int32, int_val: 65535)
       when "UInt8::MAX"                                                                                                    then ConstValue.new(ConstType::Int32, int_val: 255)
-      when "Color::White", "Citrine::Color::White"                                                                         then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(255_u8, 255_u8, 255_u8, 255_u8).to_u32)
-      when "Color::Black", "Citrine::Color::Black"                                                                         then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(0_u8, 0_u8, 0_u8, 255_u8).to_u32)
-      when "Color::Red", "Citrine::Color::Red"                                                                             then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(255_u8, 0_u8, 0_u8, 255_u8).to_u32)
-      when "Color::Green", "Citrine::Color::Green"                                                                         then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(0_u8, 255_u8, 0_u8, 255_u8).to_u32)
-      when "Color::Blue", "Citrine::Color::Blue"                                                                           then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(0_u8, 0_u8, 255_u8, 255_u8).to_u32)
-      when "Color::Yellow", "Citrine::Color::Yellow"                                                                       then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(255_u8, 255_u8, 0_u8, 255_u8).to_u32)
-      when "Color::Cyan", "Citrine::Color::Cyan"                                                                           then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(0_u8, 255_u8, 255_u8, 255_u8).to_u32)
-      when "Color::Magenta", "Citrine::Color::Magenta"                                                                     then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(255_u8, 0_u8, 255_u8, 255_u8).to_u32)
-      when "Color::Gray", "Citrine::Color::Gray"                                                                           then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(128_u8, 128_u8, 128_u8, 255_u8).to_u32)
-      when "Color::DarkGray", "Citrine::Color::DarkGray"                                                                   then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(80_u8, 80_u8, 80_u8, 255_u8).to_u32)
-      when "Color::LightGray", "Citrine::Color::LightGray"                                                                 then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(200_u8, 200_u8, 200_u8, 255_u8).to_u32)
-      when "Color::Orange", "Citrine::Color::Orange"                                                                       then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(255_u8, 165_u8, 0_u8, 255_u8).to_u32)
-      when "Color::Purple", "Citrine::Color::Purple"                                                                       then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(128_u8, 0_u8, 128_u8, 255_u8).to_u32)
-      when "Color::Gold", "Citrine::Color::Gold"                                                                           then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(255_u8, 203_u8, 0_u8, 255_u8).to_u32)
-      when "Color::SkyBlue", "Citrine::Color::SkyBlue"                                                                     then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(102_u8, 191_u8, 255_u8, 255_u8).to_u32)
-      when "Color::RayWhite", "Citrine::Color::RayWhite"                                                                   then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(245_u8, 245_u8, 245_u8, 255_u8).to_u32)
-      when "Color::Pink", "Citrine::Color::Pink"                                                                           then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(255_u8, 109_u8, 194_u8, 255_u8).to_u32)
-      when "Color::Lime", "Citrine::Color::Lime"                                                                           then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(0_u8, 158_u8, 47_u8, 255_u8).to_u32)
-      when "Color::DarkBlue", "Citrine::Color::DarkBlue"                                                                   then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(0_u8, 82_u8, 172_u8, 255_u8).to_u32)
-      when "Color::DarkGreen", "Citrine::Color::DarkGreen"                                                                 then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(0_u8, 117_u8, 44_u8, 255_u8).to_u32)
-      when "Color::Transparent", "Citrine::Color::Transparent"                                                             then ConstValue.new(ConstType::Color, uint_val: ColorVal.new(0_u8, 0_u8, 0_u8, 0_u8).to_u32)
-      when "TextAlign::Left", "Citrine::TextAlign::Left"                                                                   then ConstValue.new(ConstType::Int32, int_val: 0)
-      when "TextAlign::Center", "Citrine::TextAlign::Center"                                                               then ConstValue.new(ConstType::Int32, int_val: 1)
-      when "TextAlign::Right", "Citrine::TextAlign::Right"                                                                 then ConstValue.new(ConstType::Int32, int_val: 2)
+      when "Port::PORT1", "Port::PLAYER1", "Citrine::Port::PORT1", "Citrine::Port::PLAYER1"                                then ConstValue.new(ConstType::Int32, int_val: 0)
+      when "Port::PORT2", "Port::PLAYER2", "Citrine::Port::PORT2", "Citrine::Port::PLAYER2"                                then ConstValue.new(ConstType::Int32, int_val: 1)
+      when "TextAlign::Left", "Citrine::TextAlign::Left", "TextAlign::LEFT", "Citrine::TextAlign::LEFT"                    then ConstValue.new(ConstType::Int32, int_val: 0)
+      when "TextAlign::Center", "Citrine::TextAlign::Center", "TextAlign::CENTER", "Citrine::TextAlign::CENTER"            then ConstValue.new(ConstType::Int32, int_val: 1)
+      when "TextAlign::Right", "Citrine::TextAlign::Right", "TextAlign::RIGHT", "Citrine::TextAlign::RIGHT"                then ConstValue.new(ConstType::Int32, int_val: 2)
       when "VideoMode::EDTV_480P", "Citrine::VideoMode::EDTV_480P"                                                         then ConstValue.new(ConstType::Int32, int_val: 0)
       when "VideoMode::NTSC_480I", "Citrine::VideoMode::NTSC_480I"                                                         then ConstValue.new(ConstType::Int32, int_val: 1)
       when "VideoMode::PAL_576I", "Citrine::VideoMode::PAL_576I"                                                           then ConstValue.new(ConstType::Int32, int_val: 2)

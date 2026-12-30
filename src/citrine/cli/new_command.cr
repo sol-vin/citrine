@@ -25,29 +25,29 @@ module Citrine
         Citrine.init_window(640, 448, "#{project_name}")
         Citrine.set_target_fps(60)
 
-        pos = Vector2.new(320.0, 224.0)
-        speed = 3.0
+        pos = Citrine::Vector2.new(300.0_f32, 204.0_f32)
+        speed = 3.0_f32
 
         Citrine.main_loop do
-          # Controller input
-          if Citrine.button_down?(Button::Right)
+          # DualShock 2 controller input (Port 0 / Player 1)
+          if Citrine.button_down?(0, Citrine::Button::RIGHT)
             pos.x += speed
-          elsif Citrine.button_down?(Button::Left)
+          elsif Citrine.button_down?(0, Citrine::Button::LEFT)
             pos.x -= speed
           end
 
-          if Citrine.button_down?(Button::Down)
+          if Citrine.button_down?(0, Citrine::Button::DOWN)
             pos.y += speed
-          elsif Citrine.button_down?(Button::Up)
+          elsif Citrine.button_down?(0, Citrine::Button::UP)
             pos.y -= speed
           end
 
           # Rendering
           Citrine.begin_drawing
-          Citrine.clear_background(Color::Black)
+          Citrine.clear_background(Citrine::Color::BLACK)
 
-          Citrine.draw_rectangle(pos.x, pos.y, 40, 40, Color::Red)
-          Citrine.draw_text("Welcome to #{project_name} on PS2!", 20, 20, 16, Color::Yellow)
+          Citrine.draw_rectangle(pos.x, pos.y, 40, 40, Citrine::Color::RED)
+          Citrine.draw_text("Welcome to #{project_name} on PS2!", 20, 20, 16, Citrine::Color::GOLD)
 
           Citrine.end_drawing
         end

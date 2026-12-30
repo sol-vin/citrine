@@ -761,10 +761,51 @@ async function main() {
       }
     }
     console.log(
-      `[11/12] PASS — GitHub Repo Loader ('sol-vin/solo_oasis_ps2') verified (${soloPullAudit.sourceCount} .cr, ${soloPullAudit.assetsCount} assets, BOOT.ELF in ${fastCompileMs}ms${fullIsoBytes ? `, DVD .ISO = ${fullIsoBytes} B` : ''}).`
+      `[11/13] PASS — GitHub Repo Loader ('sol-vin/solo_oasis_ps2') verified (${soloPullAudit.sourceCount} .cr, ${soloPullAudit.assetsCount} assets, BOOT.ELF in ${fastCompileMs}ms${fullIsoBytes ? `, DVD .ISO = ${fullIsoBytes} B` : ''}).`
     );
 
-    // 12. `bin/citrine editor examples/20_crystal_vanguard_shmup` Local CLI Server Mount
+    // 12. New Blank Project UI Flow -> BOOT.ELF Compile + PS2 .ISO Mastering + Citrine::Color Palette Docs Check
+    await cdp.evaluate(`(() => {
+      window.__citrineStudio.switchPanel('load');
+      document.getElementById('btn-load-new-blank').click();
+      const inp = document.getElementById('load-blank-name-input');
+      inp.value = 'Blank Starter Verification';
+      document.querySelector('#load-blank-form button[type="submit"]').click();
+    })()`);
+    await cdp.waitFor('window.__citrineStudio.getState().projectName === "Blank Starter Verification"', 15000);
+    await cdp.evaluate('void window.__citrineStudio.compile()');
+    await cdp.waitFor('!window.__citrineStudio.getState().busy && window.__citrineStudio.getState().lastCompileOk', 60000);
+    await cdp.evaluate('void window.__citrineStudio.buildIso(false)');
+    await cdp.waitFor('!window.__citrineStudio.getState().busy && window.__citrineStudio.getState().lastIsoBytes >= 100000 && window.__citrineStudio.getState().lastIsoBytes < 2000000', 60000);
+    const blankAudit = await cdp.evaluate(`(async () => {
+      const st = window.__citrineStudio.getState();
+      const mod = await import('./js/citrine_docs_catalog.generated.js');
+      const colorDoc = (mod.CITRINE_SDK_TYPES || []).find((t) => t.full_name === 'Color');
+      const constNames = new Set((colorDoc?.constants || []).map((c) => c.name));
+      return {
+        compileOk: st.lastCompileOk,
+        isoBytes: st.lastIsoBytes,
+        isoSectors: st.lastIsoSectors,
+        hasWhite: constNames.has('WHITE'),
+        hasRayWhite: constNames.has('RAYWHITE'),
+        hasGold: constNames.has('GOLD'),
+        hasCitrine: constNames.has('CITRINE'),
+        hasSkyBlue: constNames.has('SKY_BLUE'),
+        totalColorConsts: constNames.size,
+      };
+    })()`);
+    assert.equal(blankAudit.compileOk, true, 'New Blank Project must compile cleanly to BOOT.ELF');
+    assert.ok(blankAudit.isoBytes >= 100000, `Expected >= 100 KB mastered ISO for Blank Project, got ${blankAudit.isoBytes}`);
+    assert.ok(blankAudit.isoSectors >= 50, `Expected >= 50 sectors for Blank Project ISO, got ${blankAudit.isoSectors}`);
+    assert.equal(blankAudit.hasWhite, true, 'SDK Docs Color must expose WHITE');
+    assert.equal(blankAudit.hasRayWhite, true, 'SDK Docs Color must expose RAYWHITE');
+    assert.equal(blankAudit.hasGold, true, 'SDK Docs Color must expose GOLD');
+    assert.equal(blankAudit.hasCitrine, true, 'SDK Docs Color must expose CITRINE');
+    assert.equal(blankAudit.hasSkyBlue, true, 'SDK Docs Color must expose SKY_BLUE');
+    assert.ok(blankAudit.totalColorConsts >= 150, `Expected >= 150 Color palette constants, got ${blankAudit.totalColorConsts}`);
+    console.log(`[12/13] PASS — New Blank Project UI creation, BOOT.ELF compile, PS2 .ISO (${blankAudit.isoBytes} B / ${blankAudit.isoSectors} sectors) & ${blankAudit.totalColorConsts} Color constants verified.`);
+
+    // 13. \`bin/citrine editor examples/20_crystal_vanguard_shmup\` Local CLI Server Mount
     const editorSrv = await startCitrineEditorServer('examples/20_crystal_vanguard_shmup');
     if (editorSrv) {
       try {
@@ -779,12 +820,12 @@ async function main() {
         await cdp.waitFor('window.__citrineStudio.getDocsState().gameTypesCount >= 1');
         await cdp.evaluate('window.__citrineStudio.compile()');
         await cdp.waitFor('!window.__citrineStudio.getState().busy && window.__citrineStudio.getState().lastCompileOk', 60000);
-        console.log('[12/12] PASS — `citrine editor` local server mount, Assets detection, Game Docs & BOOT.ELF compile verified.');
+        console.log('[13/13] PASS — `citrine editor` local server mount, Assets detection, Game Docs & BOOT.ELF compile verified.');
       } finally {
         try { editorSrv.proc.kill('SIGKILL'); } catch (_) {}
       }
     } else {
-      console.log('[12/12] SKIP — Host bin/citrine binary not present in this WASM-only runner.');
+      console.log('[13/13] SKIP — Host bin/citrine binary not present in this WASM-only runner.');
     }
 
     assert.equal(cdp.pageExceptions.length, 0, `Uncaught page exceptions: ${JSON.stringify(cdp.pageExceptions)}`);

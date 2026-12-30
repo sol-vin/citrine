@@ -243,7 +243,7 @@ module Citrine
           when ShiftSubOp::Sll.value
             if known_ints.has_key?(a) && known_ints.has_key?(b)
               shamt = known_ints[b] & 31
-              val = ((known_ints[a].to_u32 << shamt) & 0xFFFFFFFF_u32).to_i32!
+              val = ((known_ints[a].to_u32! << shamt) & 0xFFFFFFFF_u32).to_i32!
               result[idx] = emit_folded_int32(dst, val)
               known_ints[dst] = val
             elsif known_ints.has_key?(b) && known_ints[b] == 0
@@ -255,7 +255,7 @@ module Citrine
           when ShiftSubOp::Srl.value
             if known_ints.has_key?(a) && known_ints.has_key?(b)
               shamt = known_ints[b] & 31
-              val = (known_ints[a].to_u32 >> shamt).to_i32!
+              val = (known_ints[a].to_u32! >> shamt).to_i32!
               result[idx] = emit_folded_int32(dst, val)
               known_ints[dst] = val
             elsif known_ints.has_key?(b) && known_ints[b] == 0

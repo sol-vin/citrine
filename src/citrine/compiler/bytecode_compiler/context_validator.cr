@@ -102,9 +102,9 @@ module Citrine
         end
       elsif arg.is_a?(Crystal::Path)
         if arg.names.first == "Port" || arg.names.first == "Citrine"
-          pname = arg.names.last
-          unless ["Port1", "Port2", "Player1", "Player2"].includes?(pname)
-            compile_error("Unknown controller port 'Port::#{pname}'. PlayStation 2 only supports Port1 (Player1) and Port2 (Player2).", node)
+          pname = arg.names.last.upcase.gsub("_", "")
+          unless ["PORT1", "PORT2", "PLAYER1", "PLAYER2"].includes?(pname)
+            compile_error("Unknown controller port 'Port::#{arg.names.last}'. PlayStation 2 only supports Port1 (Player1) and Port2 (Player2).", node)
           end
         end
       end
@@ -138,6 +138,14 @@ module Citrine
         compile_error("Citrine.#{name} requires 5 or 7 arguments: (pos, w, h, d, color) or (x, y, z, w, h, d, color)", node) if argc != 5 && argc != 7
       when NativeId::DrawGrid
         compile_error("Citrine.draw_grid requires 2 arguments: (slices, spacing)", node) if argc != 2
+      when NativeId::DrawModel
+        if name != "draw_model_native"
+          compile_error("Citrine.draw_model requires 2 to 4 arguments: (model, position[, scale[, tint]])", node) if argc < 2 || argc > 4
+        end
+      when NativeId::DrawModelEx
+        if name != "draw_model_ex_native"
+          compile_error("Citrine.draw_model_ex requires 5 or 6 arguments: (model, position, rotation_axis, rotation_angle, scale[, tint])", node) if argc != 5 && argc != 6
+        end
       when NativeId::LoadTexture
         compile_error("Citrine.load_texture requires 1 argument: (filename)", node) if argc != 1
       when NativeId::DrawTexture
@@ -259,7 +267,7 @@ module Citrine
       "Vector2", "Vector3", "Vector4", "Matrix4", "MatrixState", "Quaternion",
       "BoundingBox", "Color", "Rect", "Rectangle", "RasterConfig", "BlendConfig",
       "Transform", "Transform2D", "Style", "AABB",
-      "Texture", "Sprite", "Palette", "Sound", "Camera3D", "Camera2D",
+      "Texture", "Sprite", "Palette", "Sound", "Music", "Camera3D", "Camera2D",
     }
 
     private def is_struct_expression?(node : Crystal::ASTNode) : Bool

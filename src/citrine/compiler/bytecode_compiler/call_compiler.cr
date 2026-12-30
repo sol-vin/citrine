@@ -119,12 +119,159 @@ module Citrine
           allocator.free_temp(op_reg)
           return res_reg
         elsif node.name == "sound_duration" && node.args.size == 1
-          id_r = compile_node(node.args[0], allocator, instructions, fn)
+          id_r = compile_sound_handle_arg(node.args[0], allocator, instructions, fn)
           op_r = emit_int32_const_reg(4, allocator, instructions)
           z_r = emit_int32_const_reg(0, allocator, instructions)
           res_reg = emit_native_call(NativeId::SpuVoiceControl, [id_r, op_r, z_r, z_r, z_r, z_r], allocator, instructions, dest)
           [id_r, op_r, z_r].each { |r| allocator.free_temp(r) }
           return res_reg
+        elsif node.name == "window_should_close?" && node.args.empty?
+          open_r = emit_native_call(NativeId::WindowOpen, [] of UInt8, allocator, instructions)
+          false_r = allocator.alloc_temp
+          instructions << Instruction.encode_load_bool(false_r, false)
+          instructions << Instruction.encode_cmp(CompareSubOp::Eq, dest, open_r, false_r)
+          allocator.free_temp(open_r)
+          allocator.free_temp(false_r)
+          return dest
+        elsif (node.name == "get_screen_width" || node.name == "screen_width") && node.args.empty?
+          instructions << Instruction.encode_load_int(dest, 640_u16)
+          return dest
+        elsif (node.name == "get_screen_height" || node.name == "screen_height") && node.args.empty?
+          vm_r = emit_native_call(NativeId::GetVideoMode, [] of UInt8, allocator, instructions)
+          pal_r = emit_int32_const_reg(2, allocator, instructions)
+          cmp_r = allocator.alloc_temp
+          instructions << Instruction.encode_cmp(CompareSubOp::Eq, cmp_r, vm_r, pal_r)
+          instructions << Instruction.encode_load_int(dest, 448_u16)
+          j_ntsc = instructions.size
+          instructions << Instruction.encode_jump_if_false(cmp_r, 0_i16)
+          instructions << Instruction.encode_load_int(dest, 512_u16)
+          instructions[j_ntsc] = Instruction.encode_jump_if_false(cmp_r, (instructions.size - j_ntsc - 1).to_i16)
+          [vm_r, pal_r, cmp_r].each { |r| allocator.free_temp(r) }
+          return dest
+        elsif node.name == "draw_text_ex" && node.args.size >= 4 && node.args.size <= 7
+          font_expr = node.args[0]
+          text_expr = node.args[1]
+          x_expr = Crystal::Call.new(node.args[2], "to_i32")
+          y_expr = Crystal::Call.new(node.args[3], "to_i32")
+          draw_args = [text_expr, x_expr.as(Crystal::ASTNode), y_expr.as(Crystal::ASTNode)]
+          if node.args.size >= 5
+            draw_args << Crystal::Call.new(node.args[4], "to_i32")
+          end
+          if node.args.size == 6
+            draw_args << node.args[5]
+          elsif node.args.size == 7
+            draw_args << node.args[6]
+          end
+          delegated = Crystal::Call.new(font_expr, "draw", draw_args)
+          res_r = compile_node(delegated, allocator, instructions, fn)
+          instructions << Instruction.encode_abc(Opcode::Move, dest, res_r, 0_u8)
+          allocator.free_temp(res_r)
+          return dest
+        elsif node.name == "draw_fps" && node.args.size <= 4
+          x_expr = node.args[0]? || Crystal::NumberLiteral.new(16)
+          y_expr = node.args[1]? || Crystal::NumberLiteral.new(16)
+          sz_expr = node.args[2]? || Crystal::NumberLiteral.new(16)
+          col_expr = node.args[3]? || Crystal::Path.new(["Citrine", "Color", "LIME"])
+          fps_call = Crystal::Call.new(Crystal::Path.new(["Citrine"]), "get_fps")
+          interp = Crystal::StringInterpolation.new([fps_call.as(Crystal::ASTNode), Crystal::StringLiteral.new(" FPS").as(Crystal::ASTNode)])
+          dt_call = Crystal::Call.new(
+            Crystal::Path.new(["Citrine"]),
+            "draw_text",
+            [interp.as(Crystal::ASTNode), x_expr, y_expr, sz_expr, col_expr]
+          )
+          res_r = compile_node(dt_call, allocator, instructions, fn)
+          instructions << Instruction.encode_abc(Opcode::Move, dest, res_r, 0_u8)
+          allocator.free_temp(res_r)
+          return dest
+        elsif node.name == "draw_rectangle_rec" && node.args.size == 2
+          rec_expr = node.args[0]
+          col_expr = node.args[1]
+          dr_call = Crystal::Call.new(
+            Crystal::Path.new(["Citrine"]),
+            "draw_rectangle",
+            [
+              Crystal::Call.new(rec_expr, "x").as(Crystal::ASTNode),
+              Crystal::Call.new(rec_expr, "y").as(Crystal::ASTNode),
+              Crystal::Call.new(rec_expr, "width").as(Crystal::ASTNode),
+              Crystal::Call.new(rec_expr, "height").as(Crystal::ASTNode),
+              col_expr,
+            ]
+          )
+          res_r = compile_node(dr_call, allocator, instructions, fn)
+          instructions << Instruction.encode_abc(Opcode::Move, dest, res_r, 0_u8)
+          allocator.free_temp(res_r)
+          return dest
+        elsif node.name == "draw_circle_lines" && node.args.size == 4
+          cx_r = compile_gl_float32_arg(node.args[0], allocator, instructions, fn)
+          cy_r = compile_gl_float32_arg(node.args[1], allocator, instructions, fn)
+          rad_r = compile_gl_float32_arg(node.args[2], allocator, instructions, fn)
+          col_r = compile_node(node.args[3], allocator, instructions, fn)
+          seq = allocator.alloc_contiguous(5)
+          segs = 24
+          step_ang = (2.0_f32 * 3.14159265_f32) / segs.to_f32
+          prev_x = allocator.alloc_temp
+          prev_y = allocator.alloc_temp
+          cur_x = allocator.alloc_temp
+          cur_y = allocator.alloc_temp
+          cos_r = allocator.alloc_temp
+          sin_r = allocator.alloc_temp
+          dx_r = allocator.alloc_temp
+          dy_r = allocator.alloc_temp
+          fx_r = allocator.alloc_temp
+          fy_r = allocator.alloc_temp
+          (0..segs).each do |si|
+            ang = si.to_f32 * step_ang
+            c_idx = add_constant(ConstValue.new(ConstType::Float32, float_val: ::Math.cos(ang).to_f32))
+            s_idx = add_constant(ConstValue.new(ConstType::Float32, float_val: ::Math.sin(ang).to_f32))
+            instructions << Instruction.encode_ab_imm(Opcode::LoadConst, cos_r, c_idx.to_u16)
+            instructions << Instruction.encode_ab_imm(Opcode::LoadConst, sin_r, s_idx.to_u16)
+            instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::Fmul.value, dx_r, rad_r, cos_r)
+            instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::Fmul.value, dy_r, rad_r, sin_r)
+            instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::Fadd.value, fx_r, cx_r, dx_r)
+            instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::Fadd.value, fy_r, cy_r, dy_r)
+            instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::FcvtSW.value, cur_x, fx_r, 0_u8)
+            instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::FcvtSW.value, cur_y, fy_r, 0_u8)
+            if si > 0
+              instructions << Instruction.encode_abc(Opcode::Move, seq, prev_x, 0_u8)
+              instructions << Instruction.encode_abc(Opcode::Move, (seq + 1).to_u8, prev_y, 0_u8)
+              instructions << Instruction.encode_abc(Opcode::Move, (seq + 2).to_u8, cur_x, 0_u8)
+              instructions << Instruction.encode_abc(Opcode::Move, (seq + 3).to_u8, cur_y, 0_u8)
+              instructions << Instruction.encode_abc(Opcode::Move, (seq + 4).to_u8, col_r, 0_u8)
+              instructions << Instruction.new(Instruction.call_native_raw(dest, seq, NativeId::DrawLine))
+            end
+            instructions << Instruction.encode_abc(Opcode::Move, prev_x, cur_x, 0_u8)
+            instructions << Instruction.encode_abc(Opcode::Move, prev_y, cur_y, 0_u8)
+          end
+          5.times { |k| allocator.free_temp((seq + k).to_u8) }
+          [cx_r, cy_r, rad_r, col_r, prev_x, prev_y, cur_x, cur_y, cos_r, sin_r, dx_r, dy_r, fx_r, fy_r].each { |r| allocator.free_temp(r) }
+          return dest
+        elsif node.name == "load_music_stream" && (node.args.size == 1 || node.args.size == 2)
+          load_call = Crystal::Call.new(Crystal::Path.new(["Music"]), "load", node.args)
+          res_r = compile_node(load_call, allocator, instructions, fn)
+          instructions << Instruction.encode_abc(Opcode::Move, dest, res_r, 0_u8)
+          allocator.free_temp(res_r)
+          return dest
+        elsif node.name == "play_music_stream" && node.args.size == 1
+          m_arg = node.args[0]
+          m_type = infer_expr_type(m_arg)
+          play_expr = if m_type == "Music" || m_type == "Citrine::Music"
+                        Crystal::Call.new(m_arg, "play")
+                      else
+                        Crystal::Call.new(Crystal::Path.new(["Citrine"]), "play_stream", [m_arg])
+                      end
+          res_r = compile_node(play_expr, allocator, instructions, fn)
+          instructions << Instruction.encode_abc(Opcode::Move, dest, res_r, 0_u8)
+          allocator.free_temp(res_r)
+          return dest
+        elsif node.name == "pause_music_stream" && node.args.size <= 1
+          return emit_native_call(NativeId::AudioPauseStream, [] of UInt8, allocator, instructions, dest)
+        elsif node.name == "resume_music_stream" && node.args.size <= 1
+          return emit_native_call(NativeId::AudioResumeStream, [] of UInt8, allocator, instructions, dest)
+        elsif (node.name == "stop_music_stream" || node.name == "unload_music_stream") && node.args.size <= 1
+          return emit_native_call(NativeId::AudioStopCDDA, [] of UInt8, allocator, instructions, dest)
+        elsif node.name == "update_music_stream" && node.args.size <= 1
+          instructions << Instruction.encode_load_nil(dest)
+          return dest
         elsif node.name == "overlay_step"
           op_reg = emit_int32_const_reg(0, allocator, instructions)
           res_reg = emit_native_call(NativeId::OverlayCall, [op_reg], allocator, instructions, dest)
@@ -359,6 +506,47 @@ module Citrine
           allocator.free_temp(right_reg)
           allocator.free_temp(seq_base)
           allocator.free_temp((seq_base + 1).to_u8)
+          return dest
+        end
+
+        if left_type == "Vector2" && ["+", "-", "*", "/"].includes?(node.name)
+          v_left = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+          case node.name
+          when "+"
+            v_right = compile_node(node.args[0], allocator, instructions, fn)
+            instructions << Instruction.encode_rrr(Opcode::Vec2Math, Vec2MathSubOp::Add.value, dest, v_left, v_right)
+            allocator.free_temp(v_right)
+          when "-"
+            v_right = compile_node(node.args[0], allocator, instructions, fn)
+            instructions << Instruction.encode_rrr(Opcode::Vec2Math, Vec2MathSubOp::Sub.value, dest, v_left, v_right)
+            allocator.free_temp(v_right)
+          when "*"
+            if right_type == "Vector2"
+              v_right = compile_node(node.args[0], allocator, instructions, fn)
+              instructions << Instruction.encode_rrr(Opcode::Vec2Math, Vec2MathSubOp::Mul.value, dest, v_left, v_right)
+              allocator.free_temp(v_right)
+            else
+              sc_r = compile_gl_float32_arg(node.args[0], allocator, instructions, fn)
+              instructions << Instruction.encode_rrr(Opcode::Vec2Math, Vec2MathSubOp::Scale.value, dest, v_left, sc_r)
+              allocator.free_temp(sc_r)
+            end
+          else # "/"
+            if right_type == "Vector2"
+              v_right = compile_node(node.args[0], allocator, instructions, fn)
+              instructions << Instruction.encode_rrr(Opcode::Vec2Math, Vec2MathSubOp::Div.value, dest, v_left, v_right)
+              allocator.free_temp(v_right)
+            else
+              sc_r = compile_gl_float32_arg(node.args[0], allocator, instructions, fn)
+              one_idx = add_constant(ConstValue.new(ConstType::Float32, float_val: 1.0_f32))
+              one_r = allocator.alloc_temp
+              inv_r = allocator.alloc_temp
+              instructions << Instruction.encode_ab_imm(Opcode::LoadConst, one_r, one_idx.to_u16)
+              instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::Fdiv.value, inv_r, one_r, sc_r)
+              instructions << Instruction.encode_rrr(Opcode::Vec2Math, Vec2MathSubOp::Scale.value, dest, v_left, inv_r)
+              [sc_r, one_r, inv_r].each { |r| allocator.free_temp(r) }
+            end
+          end
+          allocator.free_temp(v_left)
           return dest
         end
 
@@ -1050,7 +1238,7 @@ module Citrine
       end
 
       if (obj_str.empty? || obj_str == "Citrine") && node.name == "set_sound_volume" && node.args.size == 2
-        id_r = compile_node(node.args[0], allocator, instructions, fn)
+        id_r = compile_sound_handle_arg(node.args[0], allocator, instructions, fn)
         op_r = emit_int32_const_reg(2, allocator, instructions)
         vol_r = compile_node(node.args[1], allocator, instructions, fn)
         z_r = emit_int32_const_reg(0, allocator, instructions)
@@ -1060,7 +1248,7 @@ module Citrine
       end
 
       if (obj_str.empty? || obj_str == "Citrine") && node.name == "set_sound_pitch" && node.args.size == 2
-        id_r = compile_node(node.args[0], allocator, instructions, fn)
+        id_r = compile_sound_handle_arg(node.args[0], allocator, instructions, fn)
         op_r = emit_int32_const_reg(3, allocator, instructions)
         p_r = compile_gl_float32_arg(node.args[1], allocator, instructions, fn)
         z_r = emit_int32_const_reg(0, allocator, instructions)
@@ -1302,10 +1490,10 @@ module Citrine
 
       # 2D Wireframe Outline Rectangle: Citrine.draw_rectangle_lines(x, y, w, h, color)
       if node.name == "draw_rectangle_lines" && (obj_str.empty? || obj_str == "Citrine") && node.args.size == 5
-        rx = compile_node(node.args[0], allocator, instructions, fn)
-        ry = compile_node(node.args[1], allocator, instructions, fn)
-        rw = compile_node(node.args[2], allocator, instructions, fn)
-        rh = compile_node(node.args[3], allocator, instructions, fn)
+        rx = compile_2d_int32_arg(node.args[0], allocator, instructions, fn)
+        ry = compile_2d_int32_arg(node.args[1], allocator, instructions, fn)
+        rw = compile_2d_int32_arg(node.args[2], allocator, instructions, fn)
+        rh = compile_2d_int32_arg(node.args[3], allocator, instructions, fn)
         rc = compile_node(node.args[4], allocator, instructions, fn)
         rx2 = allocator.alloc_temp
         ry2 = allocator.alloc_temp
@@ -1417,12 +1605,32 @@ module Citrine
             node.args.each_with_index do |a, idx|
               if idx == 0 && non_escaping_str_arg0
                 arg_regs << compile_non_escaping_text_arg(a, allocator, instructions, fn)
+              elsif idx == 0 && (native_id == NativeId::PlaySound || native_id == NativeId::StopSound || native_id == NativeId::AudioUnloadSound)
+                arg_regs << compile_sound_handle_arg(a, allocator, instructions, fn)
+              elsif idx == 0 && (native_id == NativeId::UnloadTexture || native_id == NativeId::TextureQuery)
+                arg_regs << compile_texture_handle_arg(a, allocator, instructions, fn)
+              elsif is_2d_pixel_int_arg?(native_id, idx)
+                arg_regs << compile_2d_int32_arg(a, allocator, instructions, fn)
+              elsif (native_id == NativeId::DrawModel && idx == 2) || (native_id == NativeId::DrawModelEx && idx == 3)
+                arg_regs << compile_gl_float32_arg(a, allocator, instructions, fn)
               else
                 arg_regs << compile_node(a, allocator, instructions, fn)
               end
             end
           end
-          if native_id == NativeId::DrawTexture && arg_regs.size == 3
+          if native_id == NativeId::DrawModel
+            if arg_regs.size == 2
+              one_idx = add_constant(ConstValue.new(ConstType::Float32, float_val: 1.0_f32))
+              one_r = allocator.alloc_temp
+              instructions << Instruction.encode_ab_imm(Opcode::LoadConst, one_r, one_idx.to_u16)
+              arg_regs << one_r
+            end
+            if arg_regs.size == 3
+              arg_regs << emit_int32_const_reg(-1, allocator, instructions) # 0xFFFFFFFF Color::WHITE
+            end
+          elsif native_id == NativeId::DrawModelEx && arg_regs.size == 5
+            arg_regs << emit_int32_const_reg(-1, allocator, instructions) # 0xFFFFFFFF Color::WHITE
+          elsif native_id == NativeId::DrawTexture && arg_regs.size == 3
             arg_regs << emit_int32_const_reg(-1, allocator, instructions) # 0xFFFFFFFF Color::White
           elsif native_id == NativeId::DrawTextureRec && arg_regs.size == 7
             arg_regs << emit_int32_const_reg(-1, allocator, instructions)
@@ -1466,13 +1674,89 @@ module Citrine
         end
       end
 
-      # Vector2 constructors & properties
-      if obj_str == "Vector2" && node.name == "new"
-        x_reg = compile_node(node.args[0], allocator, instructions, fn)
-        y_reg = compile_node(node.args[1], allocator, instructions, fn)
-        instructions << Instruction.encode_vec2_new(dest, x_reg, y_reg)
-        allocator.free_temp(x_reg)
-        allocator.free_temp(y_reg)
+      # Vector2 constructors, static factories, & math helpers
+      if (obj_str == "Vector2" || obj_str == "Citrine::Vector2") && (node.name == "new" || node.name == "zero" || node.name == "one")
+        if node.name == "zero" || (node.name == "new" && node.args.empty?)
+          z_r = emit_int32_const_reg(0, allocator, instructions)
+          instructions << Instruction.encode_vec2_new(dest, z_r, z_r)
+          allocator.free_temp(z_r)
+          return dest
+        elsif node.name == "one" && node.args.empty?
+          one_idx = add_constant(ConstValue.new(ConstType::Float32, float_val: 1.0_f32))
+          one_r = allocator.alloc_temp
+          instructions << Instruction.encode_ab_imm(Opcode::LoadConst, one_r, one_idx.to_u16)
+          instructions << Instruction.encode_vec2_new(dest, one_r, one_r)
+          allocator.free_temp(one_r)
+          return dest
+        elsif node.name == "new" && node.args.size == 2
+          x_reg = compile_gl_float32_arg(node.args[0], allocator, instructions, fn)
+          y_reg = compile_gl_float32_arg(node.args[1], allocator, instructions, fn)
+          instructions << Instruction.encode_vec2_new(dest, x_reg, y_reg)
+          allocator.free_temp(x_reg)
+          allocator.free_temp(y_reg)
+          return dest
+        end
+      end
+
+      if node.obj && recv_inferred == "Vector2" && !user_type_defines_method?(node.obj, node.name)
+        if node.name == "dot" && node.args.size == 1
+          l_r = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+          r_r = compile_node(node.args[0], allocator, instructions, fn)
+          instructions << Instruction.encode_rrr(Opcode::Vec2Math, Vec2MathSubOp::Dot.value, dest, l_r, r_r)
+          allocator.free_temp(l_r)
+          allocator.free_temp(r_r)
+          return dest
+        elsif node.name == "length" && node.args.empty?
+          l_r = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+          instructions << Instruction.encode_rrr(Opcode::Vec2Prop, Vec2PropSubOp::Len.value, dest, l_r, 0_u8)
+          allocator.free_temp(l_r)
+          return dest
+        elsif node.name == "length_squared" && node.args.empty?
+          l_r = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+          instructions << Instruction.encode_rrr(Opcode::Vec2Prop, Vec2PropSubOp::LenSq.value, dest, l_r, 0_u8)
+          allocator.free_temp(l_r)
+          return dest
+        end
+      end
+
+      # Color.hex(0xRRGGBB[, a]) / Color.from_hex(0xRRGGBB[, a]) / Color.fade(color, alpha_f32)
+      if (obj_str == "Color" || obj_str == "Citrine::Color") && (node.name == "hex" || node.name == "from_hex") && (node.args.size == 1 || node.args.size == 2)
+        if cv = eval_constant_ast(node)
+          c_idx = add_constant(cv)
+          instructions << Instruction.encode_ab_imm(Opcode::LoadConst, dest, c_idx.to_u16)
+          return dest
+        end
+        rgb_r = compile_node(node.args[0], allocator, instructions, fn)
+        a_r = node.args.size == 2 ? compile_node(node.args[1], allocator, instructions, fn) : emit_int32_const_reg(255, allocator, instructions)
+        m255 = emit_int32_const_reg(255, allocator, instructions)
+        s8 = emit_int32_const_reg(8, allocator, instructions)
+        s16 = emit_int32_const_reg(16, allocator, instructions)
+        s24 = emit_int32_const_reg(24, allocator, instructions)
+        rr = allocator.alloc_temp
+        gg = allocator.alloc_temp
+        bb = allocator.alloc_temp
+        aa = allocator.alloc_temp
+        instructions << Instruction.encode_rrr(Opcode::Shift, ShiftSubOp::Srl.value, rr, rgb_r, s16)
+        instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::And.value, rr, rr, m255)
+        instructions << Instruction.encode_rrr(Opcode::Shift, ShiftSubOp::Srl.value, gg, rgb_r, s8)
+        instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::And.value, gg, gg, m255)
+        instructions << Instruction.encode_rrr(Opcode::Shift, ShiftSubOp::Sll.value, gg, gg, s8)
+        instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::And.value, bb, rgb_r, m255)
+        instructions << Instruction.encode_rrr(Opcode::Shift, ShiftSubOp::Sll.value, bb, bb, s16)
+        instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::And.value, aa, a_r, m255)
+        instructions << Instruction.encode_rrr(Opcode::Shift, ShiftSubOp::Sll.value, aa, aa, s24)
+        instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::Or.value, dest, rr, gg)
+        instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::Or.value, dest, dest, bb)
+        instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::Or.value, dest, dest, aa)
+        [rgb_r, a_r, m255, s8, s16, s24, rr, gg, bb, aa].each { |r| allocator.free_temp(r) }
+        return dest
+      end
+
+      if (obj_str == "Color" || obj_str == "Citrine::Color") && node.name == "fade" && node.args.size == 2
+        fade_call = Crystal::Call.new(node.args[0], "fade", [node.args[1]])
+        res_r = compile_node(fade_call, allocator, instructions, fn)
+        instructions << Instruction.encode_abc(Opcode::Move, dest, res_r, 0_u8)
+        allocator.free_temp(res_r)
         return dest
       end
 
@@ -1598,25 +1882,72 @@ module Citrine
         return dest
       end
 
+      if node.obj && node.args.size == 1 && (recv_inferred == "Color" || recv_inferred == "Citrine::Color") &&
+         ["with_alpha", "alpha", "fade"].includes?(node.name) && !user_type_defines_method?(node.obj, node.name)
+        c_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+        rgb_mask_idx = add_constant(ConstValue.new(ConstType::Int32, int_val: 0x00FFFFFF, uint_val: 0x00FFFFFF_u32))
+        rgb_mask_r = allocator.alloc_temp
+        rgb_r = allocator.alloc_temp
+        instructions << Instruction.encode_ab_imm(Opcode::LoadConst, rgb_mask_r, rgb_mask_idx.to_u16)
+        instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::And.value, rgb_r, c_reg, rgb_mask_r)
+        s24_r = emit_int32_const_reg(24, allocator, instructions)
+        m255_r = emit_int32_const_reg(255, allocator, instructions)
+        new_a_r = allocator.alloc_temp
+        if node.name == "fade"
+          factor_r = compile_gl_float32_arg(node.args[0], allocator, instructions, fn)
+          cur_a_r = allocator.alloc_temp
+          cur_af_r = allocator.alloc_temp
+          scaled_r = allocator.alloc_temp
+          instructions << Instruction.encode_rrr(Opcode::Shift, ShiftSubOp::Srl.value, cur_a_r, c_reg, s24_r)
+          instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::And.value, cur_a_r, cur_a_r, m255_r)
+          instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::FcvtSW.value, cur_af_r, cur_a_r, 1_u8)
+          instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::Fmul.value, scaled_r, cur_af_r, factor_r)
+          instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::FcvtSW.value, new_a_r, scaled_r, 0_u8)
+          zero_r = emit_int32_const_reg(0, allocator, instructions)
+          cmp_r = allocator.alloc_temp
+          instructions << Instruction.encode_cmp(CompareSubOp::Lt, cmp_r, new_a_r, zero_r)
+          j_lo = instructions.size
+          instructions << Instruction.encode_jump_if_false(cmp_r, 0_i16)
+          instructions << Instruction.encode_abc(Opcode::Move, new_a_r, zero_r, 0_u8)
+          instructions[j_lo] = Instruction.encode_jump_if_false(cmp_r, (instructions.size - j_lo - 1).to_i16)
+          instructions << Instruction.encode_cmp(CompareSubOp::Gt, cmp_r, new_a_r, m255_r)
+          j_hi = instructions.size
+          instructions << Instruction.encode_jump_if_false(cmp_r, 0_i16)
+          instructions << Instruction.encode_abc(Opcode::Move, new_a_r, m255_r, 0_u8)
+          instructions[j_hi] = Instruction.encode_jump_if_false(cmp_r, (instructions.size - j_hi - 1).to_i16)
+          [factor_r, cur_a_r, cur_af_r, scaled_r, zero_r, cmp_r].each { |r| allocator.free_temp(r) }
+        else
+          raw_a = compile_2d_int32_arg(node.args[0], allocator, instructions, fn)
+          instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::And.value, new_a_r, raw_a, m255_r)
+          allocator.free_temp(raw_a)
+        end
+        instructions << Instruction.encode_rrr(Opcode::Shift, ShiftSubOp::Sll.value, new_a_r, new_a_r, s24_r)
+        instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::Or.value, dest, rgb_r, new_a_r)
+        [c_reg, rgb_mask_r, rgb_r, s24_r, m255_r, new_a_r].each { |r| allocator.free_temp(r) }
+        return dest
+      end
+
       has_class_method = @instance_method_names.includes?(node.name)
-      if !has_class_method
-        if node.name == "x" && node.obj
+      if recv_inferred == "Vector2" || !has_class_method
+        if node.name == "x" && node.obj && node.args.empty?
           obj_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
           instructions << Instruction.encode_vec2_get_x(dest, obj_reg)
           return dest
-        elsif node.name == "y" && node.obj
+        elsif node.name == "y" && node.obj && node.args.empty?
           obj_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
           instructions << Instruction.encode_vec2_get_y(dest, obj_reg)
           return dest
         elsif node.name == "x=" && node.obj && node.args.size > 0
           obj_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
-          val_reg = compile_node(node.args[0], allocator, instructions, fn)
+          val_reg = compile_gl_float32_arg(node.args[0], allocator, instructions, fn)
           instructions << Instruction.encode_vec2_set_x(obj_reg, val_reg)
+          allocator.free_temp(val_reg)
           return obj_reg
         elsif node.name == "y=" && node.obj && node.args.size > 0
           obj_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
-          val_reg = compile_node(node.args[0], allocator, instructions, fn)
+          val_reg = compile_gl_float32_arg(node.args[0], allocator, instructions, fn)
           instructions << Instruction.encode_vec2_set_y(obj_reg, val_reg)
+          allocator.free_temp(val_reg)
           return obj_reg
         end
       end
@@ -1827,6 +2158,87 @@ module Citrine
       [scale_r, mask_ff, sh8, sh16, sh24, g_sh, b_sh, a_sh].each { |r| allocator.free_temp(r) }
       chan_regs.each { |r| allocator.free_temp(r) }
       out_r
+    end
+
+    private def is_sound_struct_type?(t : String?) : Bool
+      return false unless t
+      clean = strip_nilable_type(t)
+      clean == "Sound" || clean == "Citrine::Sound" || clean == "Audio::Sound" || clean == "Citrine::Audio::Sound"
+    end
+
+    private def is_texture_struct_type?(t : String?) : Bool
+      return false unless t
+      clean = strip_nilable_type(t)
+      clean == "Texture" || clean == "Citrine::Texture"
+    end
+
+    private def compile_sound_handle_arg(
+      arg : Crystal::ASTNode,
+      allocator : RegisterAllocator,
+      instructions : Array(Instruction),
+      fn : CompiledFunction,
+    ) : UInt8
+      if is_sound_struct_type?(infer_expr_type(arg))
+        compile_node(Crystal::Call.new(arg, "handle"), allocator, instructions, fn)
+      else
+        compile_node(arg, allocator, instructions, fn)
+      end
+    end
+
+    private def compile_texture_handle_arg(
+      arg : Crystal::ASTNode,
+      allocator : RegisterAllocator,
+      instructions : Array(Instruction),
+      fn : CompiledFunction,
+    ) : UInt8
+      if is_texture_struct_type?(infer_expr_type(arg))
+        compile_node(Crystal::Call.new(arg, "handle"), allocator, instructions, fn)
+      else
+        compile_node(arg, allocator, instructions, fn)
+      end
+    end
+
+    private def is_2d_pixel_int_arg?(native_id : NativeId, idx : Int32) : Bool
+      case native_id
+      when NativeId::DrawRectangle then idx >= 0 && idx <= 3
+      when NativeId::DrawCircle    then idx >= 0 && idx <= 2
+      when NativeId::DrawLine      then idx >= 0 && idx <= 3
+      when NativeId::DrawTriangle  then idx >= 0 && idx <= 5
+      when NativeId::DrawQuad      then idx >= 0 && idx <= 7
+      when NativeId::DrawText      then idx >= 1 && idx <= 3
+      when NativeId::DrawTexture   then idx == 1 || idx == 2
+      else                              false
+      end
+    end
+
+    private def compile_2d_int32_arg(
+      arg : Crystal::ASTNode,
+      allocator : RegisterAllocator,
+      instructions : Array(Instruction),
+      fn : CompiledFunction,
+    ) : UInt8
+      if arg.is_a?(Crystal::NumberLiteral)
+        clean = arg.value.gsub("_", "")
+        if clean.includes?(".") || arg.kind == :f32 || arg.kind == :f64
+          iv = clean.to_f32.to_i32
+          return emit_int32_const_reg(iv, allocator, instructions)
+        end
+      end
+      arg_t = infer_expr_type(arg)
+      raw_r = compile_node(arg, allocator, instructions, fn)
+      if is_float_type?(arg_t)
+        out_r = allocator.alloc_temp
+        instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::FcvtSW.value, out_r, raw_r, 0_u8)
+        allocator.free_temp(raw_r)
+        out_r
+      elsif is_ambiguous_number_type?(arg_t)
+        out_r = allocator.alloc_temp
+        emit_number_to_int32(out_r, raw_r, allocator, instructions)
+        allocator.free_temp(raw_r)
+        out_r
+      else
+        raw_r
+      end
     end
   end
 end

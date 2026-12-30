@@ -81,7 +81,25 @@ module Citrine
       ast = expander.expand(ast)
 
       process_node(ast, program)
+      if existing_program.nil? && program.vm_contexts.empty? && program.loaded_requires.includes?("citrine")
+        auto_load_citrine_submodules(ast, program)
+      end
       program
+    end
+
+    private def auto_load_citrine_submodules(ast : Crystal::ASTNode, program : ParsedProgram)
+      src_str = ast.to_s
+      if !program.loaded_requires.includes?("citrine/draw3d") && !program.structs.has_key?("Model") &&
+         (src_str.includes?("Model") || src_str.includes?("Mesh") || src_str.includes?("Material") ||
+         src_str.includes?("Draw3D") || src_str.includes?("BoundingBox") || src_str.includes?("Matrix4") ||
+         src_str.includes?("load_model") || src_str.includes?("draw_3d"))
+        handle_require("citrine/draw3d", program)
+      end
+      if !program.loaded_requires.includes?("citrine/draw2d") && !program.modules.has_key?("Draw2D") &&
+         (src_str.includes?("Draw2D") || src_str.includes?("draw_rectangle_rotated") ||
+         src_str.includes?("draw_rounded_rectangle"))
+        handle_require("citrine/draw2d", program)
+      end
     end
 
     private def process_node(node : Crystal::ASTNode, program : ParsedProgram)

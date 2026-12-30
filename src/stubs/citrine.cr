@@ -60,6 +60,32 @@ struct Vector2
   def *(scalar : Number) : Vector2
     Vector2.new(@x * scalar.to_f32, @y * scalar.to_f32)
   end
+
+  # Divides 2D vector by numeric scalar.
+  def /(scalar : Number) : Vector2
+    s = scalar.to_f32
+    Vector2.new(@x / s, @y / s)
+  end
+
+  def self.zero : Vector2
+    Vector2.new(0.0_f32, 0.0_f32)
+  end
+
+  def self.one : Vector2
+    Vector2.new(1.0_f32, 1.0_f32)
+  end
+
+  def dot(other : Vector2) : Float32
+    @x * other.x + @y * other.y
+  end
+
+  def length_squared : Float32
+    @x * @x + @y * @y
+  end
+
+  def length : Float32
+    ::Math.sqrt(@x * @x + @y * @y).to_f32
+  end
 end
 
 # 2D Axis-Aligned Rectangle defined by position (x, y) and size (width, height).
@@ -238,28 +264,363 @@ struct Color
     @a = a.to_u8
   end
 
-  # Standard predefined colors.
-  White       = Color.new(255, 255, 255, 255)
-  Black       = Color.new(0, 0, 0, 255)
-  Red         = Color.new(255, 0, 0, 255)
-  Green       = Color.new(0, 255, 0, 255)
-  Blue        = Color.new(0, 0, 255, 255)
-  Yellow      = Color.new(255, 255, 0, 255)
-  Cyan        = Color.new(0, 255, 255, 255)
-  Magenta     = Color.new(255, 0, 255, 255)
-  Gray        = Color.new(128, 128, 128, 255)
-  DarkGray    = Color.new(80, 80, 80, 255)
-  LightGray   = Color.new(200, 200, 200, 255)
-  Orange      = Color.new(255, 165, 0, 255)
-  Purple      = Color.new(128, 0, 128, 255)
-  Gold        = Color.new(255, 203, 0, 255)
-  SkyBlue     = Color.new(102, 191, 255, 255)
-  RayWhite    = Color.new(245, 245, 245, 255)
-  Pink        = Color.new(255, 109, 194, 255)
-  Lime        = Color.new(0, 158, 47, 255)
-  DarkBlue    = Color.new(0, 82, 172, 255)
-  DarkGreen   = Color.new(0, 117, 44, 255)
-  Transparent = Color.new(0, 0, 0, 0)
+  # Creates a color from a 24-bit `0xRRGGBB` hex integer and optional alpha (`0..255`).
+  def self.hex(rgb : UInt32 | Int32 | Int64, a : Int = 255) : Color
+    u = rgb.to_u32!
+    Color.new(((u >> 16) & 0xFF_u32).to_u8, ((u >> 8) & 0xFF_u32).to_u8, (u & 0xFF_u32).to_u8, a.clamp(0, 255).to_u8)
+  end
+
+  # Alias for `Color.hex(rgb, a)`.
+  def self.from_hex(rgb : UInt32 | Int32 | Int64, a : Int = 255) : Color
+    hex(rgb, a)
+  end
+
+  # Returns a copy of `color` with alpha multiplied by `alpha` (`0.0..1.0`).
+  def self.fade(color : Color, alpha : Number) : Color
+    color.fade(alpha)
+  end
+
+  # Returns a copy of this color with explicit 8-bit alpha (`0..255`).
+  def with_alpha(new_a : Int) : Color
+    Color.new(@r, @g, @b, new_a.clamp(0, 255).to_u8)
+  end
+
+  # Alias for `#with_alpha(new_a)`.
+  def alpha(new_a : Int) : Color
+    with_alpha(new_a)
+  end
+
+  # Returns a copy of this color with alpha scaled by `factor` (`0.0..1.0`).
+  def fade(factor : Number) : Color
+    f = factor.to_f32.clamp(0.0_f32, 1.0_f32)
+    Color.new(@r, @g, @b, (@a.to_f32 * f + 0.5_f32).to_i32.clamp(0, 255).to_u8)
+  end
+
+  # Packs channels into GS `PSMCT32` `0xAABBGGRR` 32-bit unsigned integer format.
+  def to_u32 : UInt32
+    @r.to_u32 | (@g.to_u32 << 8) | (@b.to_u32 << 16) | (@a.to_u32 << 24)
+  end
+
+  # ===========================================================================
+  # Predefined Color Palette (`Citrine::Color::WHITE` / `Color::White`)
+  # ===========================================================================
+
+  # Neutrals & Achromatics
+  WHITE           = Color.new(255_u8, 255_u8, 255_u8, 255_u8)
+  RAYWHITE        = Color.new(245_u8, 245_u8, 245_u8, 255_u8)
+  RAY_WHITE       = RAYWHITE
+  SNOW            = Color.new(255_u8, 250_u8, 250_u8, 255_u8)
+  IVORY           = Color.new(255_u8, 255_u8, 240_u8, 255_u8)
+  GHOST_WHITE     = Color.new(248_u8, 248_u8, 255_u8, 255_u8)
+  GHOSTWHITE      = GHOST_WHITE
+  WHITE_SMOKE     = Color.new(245_u8, 245_u8, 245_u8, 255_u8)
+  WHITESMOKE      = WHITE_SMOKE
+  GAINSBORO       = Color.new(220_u8, 220_u8, 220_u8, 255_u8)
+  LIGHT_GRAY      = Color.new(200_u8, 200_u8, 200_u8, 255_u8)
+  LIGHTGRAY       = LIGHT_GRAY
+  LIGHT_GREY      = LIGHT_GRAY
+  LIGHTGREY       = LIGHT_GRAY
+  SILVER          = Color.new(192_u8, 192_u8, 192_u8, 255_u8)
+  GRAY            = Color.new(128_u8, 128_u8, 128_u8, 255_u8)
+  GREY            = GRAY
+  SLATE_GRAY      = Color.new(112_u8, 128_u8, 144_u8, 255_u8)
+  SLATEGRAY       = SLATE_GRAY
+  SLATE_GREY      = SLATE_GRAY
+  SLATEGREY       = SLATE_GRAY
+  DIM_GRAY        = Color.new(105_u8, 105_u8, 105_u8, 255_u8)
+  DIMGRAY         = DIM_GRAY
+  DIM_GREY        = DIM_GRAY
+  DIMGREY         = DIM_GRAY
+  DARK_GRAY       = Color.new(80_u8, 80_u8, 80_u8, 255_u8)
+  DARKGRAY        = DARK_GRAY
+  DARK_GREY       = DARK_GRAY
+  DARKGREY        = DARK_GRAY
+  CHARCOAL        = Color.new(54_u8, 69_u8, 79_u8, 255_u8)
+  DARK_SLATE_GRAY = Color.new(47_u8, 79_u8, 79_u8, 255_u8)
+  DARKSLATEGRAY   = DARK_SLATE_GRAY
+  DARK_SLATE_GREY = DARK_SLATE_GRAY
+  DARKSLATEGREY   = DARK_SLATE_GRAY
+  JET             = Color.new(34_u8, 34_u8, 34_u8, 255_u8)
+  BLACK           = Color.new(0_u8, 0_u8, 0_u8, 255_u8)
+  TRANSPARENT     = Color.new(0_u8, 0_u8, 0_u8, 0_u8)
+  BLANK           = TRANSPARENT
+
+  # Reds & Pinks
+  RED         = Color.new(255_u8, 0_u8, 0_u8, 255_u8)
+  LIGHT_RED   = Color.new(255_u8, 102_u8, 102_u8, 255_u8)
+  LIGHTRED    = LIGHT_RED
+  DARK_RED    = Color.new(139_u8, 0_u8, 0_u8, 255_u8)
+  DARKRED     = DARK_RED
+  MAROON      = Color.new(190_u8, 33_u8, 55_u8, 255_u8)
+  CRIMSON     = Color.new(220_u8, 20_u8, 60_u8, 255_u8)
+  FIREBRICK   = Color.new(178_u8, 34_u8, 34_u8, 255_u8)
+  INDIAN_RED  = Color.new(205_u8, 92_u8, 92_u8, 255_u8)
+  INDIANRED   = INDIAN_RED
+  SCARLET     = Color.new(255_u8, 36_u8, 0_u8, 255_u8)
+  RUBY        = Color.new(224_u8, 17_u8, 95_u8, 255_u8)
+  TOMATO      = Color.new(255_u8, 99_u8, 71_u8, 255_u8)
+  CORAL       = Color.new(255_u8, 127_u8, 80_u8, 255_u8)
+  LIGHT_CORAL = Color.new(240_u8, 128_u8, 128_u8, 255_u8)
+  LIGHTCORAL  = LIGHT_CORAL
+  SALMON      = Color.new(250_u8, 128_u8, 114_u8, 255_u8)
+  PINK        = Color.new(255_u8, 109_u8, 194_u8, 255_u8)
+  LIGHT_PINK  = Color.new(255_u8, 182_u8, 193_u8, 255_u8)
+  LIGHTPINK   = LIGHT_PINK
+  HOT_PINK    = Color.new(255_u8, 105_u8, 180_u8, 255_u8)
+  HOTPINK     = HOT_PINK
+  DEEP_PINK   = Color.new(255_u8, 20_u8, 147_u8, 255_u8)
+  DEEPPINK    = DEEP_PINK
+  ROSE        = Color.new(255_u8, 0_u8, 127_u8, 255_u8)
+
+  # Oranges, Yellows & Browns
+  ORANGE       = Color.new(255_u8, 165_u8, 0_u8, 255_u8)
+  DARK_ORANGE  = Color.new(255_u8, 140_u8, 0_u8, 255_u8)
+  DARKORANGE   = DARK_ORANGE
+  ORANGE_RED   = Color.new(255_u8, 69_u8, 0_u8, 255_u8)
+  ORANGERED    = ORANGE_RED
+  PEACH        = Color.new(255_u8, 218_u8, 185_u8, 255_u8)
+  APRICOT      = Color.new(251_u8, 206_u8, 177_u8, 255_u8)
+  AMBER        = Color.new(255_u8, 191_u8, 0_u8, 255_u8)
+  CITRINE      = Color.new(228_u8, 208_u8, 10_u8, 255_u8)
+  GOLD         = Color.new(255_u8, 203_u8, 0_u8, 255_u8)
+  GOLDENROD    = Color.new(218_u8, 165_u8, 32_u8, 255_u8)
+  YELLOW       = Color.new(255_u8, 255_u8, 0_u8, 255_u8)
+  LIGHT_YELLOW = Color.new(255_u8, 255_u8, 224_u8, 255_u8)
+  LIGHTYELLOW  = LIGHT_YELLOW
+  LEMON        = Color.new(255_u8, 247_u8, 0_u8, 255_u8)
+  CREAM        = Color.new(255_u8, 253_u8, 208_u8, 255_u8)
+  KHAKI        = Color.new(240_u8, 230_u8, 140_u8, 255_u8)
+  DARK_KHAKI   = Color.new(189_u8, 183_u8, 107_u8, 255_u8)
+  DARKKHAKI    = DARK_KHAKI
+  WHEAT        = Color.new(245_u8, 222_u8, 179_u8, 255_u8)
+  BEIGE        = Color.new(211_u8, 176_u8, 131_u8, 255_u8)
+  TAN          = Color.new(210_u8, 180_u8, 140_u8, 255_u8)
+  PERU         = Color.new(205_u8, 133_u8, 63_u8, 255_u8)
+  CHOCOLATE    = Color.new(210_u8, 105_u8, 30_u8, 255_u8)
+  SIENNA       = Color.new(160_u8, 82_u8, 45_u8, 255_u8)
+  SADDLE_BROWN = Color.new(139_u8, 69_u8, 19_u8, 255_u8)
+  SADDLEBROWN  = SADDLE_BROWN
+  BROWN        = Color.new(127_u8, 106_u8, 79_u8, 255_u8)
+  DARK_BROWN   = Color.new(76_u8, 63_u8, 47_u8, 255_u8)
+  DARKBROWN    = DARK_BROWN
+  BRONZE       = Color.new(205_u8, 127_u8, 50_u8, 255_u8)
+  COPPER       = Color.new(184_u8, 115_u8, 51_u8, 255_u8)
+
+  # Greens
+  GREEN            = Color.new(0_u8, 255_u8, 0_u8, 255_u8)
+  LIME             = Color.new(0_u8, 158_u8, 47_u8, 255_u8)
+  LIME_GREEN       = Color.new(50_u8, 205_u8, 50_u8, 255_u8)
+  LIMEGREEN        = LIME_GREEN
+  DARK_GREEN       = Color.new(0_u8, 117_u8, 44_u8, 255_u8)
+  DARKGREEN        = DARK_GREEN
+  LIGHT_GREEN      = Color.new(144_u8, 238_u8, 144_u8, 255_u8)
+  LIGHTGREEN       = LIGHT_GREEN
+  PALE_GREEN       = Color.new(152_u8, 251_u8, 152_u8, 255_u8)
+  PALEGREEN        = PALE_GREEN
+  SPRING_GREEN     = Color.new(0_u8, 255_u8, 127_u8, 255_u8)
+  SPRINGGREEN      = SPRING_GREEN
+  CHARTREUSE       = Color.new(127_u8, 255_u8, 0_u8, 255_u8)
+  LAWN_GREEN       = Color.new(124_u8, 252_u8, 0_u8, 255_u8)
+  LAWNGREEN        = LAWN_GREEN
+  YELLOW_GREEN     = Color.new(154_u8, 205_u8, 50_u8, 255_u8)
+  YELLOWGREEN      = YELLOW_GREEN
+  FOREST_GREEN     = Color.new(34_u8, 139_u8, 34_u8, 255_u8)
+  FORESTGREEN      = FOREST_GREEN
+  SEA_GREEN        = Color.new(46_u8, 139_u8, 87_u8, 255_u8)
+  SEAGREEN         = SEA_GREEN
+  EMERALD          = Color.new(80_u8, 200_u8, 120_u8, 255_u8)
+  JADE             = Color.new(0_u8, 168_u8, 107_u8, 255_u8)
+  MINT             = Color.new(62_u8, 180_u8, 137_u8, 255_u8)
+  OLIVE            = Color.new(128_u8, 128_u8, 0_u8, 255_u8)
+  DARK_OLIVE_GREEN = Color.new(85_u8, 107_u8, 47_u8, 255_u8)
+  DARKOLIVEGREEN   = DARK_OLIVE_GREEN
+
+  # Cyans & Blues
+  CYAN            = Color.new(0_u8, 255_u8, 255_u8, 255_u8)
+  AQUA            = CYAN
+  LIGHT_CYAN      = Color.new(224_u8, 255_u8, 255_u8, 255_u8)
+  LIGHTCYAN       = LIGHT_CYAN
+  DARK_CYAN       = Color.new(0_u8, 139_u8, 139_u8, 255_u8)
+  DARKCYAN        = DARK_CYAN
+  TEAL            = Color.new(0_u8, 128_u8, 128_u8, 255_u8)
+  TURQUOISE       = Color.new(64_u8, 224_u8, 208_u8, 255_u8)
+  AQUAMARINE      = Color.new(127_u8, 255_u8, 212_u8, 255_u8)
+  SKY_BLUE        = Color.new(102_u8, 191_u8, 255_u8, 255_u8)
+  SKYBLUE         = SKY_BLUE
+  DEEP_SKY_BLUE   = Color.new(0_u8, 191_u8, 255_u8, 255_u8)
+  DEEPSKYBLUE     = DEEP_SKY_BLUE
+  LIGHT_BLUE      = Color.new(173_u8, 216_u8, 230_u8, 255_u8)
+  LIGHTBLUE       = LIGHT_BLUE
+  POWDER_BLUE     = Color.new(176_u8, 224_u8, 230_u8, 255_u8)
+  POWDERBLUE      = POWDER_BLUE
+  CADET_BLUE      = Color.new(95_u8, 158_u8, 160_u8, 255_u8)
+  CADETBLUE       = CADET_BLUE
+  STEEL_BLUE      = Color.new(70_u8, 130_u8, 180_u8, 255_u8)
+  STEELBLUE       = STEEL_BLUE
+  CORNFLOWER_BLUE = Color.new(100_u8, 149_u8, 237_u8, 255_u8)
+  CORNFLOWERBLUE  = CORNFLOWER_BLUE
+  DODGER_BLUE     = Color.new(30_u8, 144_u8, 255_u8, 255_u8)
+  DODGERBLUE      = DODGER_BLUE
+  ROYAL_BLUE      = Color.new(65_u8, 105_u8, 225_u8, 255_u8)
+  ROYALBLUE       = ROYAL_BLUE
+  COBALT          = Color.new(0_u8, 71_u8, 171_u8, 255_u8)
+  AZURE           = Color.new(0_u8, 127_u8, 255_u8, 255_u8)
+  BLUE            = Color.new(0_u8, 0_u8, 255_u8, 255_u8)
+  MEDIUM_BLUE     = Color.new(0_u8, 0_u8, 205_u8, 255_u8)
+  MEDIUMBLUE      = MEDIUM_BLUE
+  DARK_BLUE       = Color.new(0_u8, 82_u8, 172_u8, 255_u8)
+  DARKBLUE        = DARK_BLUE
+  NAVY            = Color.new(0_u8, 0_u8, 128_u8, 255_u8)
+  MIDNIGHT_BLUE   = Color.new(25_u8, 25_u8, 112_u8, 255_u8)
+  MIDNIGHTBLUE    = MIDNIGHT_BLUE
+
+  # Purples, Violets & Magentas
+  MAGENTA        = Color.new(255_u8, 0_u8, 255_u8, 255_u8)
+  FUCHSIA        = MAGENTA
+  DARK_MAGENTA   = Color.new(139_u8, 0_u8, 139_u8, 255_u8)
+  DARKMAGENTA    = DARK_MAGENTA
+  PURPLE         = Color.new(128_u8, 0_u8, 128_u8, 255_u8)
+  DARK_PURPLE    = Color.new(112_u8, 31_u8, 126_u8, 255_u8)
+  DARKPURPLE     = DARK_PURPLE
+  REBECCA_PURPLE = Color.new(102_u8, 51_u8, 153_u8, 255_u8)
+  REBECCAPURPLE  = REBECCA_PURPLE
+  INDIGO         = Color.new(75_u8, 0_u8, 130_u8, 255_u8)
+  SLATE_BLUE     = Color.new(106_u8, 90_u8, 205_u8, 255_u8)
+  SLATEBLUE      = SLATE_BLUE
+  VIOLET         = Color.new(135_u8, 60_u8, 190_u8, 255_u8)
+  BLUE_VIOLET    = Color.new(138_u8, 43_u8, 226_u8, 255_u8)
+  BLUEVIOLET     = BLUE_VIOLET
+  ORCHID         = Color.new(218_u8, 112_u8, 214_u8, 255_u8)
+  PLUM           = Color.new(221_u8, 160_u8, 221_u8, 255_u8)
+  THISTLE        = Color.new(216_u8, 191_u8, 216_u8, 255_u8)
+  LAVENDER       = Color.new(230_u8, 230_u8, 250_u8, 255_u8)
+  LILAC          = Color.new(200_u8, 162_u8, 200_u8, 255_u8)
+
+  # PascalCase aliases
+  White          = WHITE
+  RayWhite       = RAYWHITE
+  Snow           = SNOW
+  Ivory          = IVORY
+  GhostWhite     = GHOST_WHITE
+  WhiteSmoke     = WHITE_SMOKE
+  Gainsboro      = GAINSBORO
+  LightGray      = LIGHT_GRAY
+  LightGrey      = LIGHT_GRAY
+  Silver         = SILVER
+  Gray           = GRAY
+  Grey           = GRAY
+  SlateGray      = SLATE_GRAY
+  SlateGrey      = SLATE_GRAY
+  DimGray        = DIM_GRAY
+  DimGrey        = DIM_GRAY
+  DarkGray       = DARK_GRAY
+  DarkGrey       = DARK_GRAY
+  Charcoal       = CHARCOAL
+  DarkSlateGray  = DARK_SLATE_GRAY
+  DarkSlateGrey  = DARK_SLATE_GRAY
+  Jet            = JET
+  Black          = BLACK
+  Transparent    = TRANSPARENT
+  Blank          = BLANK
+  Red            = RED
+  LightRed       = LIGHT_RED
+  DarkRed        = DARK_RED
+  Maroon         = MAROON
+  Crimson        = CRIMSON
+  Firebrick      = FIREBRICK
+  IndianRed      = INDIAN_RED
+  Scarlet        = SCARLET
+  Ruby           = RUBY
+  Tomato         = TOMATO
+  Coral          = CORAL
+  LightCoral     = LIGHT_CORAL
+  Salmon         = SALMON
+  Pink           = PINK
+  LightPink      = LIGHT_PINK
+  HotPink        = HOT_PINK
+  DeepPink       = DEEP_PINK
+  Rose           = ROSE
+  Orange         = ORANGE
+  DarkOrange     = DARK_ORANGE
+  OrangeRed      = ORANGE_RED
+  Peach          = PEACH
+  Apricot        = APRICOT
+  Amber          = AMBER
+  Citrine        = CITRINE
+  Gold           = GOLD
+  Goldenrod      = GOLDENROD
+  Yellow         = YELLOW
+  LightYellow    = LIGHT_YELLOW
+  Lemon          = LEMON
+  Cream          = CREAM
+  Khaki          = KHAKI
+  DarkKhaki      = DARK_KHAKI
+  Wheat          = WHEAT
+  Beige          = BEIGE
+  Tan            = TAN
+  Peru           = PERU
+  Chocolate      = CHOCOLATE
+  Sienna         = SIENNA
+  SaddleBrown    = SADDLE_BROWN
+  Brown          = BROWN
+  DarkBrown      = DARK_BROWN
+  Bronze         = BRONZE
+  Copper         = COPPER
+  Green          = GREEN
+  Lime           = LIME
+  LimeGreen      = LIME_GREEN
+  DarkGreen      = DARK_GREEN
+  LightGreen     = LIGHT_GREEN
+  PaleGreen      = PALE_GREEN
+  SpringGreen    = SPRING_GREEN
+  Chartreuse     = CHARTREUSE
+  LawnGreen      = LAWN_GREEN
+  YellowGreen    = YELLOW_GREEN
+  ForestGreen    = FOREST_GREEN
+  SeaGreen       = SEA_GREEN
+  Emerald        = EMERALD
+  Jade           = JADE
+  Mint           = MINT
+  Olive          = OLIVE
+  DarkOliveGreen = DARK_OLIVE_GREEN
+  Cyan           = CYAN
+  Aqua           = AQUA
+  LightCyan      = LIGHT_CYAN
+  DarkCyan       = DARK_CYAN
+  Teal           = TEAL
+  Turquoise      = TURQUOISE
+  Aquamarine     = AQUAMARINE
+  SkyBlue        = SKY_BLUE
+  DeepSkyBlue    = DEEP_SKY_BLUE
+  LightBlue      = LIGHT_BLUE
+  PowderBlue     = POWDER_BLUE
+  CadetBlue      = CADET_BLUE
+  SteelBlue      = STEEL_BLUE
+  CornflowerBlue = CORNFLOWER_BLUE
+  DodgerBlue     = DODGER_BLUE
+  RoyalBlue      = ROYAL_BLUE
+  Cobalt         = COBALT
+  Azure          = AZURE
+  Blue           = BLUE
+  MediumBlue     = MEDIUM_BLUE
+  DarkBlue       = DARK_BLUE
+  Navy           = NAVY
+  MidnightBlue   = MIDNIGHT_BLUE
+  Magenta        = MAGENTA
+  Fuchsia        = FUCHSIA
+  DarkMagenta    = DARK_MAGENTA
+  Purple         = PURPLE
+  DarkPurple     = DARK_PURPLE
+  RebeccaPurple  = REBECCA_PURPLE
+  Indigo         = INDIGO
+  SlateBlue      = SLATE_BLUE
+  Violet         = VIOLET
+  BlueViolet     = BLUE_VIOLET
+  Orchid         = ORCHID
+  Plum           = PLUM
+  Thistle        = THISTLE
+  Lavender       = LAVENDER
+  Lilac          = LILAC
 end
 
 # Physical DualShock 2 controller button enumeration on PlayStation 2.
@@ -933,10 +1294,70 @@ module Test
   end
 end
 
+# Streamed background music handle (`.cas` Citrine Audio Stream) decoded autonomously on SPU2 via `S.IRX`.
+struct Music
+  property path : String
+  property looping : Bool
+
+  def initialize(@path : String, @looping : Bool = true)
+  end
+
+  # Opens a `.cas` (or `.ogg` / `.mp3` / `.wav` / `.flac` auto-mapped to `.cas`) music stream handle.
+  def self.load(path : String, loop : Bool = true) : Music
+    eff = path
+    if !::File.exists?(eff)
+      if eff.ends_with?(".ogg") || eff.ends_with?(".mp3") || eff.ends_with?(".wav")
+        eff = eff[0, eff.bytesize - 4] + ".cas"
+      elsif eff.ends_with?(".flac") || eff.ends_with?(".opus")
+        eff = eff[0, eff.bytesize - 5] + ".cas"
+      end
+    end
+    Music.new(eff, loop)
+  end
+
+  def play : Bool
+    Citrine.play_stream(@path)
+  end
+
+  def pause : Bool
+    Citrine.pause_stream
+  end
+
+  def resume : Bool
+    Citrine.resume_stream
+  end
+
+  def stop : Bool
+    Citrine.stop_stream
+  end
+
+  def playing? : Bool
+    Citrine.cdda_status != 0
+  end
+
+  def seek(time_sec : Number) : Bool
+    Citrine.seek_stream(time_sec.to_f32)
+  end
+
+  def volume=(vol : Int32) : Int32
+    Citrine.set_stream_volume(vol)
+    vol
+  end
+
+  def unload : Nil
+    Citrine.stop_stream
+    nil
+  end
+end
+
 # Core Citrine runtime module exposing display, rendering, input, audio, video,
 # coroutine fibers, channels, and diagnostic facilities.
 module Citrine
+  alias Color = ::Color
   alias Vector2 = ::Vector2
+  alias Vector3 = ::Vector3
+  alias Camera3D = ::Camera3D
+  alias Button = ::Button
   alias Rect = ::Rect
   alias Rectangle = ::Rectangle
   alias Palette = ::Palette
@@ -945,6 +1366,7 @@ module Citrine
   alias SpriteSheet = ::SpriteSheet
   alias TextAlign = ::TextAlign
   alias Font = ::Font
+  alias Music = ::Music
 
   # =========================================================================
 
@@ -962,6 +1384,31 @@ module Citrine
   # Returns true if the display output context remains open and active.
   def self.window_open? : Bool
     true
+  end
+
+  # Returns false while the PlayStation 2 display loop remains active (`!Citrine.window_open?`).
+  def self.window_should_close? : Bool
+    !window_open?
+  end
+
+  # Returns the active GS framebuffer width in pixels (`640`).
+  def self.get_screen_width : Int32
+    640
+  end
+
+  # Alias for `Citrine.get_screen_width`.
+  def self.screen_width : Int32
+    640
+  end
+
+  # Returns the active GS framebuffer height in pixels (`448` NTSC/480p, `512` PAL).
+  def self.get_screen_height : Int32
+    get_video_mode == 2 ? 512 : 448
+  end
+
+  # Alias for `Citrine.get_screen_height`.
+  def self.screen_height : Int32
+    get_screen_height
   end
 
   # PlayStation 2 Graphics Synthesizer CRT / EDTV scanout modes (`640 x 448` resolution).
@@ -1003,6 +1450,16 @@ module Citrine
   # Returns elapsed time since previous frame step in seconds.
   def self.get_delta_time : Float32
     0.016667_f32
+  end
+
+  # Alias for `Citrine.get_delta_time` (Raylib `GetFrameTime` compatibility).
+  def self.get_frame_time : Float32
+    get_delta_time
+  end
+
+  # Alias for `Citrine.get_delta_time`.
+  def self.delta_time : Float32
+    get_delta_time
   end
 
   # Main game loop executing `block` repeatedly while the display window is open.
@@ -1198,8 +1655,21 @@ module Citrine
   def self.draw_rectangle(x : Number, y : Number, width : Number, height : Number, color : Color)
   end
 
+  # Draws a 2D wireframe rectangle outline with upper-left corner at `(x, y)` and size `(width, height)`.
+  def self.draw_rectangle_lines(x : Number, y : Number, width : Number, height : Number, color : Color)
+  end
+
+  # Draws a 2D solid filled `Rect` with `color`.
+  def self.draw_rectangle_rec(rec : Rect, color : Color)
+    draw_rectangle(rec.x, rec.y, rec.width, rec.height, color)
+  end
+
   # Draws a 2D filled circle centered at `(cx, cy)` with radius `radius`.
   def self.draw_circle(cx : Number, cy : Number, radius : Number, color : Color)
+  end
+
+  # Draws a 2D wireframe circle outline centered at `(cx, cy)` with radius `radius`.
+  def self.draw_circle_lines(cx : Number, cy : Number, radius : Number, color : Color)
   end
 
   # Draws a 2D line segment between `(x1, y1)` and `(x2, y2)`.
@@ -1219,6 +1689,22 @@ module Citrine
 
   # Renders text string `text` at position `(x, y)` with size `font_size` and `color`.
   def self.draw_text(text : String, x : Number, y : Number, font_size : Int32, color : Color)
+  end
+
+  # Renders text using a `Font` loaded from `.cbf` (`CBF1` / `CBF2`) at `(x, y)` with `size` and `color`.
+  def self.draw_text_ex(font : Font, text : String, x : Number, y : Number, size : Number = 16, color : Color = Color::WHITE) : Nil
+    font.draw(text, x.to_i32, y.to_i32, size.to_i32, color)
+  end
+
+  # Renders text using a `Font` at `(x, y)` with Raylib-compatible `(font, text, x, y, font_size, spacing, color)` signature.
+  def self.draw_text_ex(font : Font, text : String, x : Number, y : Number, size : Number, spacing : Number, color : Color = Color::WHITE) : Nil
+    _ = spacing
+    font.draw(text, x.to_i32, y.to_i32, size.to_i32, color)
+  end
+
+  # Renders current measured FPS counter (`"{fps} FPS"`) at `(x, y)`.
+  def self.draw_fps(x : Number = 16, y : Number = 16, font_size : Int32 = 16, color : Color = Color::LIME) : Nil
+    draw_text("#{get_fps} FPS", x, y, font_size, color)
   end
 
   # =========================================================================
@@ -1414,30 +1900,71 @@ module Citrine
     1_u32
   end
 
-  # Starts playback of audio sample `sound_id` (or `.cas` path) on an available SPU2 hardware voice channel.
-  def self.play_sound(sound_id : UInt32 | Int32 | String)
+  # Starts playback of audio sample `sound_id` (`Sound`, handle ID, or `.cas` path) on an available SPU2 hardware voice channel.
+  def self.play_sound(sound_id : Citrine::Audio::Sound | UInt32 | Int32 | String)
   end
 
   # Stops playback of audio sample `sound_id`.
-  def self.stop_sound(sound_id : UInt32 | UInt16 | Int32)
+  def self.stop_sound(sound_id : Citrine::Audio::Sound | UInt32 | UInt16 | Int32)
   end
 
   # Sets the playback volume for an active sound effect.
-  def self.set_sound_volume(sound_id : UInt32 | UInt16 | Int32, vol : Int32)
+  def self.set_sound_volume(sound_id : Citrine::Audio::Sound | UInt32 | UInt16 | Int32, vol : Int32)
   end
 
   # Sets the playback pitch multiplier for an active sound effect.
-  def self.set_sound_pitch(sound_id : UInt32 | UInt16 | Int32, pitch : Float32 | Float64 | Number)
+  def self.set_sound_pitch(sound_id : Citrine::Audio::Sound | UInt32 | UInt16 | Int32, pitch : Float32 | Float64 | Number)
   end
 
   # Unloads sound sample from SPU2 sound memory (`0x24000..0x1FFFFF`).
-  def self.unload_sound(sound_id : UInt32 | UInt16 | Int32)
+  def self.unload_sound(sound_id : Citrine::Audio::Sound | UInt32 | UInt16 | Int32)
   end
 
   # Returns the exact playback duration in seconds of a loaded SPU2 `.vag` sound effect handle.
-  def self.sound_duration(sound_id : UInt32 | UInt16 | Int32) : Float32
+  def self.sound_duration(sound_id : Citrine::Audio::Sound | UInt32 | UInt16 | Int32) : Float32
     _ = sound_id
     0.0_f32
+  end
+
+  # Opens a streamed `.cas` background music handle.
+  def self.load_music_stream(path : String, loop : Bool = true) : Music
+    Music.load(path, loop)
+  end
+
+  # Starts streaming `.cas` background music on SPU2 via `S.IRX`.
+  def self.play_music_stream(music : Music | String) : Bool
+    music.is_a?(Music) ? music.play : play_stream(music)
+  end
+
+  # Pauses the active `.cas` background music stream.
+  def self.pause_music_stream(music : Music? = nil) : Bool
+    _ = music
+    pause_stream
+  end
+
+  # Resumes the paused `.cas` background music stream.
+  def self.resume_music_stream(music : Music? = nil) : Bool
+    _ = music
+    resume_stream
+  end
+
+  # Stops the active `.cas` background music stream.
+  def self.stop_music_stream(music : Music? = nil) : Bool
+    _ = music
+    stop_stream
+  end
+
+  # Unloads / stops the `.cas` background music stream.
+  def self.unload_music_stream(music : Music? = nil) : Nil
+    _ = music
+    stop_stream
+    nil
+  end
+
+  # No-op Raylib compatibility hook (`S.IRX` streams `.cas` autonomously on the PS2 IOP).
+  def self.update_music_stream(music : Music? = nil) : Nil
+    _ = music
+    nil
   end
 
   # Freezes all active SPU2 polyphonic `.vag` sound effect voices (`Voices 2..21`) in-place without key-off.
@@ -2105,6 +2632,8 @@ require "./citrine/video"
 require "./citrine/rng"
 
 module Citrine
+  alias Sound = Citrine::Audio::Sound
+  alias Video = Citrine::VideoStream
   alias WorkerPool = Citrine::Concurrency::WorkerPool
   alias ComputePool = Citrine::Concurrency::ComputePool
   alias Pipeline = Citrine::Concurrency::Pipeline
@@ -2138,6 +2667,10 @@ end
 macro context(name, &block)
   {{block.body}}
 end
+
+alias Sound = Citrine::Audio::Sound
+alias VideoStream = Citrine::VideoStream
+alias Video = Citrine::VideoStream
 
 # Top-level exit keyword breaking the active Citrine.main_loop
 def exit(status : Int = 0)

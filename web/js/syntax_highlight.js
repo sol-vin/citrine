@@ -41,18 +41,28 @@ const CRYSTAL_DECL_KEYWORDS = new Set([
 
 const CITRINE_DSL_BUILTINS = new Set([
   'puts', 'print', 'p', 'pp', 'sprintf', 'raise', 'spawn', 'loop', 'sleep', 'exit',
-  'init_window', 'close_window', 'window_should_close', 'set_target_fps', 'set_video_mode',
+  'init_window', 'close_window', 'window_open?', 'window_should_close?', 'window_should_close',
+  'set_target_fps', 'set_video_mode', 'get_fps', 'get_delta_time', 'get_frame_time',
+  'get_screen_width', 'get_screen_height', 'screen_width', 'screen_height',
   'main_loop', 'begin_drawing', 'end_drawing', 'begin_mode_3d', 'end_mode_3d',
-  'clear_background', 'draw_2d', 'draw_3d', 'draw_text', 'draw_fps',
-  'draw_rectangle', 'draw_rectangle_lines', 'draw_circle', 'draw_line',
+  'clear_background', 'draw_2d', 'draw_3d', 'draw_text', 'draw_text_ex', 'draw_fps',
+  'draw_rectangle', 'draw_rectangle_rec', 'draw_rectangle_lines', 'draw_circle', 'draw_circle_lines', 'draw_line',
   'draw_triangle', 'draw_triangle_3d', 'draw_cube', 'draw_cube_wires', 'draw_grid',
-  'draw_model', 'draw_model_ex', 'draw_mesh', 'draw_billboard',
-  'load_model', 'unload_model', 'load_texture', 'unload_texture',
+  'draw_model', 'draw_model_ex', 'draw_mesh', 'draw_billboard', 'draw_texture', 'draw_texture_rec', 'draw_texture_pro',
+  'load_model', 'unload_model', 'load_texture', 'unload_texture', 'load_sound', 'play_sound', 'stop_sound', 'unload_sound',
+  'load_music_stream', 'play_music_stream', 'pause_music_stream', 'resume_music_stream', 'stop_music_stream', 'unload_music_stream',
+  'button_down?', 'button_pressed?', 'button_released?', 'get_analog', 'set_rumble',
   'bake_texture', 'bake_font', 'bake_sound', 'bake_model', 'bake_mesh',
   'disc_layout', 'export_overlay',
   'add_model', 'add_model_dir', 'add_model_collection',
   'add_font', 'add_font_dir', 'add_track', 'add_album', 'add_video',
   'build_model_disc!', 'build_font_disc!', 'build_album_disc!', 'build_video_disc!',
+]);
+
+const ACRONYM_MODULE_TAGS = new Set([
+  'GL', 'UI', 'IO', 'GC', 'FS', 'VU0', 'ISO', 'ELF', 'IOP', 'SPU', 'DMA', 'GIF',
+  'VFS', 'USB', 'HDD', 'TCP', 'UDP', 'NET', 'RNG', 'FPS', 'UDF', 'CBF', 'CBM',
+  'CBT', 'CVF', 'CAS', 'PAK', 'SFX',
 ]);
 
 const CRYSTAL_NUM_SUFFIX_RE = /^_?(?:f32|f64|i8|i16|i32|i64|i128|u8|u16|u32|u64|u128)\b/;
@@ -89,7 +99,7 @@ const citrineCrystalParser = {
 
     // 3. Separate `SCREAMING_CAPS` constants (`qualifier` -> `tags.modifier`) from `CamelCase` Types (`tag`)
     if (tok === 'tag') {
-      if (cur.length >= 2 && /^[A-Z][A-Z0-9_]+$/.test(cur) && /[0-9_]/.test(cur)) {
+      if (cur.length >= 2 && /^[A-Z][A-Z0-9_]+$/.test(cur) && !ACRONYM_MODULE_TAGS.has(cur) && (cur.length >= 3 || /[0-9_]/.test(cur))) {
         return 'qualifier';
       }
       return 'tag';

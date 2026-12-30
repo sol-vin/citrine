@@ -20,6 +20,7 @@ module Citrine
     @@sprite_sheet_def : Crystal::ClassDef? = nil
     @@random_def : Crystal::ClassDef? = nil
     @@sound_def : Crystal::ClassDef? = nil
+    @@music_def : Crystal::ClassDef? = nil
     @@font_def : Crystal::ClassDef? = nil
     @@video_stream_def : Crystal::ClassDef? = nil
 
@@ -995,6 +996,65 @@ module Citrine
               Citrine.unload_sound(@handle)
               @handle = 0
             end
+            nil
+          end
+        end
+      CR
+      )).clone
+    end
+
+    def self.music_def : Crystal::ClassDef
+      (@@music_def ||= parse_class_def(<<-'CR'
+        struct Music
+          property path : String
+          property looping : Bool
+
+          def initialize(@path : String, @looping : Bool = true)
+          end
+
+          def self.load(path : String, loop : Bool = true) : Music
+            eff = path
+            if !File.exists?(eff)
+              if eff.ends_with?(".ogg") || eff.ends_with?(".mp3") || eff.ends_with?(".wav")
+                eff = eff[0, eff.size - 4] + ".cas"
+              elsif eff.ends_with?(".flac") || eff.ends_with?(".opus")
+                eff = eff[0, eff.size - 5] + ".cas"
+              end
+            end
+            Music.new(eff, loop)
+          end
+
+          def play : Bool
+            Citrine.play_stream(@path)
+          end
+
+          def pause : Bool
+            Citrine.pause_stream
+          end
+
+          def resume : Bool
+            Citrine.resume_stream
+          end
+
+          def stop : Bool
+            Citrine.stop_stream
+          end
+
+          def playing? : Bool
+            Citrine.cdda_status != 0
+          end
+
+          def seek(time_sec : Float32) : Bool
+            Citrine.seek_stream(time_sec)
+          end
+
+          def volume=(vol : Int32) : Int32
+            Citrine.set_stream_volume(vol)
+            vol
+          end
+
+          def unload : Nil
+            Citrine.stop_stream
             nil
           end
         end
@@ -2878,30 +2938,49 @@ module Citrine
     end
 
     def self.stdlib_function_name?(fn_name : String) : Bool
-      fn_name.starts_with?("Exception#") ||
-        fn_name.starts_with?("DivisionByZeroError#") ||
-        fn_name.starts_with?("BitArray#") ||
-        fn_name.starts_with?("FileStream#") ||
-        fn_name.starts_with?("Texture#") ||
-        fn_name.starts_with?("Texture.") ||
-        fn_name.starts_with?("Texture::") ||
-        fn_name.starts_with?("SpriteSheet#") ||
-        fn_name.starts_with?("SpriteSheet.") ||
-        fn_name.starts_with?("SpriteSheet::") ||
-        fn_name.starts_with?("Random#") ||
-        fn_name.starts_with?("Random.") ||
-        fn_name.starts_with?("Random::") ||
-        fn_name.starts_with?("Sound#") ||
-        fn_name.starts_with?("Sound.") ||
-        fn_name.starts_with?("Sound::") ||
-        fn_name.starts_with?("Font#") ||
-        fn_name.starts_with?("Font.") ||
-        fn_name.starts_with?("Font::") ||
-        fn_name.starts_with?("VideoStream#") ||
-        fn_name.starts_with?("VideoStream.") ||
-        fn_name.starts_with?("VideoStream::") ||
-        fn_name.starts_with?("Set__") ||
-        fn_name.starts_with?("Deque__")
+      clean = fn_name.starts_with?("Citrine::") ? fn_name[9..-1] : fn_name
+      clean.starts_with?("Exception#") ||
+        clean.starts_with?("DivisionByZeroError#") ||
+        clean.starts_with?("BitArray#") ||
+        clean.starts_with?("FileStream#") ||
+        clean.starts_with?("Vector3#") ||
+        clean.starts_with?("Vector3.") ||
+        clean.starts_with?("Vector3::") ||
+        clean.starts_with?("Camera3D#") ||
+        clean.starts_with?("Camera3D.") ||
+        clean.starts_with?("Camera3D::") ||
+        clean.starts_with?("Rect#") ||
+        clean.starts_with?("Rect.") ||
+        clean.starts_with?("Rect::") ||
+        clean.starts_with?("Rectangle#") ||
+        clean.starts_with?("Rectangle.") ||
+        clean.starts_with?("Rectangle::") ||
+        clean.starts_with?("Texture#") ||
+        clean.starts_with?("Texture.") ||
+        clean.starts_with?("Texture::") ||
+        clean.starts_with?("SpriteSheet#") ||
+        clean.starts_with?("SpriteSheet.") ||
+        clean.starts_with?("SpriteSheet::") ||
+        clean.starts_with?("Random#") ||
+        clean.starts_with?("Random.") ||
+        clean.starts_with?("Random::") ||
+        clean.starts_with?("Sound#") ||
+        clean.starts_with?("Sound.") ||
+        clean.starts_with?("Sound::") ||
+        clean.starts_with?("Music#") ||
+        clean.starts_with?("Music.") ||
+        clean.starts_with?("Music::") ||
+        clean.starts_with?("Font#") ||
+        clean.starts_with?("Font.") ||
+        clean.starts_with?("Font::") ||
+        clean.starts_with?("VideoStream#") ||
+        clean.starts_with?("VideoStream.") ||
+        clean.starts_with?("VideoStream::") ||
+        clean.starts_with?("Video#") ||
+        clean.starts_with?("Video.") ||
+        clean.starts_with?("Video::") ||
+        clean.starts_with?("Set__") ||
+        clean.starts_with?("Deque__")
     end
 
     def self.program_mentions?(program : ParsedProgram, identifier : String) : Bool
