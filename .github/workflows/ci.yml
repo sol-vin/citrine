@@ -448,9 +448,6 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - name: Update Apt Repositories
-        run: sudo apt-get update
-
       - name: Checkout Code (with Git LFS)
         uses: actions/checkout@v4
         with:
@@ -468,7 +465,11 @@ jobs:
         run: crystal run lib/jasper/src/jasper_cli.cr -- build
 
       - name: Generate API Documentation
-        run: crystal docs
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t STUB_FILES < <(find src/stubs -name '*.cr' | sort)
+          crystal docs src/citrine.cr "${STUB_FILES[@]}"
 
       - name: Download Citrine Web Studio Static Site into docs/studio/
         uses: actions/download-artifact@v4
@@ -481,13 +482,11 @@ jobs:
         run: |
           touch docs/.nojekyll
           if [ -f docs/index.html ]; then
-            sed -i 's|<body|<div style="background:#181a22;color:#f5f5f5;padding:8px 16px;font-family:monospace;font-size:13px;display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #333;"><span><strong>CITRINE PS2 SDK</strong> // Documentation &amp; In-Browser WebAssembly IDE</span><a href="./studio/" style="background:#00d084;color:#111;padding:4px 12px;text-decoration:none;font-weight:700;border-radius:3px;">[ LAUNCH CITRINE WEB STUDIO &rarr; ]</a></div><body|' docs/index.html || true
+            sed -i -E 's|(<body[^>]*>)|\1<div style="background:#181a22;color:#f5f5f5;padding:8px 16px;font-family:monospace;font-size:13px;display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #333;"><span><strong>CITRINE PS2 SDK</strong> // Documentation \&amp; In-Browser WebAssembly IDE</span><a href="./studio/" style="background:#00d084;color:#111;padding:4px 12px;text-decoration:none;font-weight:700;border-radius:3px;">[ LAUNCH CITRINE WEB STUDIO \&rarr; ]</a></div>|' docs/index.html || true
           fi
 
       - name: Setup GitHub Pages
         uses: actions/configure-pages@v5
-        with:
-          enablement: true
 
       - name: Upload Pages Artifact
         uses: actions/upload-pages-artifact@v3
