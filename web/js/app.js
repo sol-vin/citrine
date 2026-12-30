@@ -131,6 +131,8 @@ function loadSavedSettings() {
 }
 
 const state = {
+  wasmReady: false,
+  uiBooted: false,
   studioReady: false,
   busy: false,
   settings: loadSavedSettings(),
@@ -657,7 +659,8 @@ studioWorker.onmessage = async (ev) => {
     return;
   }
   if (msg.type === 'ready') {
-    state.studioReady = true;
+    state.wasmReady = true;
+    state.studioReady = Boolean(state.wasmReady && state.uiBooted && state.project && !window.__citrineResetting);
     state.buildStatusLabel = 'Ready';
     state.buildStage = 'Idle (Toolchain Ready)';
     hideProgress();
@@ -2144,6 +2147,11 @@ function disarmCleanResetButton() {
 }
 
 async function performCleanResetAndReload() {
+  window.__citrineResetting = true;
+  state.wasmReady = false;
+  state.uiBooted = false;
+  state.studioReady = false;
+  clearTimeout(autosaveTimer);
   disarmCleanResetButton();
   if (el.btnCleanReset) el.btnCleanReset.disabled = true;
   if (el.btnCleanResetLabel) el.btnCleanResetLabel.textContent = 'Resetting…';
@@ -2465,59 +2473,67 @@ async function bootStudioUi() {
   renderLoadTabShell();
   wireUiEvents();
 
-  // 1. Check if launched locally via `citrine editor <project_dir>`
   try {
-    const lpResp = await fetch('./api/local-project', { cache: 'no-store', credentials: 'same-origin' });
-    if (lpResp.ok) {
-      const lp = await lpResp.json();
-      if (lp && lp.ok && lp.enabled) {
-        const binaryFiles = {};
-        for (const b of lp.binaryAssets || []) {
-          binaryFiles[b.path] = {
-            size: b.size,
-            url: `./api/local-project/file?path=${encodeURIComponent(b.path)}`,
-          };
+    // 1. Check if launched locally via `citrine editor <project_dir>`
+    try {
+      const lpResp = await fetch('./api/local-project', { cache: 'no-store', credentials: 'same-origin' });
+      if (lpResp.ok) {
+        const lp = await lpResp.json();
+        if (lp && lp.ok && lp.enabled) {
+          const binaryFiles = {};
+          for (const b of lp.binaryAssets || []) {
+            binaryFiles[b.path] = {
+              size: b.size,
+              url: `./api/local-project/file?path=${encodeURIComponent(b.path)}`,
+            };
+          }
+          await activateProject({
+            id: lp.id || 'local_project',
+            name: lp.name || 'Local PS2 Project',
+            entry: lp.entry || 'main.cr',
+            exampleId: null,
+            mountedExtras: false,
+            localDiskMounted: true,
+            localRootPath: lp.root_path || '',
+            discConfig: buildDefaultDiscConfig(),
+            textFiles: Object.assign({}, lp.textFiles || {}),
+            binaryFiles,
+          });
+          return;
         }
-        await activateProject({
-          id: lp.id || 'local_project',
-          name: lp.name || 'Local PS2 Project',
-          entry: lp.entry || 'main.cr',
-          exampleId: null,
-          mountedExtras: false,
-          localDiskMounted: true,
-          localRootPath: lp.root_path || '',
-          discConfig: buildDefaultDiscConfig(),
-          textFiles: Object.assign({}, lp.textFiles || {}),
-          binaryFiles,
-        });
-        return;
       }
-    }
-  } catch (_) {}
+    } catch (_) {}
 
-  // 2. Restore active single-workspace record from IndexedDB
-  const activeRec = await loadProjectRecord(WORKSPACE_ID);
-  if (activeRec) {
-    await activateProject(activeRec);
-    return;
+    // 2. Restore active single-workspace record from IndexedDB
+    const activeRec = await loadProjectRecord(WORKSPACE_ID);
+    if (activeRec) {
+      await activateProject(activeRec);
+      return;
+    }
+
+    // 3. One-time migration from legacy multi-project key if present
+    try {
+      const legacyId = localStorage.getItem(LEGACY_ACTIVE_KEY);
+      if (legacyId) {
+        const legacyRec = await loadProjectRecord(legacyId);
+        localStorage.removeItem(LEGACY_ACTIVE_KEY);
+        if (legacyRec) {
+          legacyRec.id = WORKSPACE_ID;
+          await activateProject(legacyRec);
+          return;
+        }
+      }
+    } catch (_) {}
+
+    // 4. Default to `01_hello_world`
+    await activateProject(createProjectFromExample(CITRINE_EXAMPLES[0]));
+  } finally {
+    state.uiBooted = true;
+    state.studioReady = Boolean(state.wasmReady && state.uiBooted && state.project && !window.__citrineResetting);
+    if (state.studioReady) {
+      docsCtrl.refreshGameDocs(false);
+    }
   }
-
-  // 3. One-time migration from legacy multi-project key if present
-  try {
-    const legacyId = localStorage.getItem(LEGACY_ACTIVE_KEY);
-    if (legacyId) {
-      const legacyRec = await loadProjectRecord(legacyId);
-      localStorage.removeItem(LEGACY_ACTIVE_KEY);
-      if (legacyRec) {
-        legacyRec.id = WORKSPACE_ID;
-        await activateProject(legacyRec);
-        return;
-      }
-    }
-  } catch (_) {}
-
-  // 4. Default to `01_hello_world`
-  await activateProject(createProjectFromExample(CITRINE_EXAMPLES[0]));
 }
 
 // Expose deterministic automation & inspection handle for headless browser E2E specs

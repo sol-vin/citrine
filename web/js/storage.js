@@ -289,15 +289,34 @@ export async function deleteProjectRecord(projectId) {
 // Completely wipes IndexedDB, OPFS, CacheStorage, ServiceWorkers, and Web Storage for Clean Reset
 export async function cleanResetAllBrowserStorage() {
   try {
-    if (openDbInstance) {
-      try { openDbInstance.close(); } catch (_) {}
-      openDbInstance = null;
+    const db = openDbInstance || (await openStudioDb().catch(() => null));
+    if (db) {
+      await new Promise((resolve) => {
+        try {
+          const names = Array.from(db.objectStoreNames || []);
+          if (names.length === 0) {
+            resolve();
+            return;
+          }
+          const tx = db.transaction(names, 'readwrite');
+          for (const n of names) {
+            try { tx.objectStore(n).clear(); } catch (_) {}
+          }
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => resolve();
+          tx.onabort = () => resolve();
+        } catch (_) {
+          resolve();
+        }
+      });
+      try { db.close(); } catch (_) {}
     }
+    openDbInstance = null;
     dbPromise = null;
     if (typeof indexedDB !== 'undefined') {
       await new Promise((resolve) => {
         const delReq = indexedDB.deleteDatabase(DB_NAME);
-        const timer = setTimeout(resolve, 1500);
+        const timer = setTimeout(resolve, 250);
         delReq.onsuccess = () => { clearTimeout(timer); resolve(); };
         delReq.onerror = () => { clearTimeout(timer); resolve(); };
         delReq.onblocked = () => { clearTimeout(timer); resolve(); };
@@ -333,7 +352,7 @@ export async function cleanResetAllBrowserStorage() {
           // Keep stateless `coi-serviceworker.js` registered so static GitHub Pages
           // retains Cross-Origin Isolation (`SharedArrayBuffer`) immediately on reload.
           if (scriptUrl.includes('coi-serviceworker')) {
-            return r.update().catch(() => {});
+            return Promise.resolve();
           }
           return r.unregister().catch(() => {});
         })

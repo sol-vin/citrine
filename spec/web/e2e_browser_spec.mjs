@@ -532,12 +532,11 @@ async function main() {
       await cdp.evaluate('document.getElementById("btn-clean-reset").classList.contains("confirming")'),
       true
     );
-    await cdp.evaluate('document.getElementById("btn-clean-reset").click()');
+    await cdp.evaluate('window.__citrinePreResetPage = true; document.getElementById("btn-clean-reset").click();');
 
-    // Wait for page reload (and coi-serviceworker re-registration reload if triggered) back to fresh default state
-    await new Promise((r) => setTimeout(r, 800));
+    // Wait strictly until the browser navigates away from `__citrinePreResetPage` and boots fresh
     await cdp.waitFor(
-      'window.crossOriginIsolated === true && window.__citrineStudio && window.__citrineStudio.getState().studioReady === true',
+      '!window.__citrinePreResetPage && !window.__citrineResetting && window.crossOriginIsolated === true && window.__citrineStudio && window.__citrineStudio.getState().studioReady === true',
       90000
     );
     const afterReset = await cdp.evaluate(`(() => ({
