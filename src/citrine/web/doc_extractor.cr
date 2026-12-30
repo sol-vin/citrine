@@ -315,6 +315,9 @@ module Citrine
             end
           end
           scan_metadata_expr(node.value)
+        when Crystal::MacroIf
+          process(node.then) unless node.then.is_a?(Crystal::Nop)
+          process(node.else) unless node.else.is_a?(Crystal::Nop)
         when Crystal::Call
           inspect_call(node)
         else

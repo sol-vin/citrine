@@ -389,6 +389,17 @@ module Citrine
     Circle   = 13
     Cross    = 14
     Square   = 15
+
+    SELECT   = Select
+    START    = Start
+    UP       = Up
+    RIGHT    = Right
+    DOWN     = Down
+    LEFT     = Left
+    TRIANGLE = Triangle
+    CIRCLE   = Circle
+    CROSS    = Cross
+    SQUARE   = Square
   end
 
   # 32-bit packed RGBA color representation for Graphic Synthesizer registers.

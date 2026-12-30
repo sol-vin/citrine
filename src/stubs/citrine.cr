@@ -657,6 +657,17 @@ enum Button : UInt8
   Cross = 14
   # Geometric Square button.
   Square = 15
+
+  SELECT   = Select
+  START    = Start
+  UP       = Up
+  RIGHT    = Right
+  DOWN     = Down
+  LEFT     = Left
+  TRIANGLE = Triangle
+  CIRCLE   = Circle
+  CROSS    = Cross
+  SQUARE   = Square
 end
 
 require "../citrine/subsystems/controller"
@@ -1353,20 +1364,48 @@ end
 # Core Citrine runtime module exposing display, rendering, input, audio, video,
 # coroutine fibers, channels, and diagnostic facilities.
 module Citrine
-  alias Color = ::Color
-  alias Vector2 = ::Vector2
-  alias Vector3 = ::Vector3
-  alias Camera3D = ::Camera3D
-  alias Button = ::Button
-  alias Rect = ::Rect
-  alias Rectangle = ::Rectangle
-  alias Palette = ::Palette
-  alias Texture = ::Texture
-  alias Sprite = ::Sprite
-  alias SpriteSheet = ::SpriteSheet
-  alias TextAlign = ::TextAlign
-  alias Font = ::Font
-  alias Music = ::Music
+  {% unless @type.has_constant?("Color") %}
+    alias Color = ::Color
+  {% end %}
+  {% unless @type.has_constant?("Vector2") %}
+    alias Vector2 = ::Vector2
+  {% end %}
+  {% unless @type.has_constant?("Vector3") %}
+    alias Vector3 = ::Vector3
+  {% end %}
+  {% unless @type.has_constant?("Camera3D") %}
+    alias Camera3D = ::Camera3D
+  {% end %}
+  {% unless @type.has_constant?("Button") %}
+    alias Button = ::Button
+  {% end %}
+  {% unless @type.has_constant?("Rect") %}
+    alias Rect = ::Rect
+  {% end %}
+  {% unless @type.has_constant?("Rectangle") %}
+    alias Rectangle = ::Rectangle
+  {% end %}
+  {% unless @type.has_constant?("Palette") %}
+    alias Palette = ::Palette
+  {% end %}
+  {% unless @type.has_constant?("Texture") %}
+    alias Texture = ::Texture
+  {% end %}
+  {% unless @type.has_constant?("Sprite") %}
+    alias Sprite = ::Sprite
+  {% end %}
+  {% unless @type.has_constant?("SpriteSheet") %}
+    alias SpriteSheet = ::SpriteSheet
+  {% end %}
+  {% unless @type.has_constant?("TextAlign") %}
+    alias TextAlign = ::TextAlign
+  {% end %}
+  {% unless @type.has_constant?("Font") %}
+    alias Font = ::Font
+  {% end %}
+  {% unless @type.has_constant?("Music") %}
+    alias Music = ::Music
+  {% end %}
 
   # =========================================================================
 
@@ -2632,8 +2671,12 @@ require "./citrine/video"
 require "./citrine/rng"
 
 module Citrine
-  alias Sound = Citrine::Audio::Sound
-  alias Video = Citrine::VideoStream
+  {% unless @type.has_constant?("Sound") %}
+    alias Sound = Citrine::Audio::Sound
+  {% end %}
+  {% unless @type.has_constant?("Video") %}
+    alias Video = Citrine::VideoStream
+  {% end %}
   alias WorkerPool = Citrine::Concurrency::WorkerPool
   alias ComputePool = Citrine::Concurrency::ComputePool
   alias Pipeline = Citrine::Concurrency::Pipeline
@@ -2668,9 +2711,15 @@ macro context(name, &block)
   {{block.body}}
 end
 
-alias Sound = Citrine::Audio::Sound
-alias VideoStream = Citrine::VideoStream
-alias Video = Citrine::VideoStream
+{% unless @type.has_constant?("Sound") %}
+  alias Sound = Citrine::Audio::Sound
+{% end %}
+{% unless @type.has_constant?("VideoStream") %}
+  alias VideoStream = Citrine::VideoStream
+{% end %}
+{% unless @type.has_constant?("Video") %}
+  alias Video = Citrine::VideoStream
+{% end %}
 
 # Top-level exit keyword breaking the active Citrine.main_loop
 def exit(status : Int = 0)
