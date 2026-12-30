@@ -1192,6 +1192,14 @@ module Citrine
           res_r = emit_native_call(NativeId::GLStateControl, [op_r, a0_r, a1_r], allocator, instructions, dest)
           [op_r, a0_r, a1_r].each { |r| allocator.free_temp(r) }
           return res_r
+        when "lighting"
+          compile_error("GL.lighting requires 1 argument: (enabled)", node) if node.args.size != 1
+          op_r = emit_int32_const_reg(17, allocator, instructions)
+          a0_r = compile_node(node.args[0], allocator, instructions, fn)
+          a1_r = emit_int32_const_reg(0, allocator, instructions)
+          res_r = emit_native_call(NativeId::GLStateControl, [op_r, a0_r, a1_r], allocator, instructions, dest)
+          [op_r, a0_r, a1_r].each { |r| allocator.free_temp(r) }
+          return res_r
         when "tex_wrap"
           compile_error("GL.tex_wrap requires 1 argument: (clamp)", node) if node.args.size != 1
           op_r = emit_int32_const_reg(11, allocator, instructions)

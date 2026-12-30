@@ -509,6 +509,13 @@ module Citrine
       nil
     end
 
+    # Globally enables or disables 3D `Model` Gouraud studio directional lighting (`true` by default).
+    # Pass `false` for unlit/baked-albedo 3D games so quad/triangle brightness stays completely independent of camera angle.
+    def self.lighting(enabled : Bool) : Nil
+      state_control(17, enabled ? 1 : 0, 0)
+      nil
+    end
+
     # Low-level `NativeId::GLStateControl` dispatcher.
     def self.state_control(op : Int32, arg0 : Int32 = 0, arg1 : Int32 = 0) : Int32
       0

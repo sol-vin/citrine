@@ -3,6 +3,25 @@
  * Extends canonical SOL.VIN `wavellite.css` (102 Palettes + Retro Chrome)
  * ============================================================================ */
 
+:root {
+  --syn-keyword: #b42318;
+  --syn-type: #b54708;
+  --syn-const: #9a3412;
+  --syn-def: #175cd3;
+  --syn-func: #1d4ed8;
+  --syn-builtin: #7c3aed;
+  --syn-ivar: #0e7090;
+  --syn-attr: #185abc;
+  --syn-string: #067647;
+  --syn-regex: #0f766e;
+  --syn-number: #6941c6;
+  --syn-atom: #9333ea;
+  --syn-macro: #c11574;
+  --syn-operator: #344054;
+  --syn-punct: var(--text-color);
+  --syn-comment: #667085;
+}
+
 body {
   padding: 0.55rem 0.75rem 0.75rem;
 }
@@ -194,6 +213,25 @@ body {
   min-height: 0;
 }
 
+/* Explicit CodeMirror 6 Syntax Token Styling Hooked to Palette-Adaptive `--syn-*` Variables */
+.editor-mount .cm-syn-keyword { color: var(--syn-keyword); font-weight: 700; }
+.editor-mount .cm-syn-type { color: var(--syn-type); font-weight: 600; }
+.editor-mount .cm-syn-const { color: var(--syn-const); font-weight: 600; }
+.editor-mount .cm-syn-def { color: var(--syn-def); font-weight: 700; }
+.editor-mount .cm-syn-func { color: var(--syn-func); }
+.editor-mount .cm-syn-builtin { color: var(--syn-builtin); font-weight: 600; }
+.editor-mount .cm-syn-ivar { color: var(--syn-ivar); }
+.editor-mount .cm-syn-attr { color: var(--syn-attr); font-weight: 600; }
+.editor-mount .cm-syn-string { color: var(--syn-string); }
+.editor-mount .cm-syn-regex { color: var(--syn-regex); }
+.editor-mount .cm-syn-number { color: var(--syn-number); }
+.editor-mount .cm-syn-atom { color: var(--syn-atom); font-weight: 600; }
+.editor-mount .cm-syn-macro { color: var(--syn-macro); font-weight: 600; }
+.editor-mount .cm-syn-operator { color: var(--syn-operator); }
+.editor-mount .cm-syn-punct { color: var(--syn-punct); }
+.editor-mount .cm-syn-heading { color: var(--syn-keyword); font-weight: 700; }
+.editor-mount .cm-syn-comment { color: var(--syn-comment); font-style: italic; }
+
 .pane-footer {
   display: flex;
   align-items: center;
@@ -285,7 +323,7 @@ body {
 
 /* Drag-and-drop overlay */
 body.studio-drag-active::after {
-  content: '[ DROP SOURCE FILES, ASSETS, PROJECT .ZIP, OR .ISO / .PAK ]';
+  content: '[ DROP SOURCE FILES, ASSETS, PROJECT .ZIP, OR .ISO / .PAK — ESC TO CANCEL ]';
   position: fixed;
   inset: 0.75rem;
   border: 2px dashed var(--text-color);

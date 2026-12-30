@@ -87,6 +87,13 @@ import { AssetWorkbenchController } from './workbench.js';
 import { IsoStudioController } from './iso_studio.js';
 import { HardwareInspectorController } from './inspector.js';
 import { DocsViewerController } from './docs_viewer.js';
+import {
+  citrineCrystalLang,
+  getLanguageExtensionForPath,
+  studioHighlightStyle,
+  syncSyntaxPalette,
+  getActiveSyntaxScheme,
+} from './syntax_highlight.js';
 
 const WORKSPACE_ID = 'citrine_active_workspace';
 const LEGACY_ACTIVE_KEY = 'citrine_active_project_id_v1';
@@ -94,6 +101,7 @@ const SETTINGS_STORAGE_KEY = 'citrine_studio_settings_v1';
 
 const DEFAULT_SETTINGS = {
   fontSize: 13,
+  syntaxMode: 'auto',
   wordWrap: false,
   releaseMode: false,
   defaultMedia: 'auto',
@@ -234,6 +242,7 @@ const el = {
   settingsClose: document.getElementById('settings-modal-close'),
   btnPaletteCatalog: document.getElementById('btn-palette-catalog'),
   setFontSize: document.getElementById('set-font-size'),
+  setSyntaxMode: document.getElementById('set-syntax-mode'),
   setWordWrap: document.getElementById('set-word-wrap'),
   setReleaseMode: document.getElementById('set-release-mode'),
   setDefaultMedia: document.getElementById('set-default-media'),
@@ -442,14 +451,16 @@ const langCompartment = new Compartment();
 const fontSizeCompartment = new Compartment();
 const wrapCompartment = new Compartment();
 
-const crystalLang = StreamLanguage.define(crystal);
-const yamlLang = StreamLanguage.define(yaml);
-const studioHighlight = HighlightStyle.define([
-  { tag: tags.keyword, fontWeight: '700' },
-  { tag: [tags.typeName, tags.className, tags.namespace], fontWeight: '700' },
-  { tag: [tags.comment, tags.lineComment], fontStyle: 'italic', opacity: '0.68' },
-  { tag: [tags.string, tags.special(tags.string)], textDecoration: 'none' },
-]);
+function refreshEditorSyntaxPalette(explicitPalette = null, explicitColors = null) {
+  const pe = window.PaletteEngine;
+  const pal = explicitPalette || (pe && pe.currentPalette) || (window.SITE_PALETTES && window.SITE_PALETTES[0]) || null;
+  const cols =
+    explicitColors ||
+    (pe && pal && typeof pe.getResolvedColors === 'function' ? pe.getResolvedColors(pal) : (pal && pal.colors) || {});
+  return syncSyntaxPalette(pal, cols, state.settings.syntaxMode || 'auto');
+}
+
+refreshEditorSyntaxPalette();
 
 function makeFontSizeExtension(px) {
   const size = Math.max(10, Math.min(22, Number(px) || 13));
@@ -476,7 +487,7 @@ const editorView = new EditorView({
       dropCursor(),
       EditorState.allowMultipleSelections.of(true),
       indentOnInput(),
-      syntaxHighlighting(studioHighlight, { fallback: true }),
+      syntaxHighlighting(studioHighlightStyle, { fallback: true }),
       bracketMatching(),
       closeBrackets(),
       autocompletion(),
@@ -485,7 +496,7 @@ const editorView = new EditorView({
       highlightActiveLine(),
       highlightSelectionMatches(),
       lintGutter(),
-      langCompartment.of(crystalLang),
+      langCompartment.of(citrineCrystalLang),
       fontSizeCompartment.of(makeFontSizeExtension(state.settings.fontSize)),
       wrapCompartment.of(state.settings.wordWrap ? EditorView.lineWrapping : []),
       keymap.of([
@@ -542,10 +553,9 @@ const editorView = new EditorView({
 
 function setEditorDocument(relPath, content) {
   suppressEditorSave = true;
-  const isYml = /\.ya?ml$/i.test(relPath);
   editorView.dispatch({
     changes: { from: 0, to: editorView.state.doc.length, insert: content || '' },
-    effects: langCompartment.reconfigure(isYml ? yamlLang : crystalLang),
+    effects: langCompartment.reconfigure(getLanguageExtensionForPath(relPath)),
   });
   editorView.dispatch(setDiagnostics(editorView.state, []));
   if (el.activeFileBanner) el.activeFileBanner.textContent = relPath;
@@ -2430,6 +2440,7 @@ function persistSettings() {
 
 function syncSettingsControlsFromState() {
   if (el.setFontSize) el.setFontSize.value = String(state.settings.fontSize || 13);
+  if (el.setSyntaxMode) el.setSyntaxMode.value = state.settings.syntaxMode || 'auto';
   if (el.setWordWrap) el.setWordWrap.checked = Boolean(state.settings.wordWrap);
   if (el.setReleaseMode) el.setReleaseMode.checked = Boolean(state.settings.releaseMode);
   if (el.setDefaultMedia) el.setDefaultMedia.value = state.settings.defaultMedia || 'auto';
@@ -2475,10 +2486,12 @@ function wireUiEvents() {
     window.PaletteEngine.initDom();
     const syncPalette = (ev) => {
       const pe = window.PaletteEngine;
+      const pal = (ev && ev.detail && ev.detail.palette) || (pe && pe.currentPalette) || null;
       const cols =
         (ev && ev.detail && ev.detail.colors) ||
-        (pe && pe.currentPalette ? pe.getResolvedColors(pe.currentPalette) : {});
+        (pe && pal ? pe.getResolvedColors(pal) : {});
       xterm.options.theme = buildXtermTheme(cols);
+      refreshEditorSyntaxPalette(pal, cols);
     };
     document.addEventListener('palettechange', syncPalette);
     syncPalette();
@@ -2621,6 +2634,14 @@ function wireUiEvents() {
     persistSettings();
   });
 
+  if (el.setSyntaxMode) {
+    el.setSyntaxMode.addEventListener('change', () => {
+      state.settings.syntaxMode = el.setSyntaxMode.value || 'auto';
+      refreshEditorSyntaxPalette();
+      persistSettings();
+    });
+  }
+
   el.setWordWrap.addEventListener('change', () => {
     state.settings.wordWrap = el.setWordWrap.checked;
     editorView.dispatch({
@@ -2727,30 +2748,89 @@ function wireUiEvents() {
     }
   });
 
-  // Global Drag-and-Drop
-  let dragDepth = 0;
+  // Global Drag-and-Drop (with deterministic cancel branch for OS Escape, viewport exit, dragend & pointer resume)
+  let dragActive = false;
+  const hasDraggedFiles = (ev) => {
+    const dt = ev && ev.dataTransfer;
+    if (!dt || !dt.types) return false;
+    for (let i = 0; i < dt.types.length; i++) {
+      if (dt.types[i] === 'Files') return true;
+    }
+    return false;
+  };
+  const cancelDragOverlay = () => {
+    if (!dragActive && !document.body.classList.contains('studio-drag-active')) return;
+    dragActive = false;
+    document.body.classList.remove('studio-drag-active');
+  };
+
   window.addEventListener('dragenter', (e) => {
+    if (!hasDraggedFiles(e)) return;
     e.preventDefault();
-    dragDepth++;
+    dragActive = true;
     document.body.classList.add('studio-drag-active');
   });
-  window.addEventListener('dragover', (e) => e.preventDefault());
-  window.addEventListener('dragleave', () => {
-    dragDepth = Math.max(0, dragDepth - 1);
-    if (dragDepth === 0) document.body.classList.remove('studio-drag-active');
+  window.addEventListener('dragover', (e) => {
+    if (!hasDraggedFiles(e)) {
+      if (dragActive) cancelDragOverlay();
+      return;
+    }
+    e.preventDefault();
+    if (!dragActive) {
+      dragActive = true;
+      document.body.classList.add('studio-drag-active');
+    }
+  });
+  window.addEventListener('dragleave', (e) => {
+    // When cancelling an OS drag (Esc / right-click) or leaving the browser viewport,
+    // `relatedTarget` is null (or outside `documentElement`). Dismiss immediately!
+    const rel = e.relatedTarget;
+    const outOfBounds =
+      e.clientX <= 0 ||
+      e.clientY <= 0 ||
+      e.clientX >= window.innerWidth ||
+      e.clientY >= window.innerHeight;
+    if (!rel || !document.documentElement.contains(rel) || outOfBounds) {
+      cancelDragOverlay();
+    }
+  });
+  window.addEventListener('dragend', cancelDragOverlay);
+  window.addEventListener('blur', cancelDragOverlay);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) cancelDragOverlay();
+  });
+  // Regular pointer/mouse/keyboard events never fire while an OS drag is active;
+  // receiving one guarantees any prior drag was cancelled.
+  window.addEventListener('pointermove', () => {
+    if (dragActive) cancelDragOverlay();
+  });
+  window.addEventListener('mousemove', () => {
+    if (dragActive) cancelDragOverlay();
+  });
+  window.addEventListener('pointerdown', () => {
+    if (dragActive) cancelDragOverlay();
+  });
+  window.addEventListener('contextmenu', () => {
+    if (dragActive) cancelDragOverlay();
   });
   window.addEventListener('drop', async (e) => {
+    const files = e.dataTransfer && e.dataTransfer.files;
+    const hadFiles = Boolean((files && files.length > 0) || hasDraggedFiles(e));
+    cancelDragOverlay();
+    if (!hadFiles) return;
     e.preventDefault();
-    dragDepth = 0;
-    document.body.classList.remove('studio-drag-active');
-    if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      await handleDroppedFiles(e.dataTransfer.files);
+    if (files && files.length > 0) {
+      await handleDroppedFiles(files);
     }
   });
 
-  // Escape closes open modals first, otherwise exits Focus Mode
+  // Escape dismisses stuck drag overlay, closes open modals, or exits Focus Mode
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      if (dragActive || document.body.classList.contains('studio-drag-active')) {
+        cancelDragOverlay();
+        return;
+      }
       const anyModalOpen =
         !el.compilerLogModal.classList.contains('hidden') ||
         !el.settingsModal.classList.contains('hidden') ||
@@ -2902,6 +2982,23 @@ window.__citrineStudio = {
   switchPanel: (p) => switchRightPanel(p),
   setFocusMode: (m) => setFocusMode(m),
   getFocusMode: () => state.focusMode,
+  getSyntaxState: () => {
+    const scheme = getActiveSyntaxScheme();
+    const tokenSpans = Array.from(el.editorMount.querySelectorAll('.cm-content span[class]')).map((sp) => ({
+      cls: sp.className,
+      text: sp.textContent.slice(0, 32),
+      color: getComputedStyle(sp).color,
+    }));
+    return {
+      syntaxMode: state.settings.syntaxMode || 'auto',
+      paletteKind: scheme ? scheme.paletteKind : null,
+      isDark: scheme ? scheme.isDark : false,
+      vars: scheme ? Object.assign({}, scheme.vars) : {},
+      tokenSpanCount: tokenSpans.length,
+      distinctColorsCount: new Set(tokenSpans.map((t) => t.color)).size,
+      sampleTokens: tokenSpans.slice(0, 24),
+    };
+  },
   loadExample: (id) => loadExampleIntoWorkspace(id),
   loadGitHubRepo: (spec, opts = {}) => loadProjectFromGitHub(spec, opts),
   createProjectZipBlob: async () => {

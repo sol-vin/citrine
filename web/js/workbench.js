@@ -922,7 +922,7 @@ export class AssetWorkbenchController {
           let g = baseCol[1];
           let b = baseCol[2];
 
-          if (mode === 'normal' || mode === 'lit') {
+          if (mode === 'normal' || (mode === 'lit' && !mat.unlit)) {
             let nx = (n[i0 * 3] || 0) + (n[i1 * 3] || 0) + (n[i2 * 3] || 0);
             let ny = (n[i0 * 3 + 1] || 0) + (n[i1 * 3 + 1] || 0) + (n[i2 * 3 + 1] || 0);
             let nz = (n[i0 * 3 + 2] || 0) + (n[i1 * 3 + 2] || 0) + (n[i2 * 3 + 2] || 0);

@@ -328,8 +328,83 @@ async function main() {
     assert.ok(filesTreeCheck.folders.includes('src') && filesTreeCheck.folders.includes('src/entities'));
     assert.ok(filesTreeCheck.files.includes('src/entities/player.cr'));
     assert.ok(filesTreeCheck.openTabs.includes('src/entities/player.cr'));
+
+    // 2b. Verify Palette-Aware CodeMirror 6 Syntax Highlighting & Drag-and-Drop Cancel Branch
+    await cdp.evaluate('window.__citrineStudio.openFile("main.cr")');
+    const syntaxAndDragCheck = await cdp.evaluate(`(() => {
+      const synDefault = window.__citrineStudio.getSyntaxState();
+
+      // Switch to Monokai & Trash80 palettes and confirm live --syn-* adaptation
+      const monokai = (window.SITE_PALETTES || []).find((p) => p.id === 'monokai');
+      if (monokai && window.PaletteEngine) window.PaletteEngine.applyPalette(monokai);
+      const synMonokai = window.__citrineStudio.getSyntaxState();
+
+      const trash80 = (window.SITE_PALETTES || []).find((p) => p.id === 'trash80');
+      if (trash80 && window.PaletteEngine) window.PaletteEngine.applyPalette(trash80);
+      const synTrash80 = window.__citrineStudio.getSyntaxState();
+
+      const warmPaper = (window.SITE_PALETTES || [])[0];
+      if (warmPaper && window.PaletteEngine) window.PaletteEngine.applyPalette(warmPaper);
+
+      // Test Drag-and-Drop overlay activation & ALL cancel branches:
+      // a) Internal text drag (no 'Files' type) must NOT activate drop overlay
+      window.dispatchEvent(new CustomEvent('dragenter', { bubbles: true }));
+      const nonFileActivated = document.body.classList.contains('studio-drag-active');
+
+      // b) 6 nested file dragenter events -> 1 OS cancel dragleave (relatedTarget: null) MUST dismiss!
+      const mkFileDrag = (type, extra = {}) => {
+        const ev = new Event(type, { bubbles: true, cancelable: true });
+        Object.defineProperty(ev, 'dataTransfer', { value: { types: ['Files'], files: [] } });
+        for (const [k, v] of Object.entries(extra)) {
+          Object.defineProperty(ev, k, { value: v });
+        }
+        return ev;
+      };
+      for (let i = 0; i < 6; i++) window.dispatchEvent(mkFileDrag('dragenter'));
+      const activeDuringFileDrag = document.body.classList.contains('studio-drag-active');
+      window.dispatchEvent(mkFileDrag('dragleave', { relatedTarget: null, clientX: 0, clientY: 0 }));
+      const clearedOnViewportLeave = !document.body.classList.contains('studio-drag-active');
+
+      // c) Nested file dragenter -> Escape key cancel branch MUST dismiss!
+      for (let i = 0; i < 4; i++) window.dispatchEvent(mkFileDrag('dragenter'));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      const clearedOnEscape = !document.body.classList.contains('studio-drag-active');
+
+      // d) Nested file dragenter -> pointermove resume after OS-consumed Escape MUST dismiss!
+      for (let i = 0; i < 5; i++) window.dispatchEvent(mkFileDrag('dragenter'));
+      window.dispatchEvent(new Event('pointermove', { bubbles: true }));
+      const clearedOnPointerResume = !document.body.classList.contains('studio-drag-active');
+
+      return {
+        synDefault,
+        synMonokai,
+        synTrash80,
+        nonFileActivated,
+        activeDuringFileDrag,
+        clearedOnViewportLeave,
+        clearedOnEscape,
+        clearedOnPointerResume,
+      };
+    })()`);
+    assert.ok(
+      syntaxAndDragCheck.synDefault.tokenSpanCount >= 6 && syntaxAndDragCheck.synDefault.distinctColorsCount >= 4,
+      `Expected >= 4 distinct syntax token colors on Warm Paper, got ${JSON.stringify(syntaxAndDragCheck.synDefault)}`
+    );
+    assert.equal(syntaxAndDragCheck.synMonokai.paletteKind, 'palette-multi');
+    assert.equal(syntaxAndDragCheck.synTrash80.paletteKind, 'retro-phosphor');
+    assert.notEqual(
+      syntaxAndDragCheck.synDefault.vars['--syn-keyword'],
+      syntaxAndDragCheck.synMonokai.vars['--syn-keyword'],
+      'Expected syntax colors to adapt dynamically across palettes'
+    );
+    assert.equal(syntaxAndDragCheck.nonFileActivated, false, 'Non-file drags must not trigger drop overlay');
+    assert.equal(syntaxAndDragCheck.activeDuringFileDrag, true, 'File dragenter must show drop overlay');
+    assert.equal(syntaxAndDragCheck.clearedOnViewportLeave, true, 'Cancel/viewport leave must dismiss drop overlay even after 6 nested dragenters');
+    assert.equal(syntaxAndDragCheck.clearedOnEscape, true, 'Escape key must dismiss drop overlay');
+    assert.equal(syntaxAndDragCheck.clearedOnPointerResume, true, 'Pointer resume after OS-cancelled drag must dismiss drop overlay');
+
     await cdp.saveScreenshot('ui_01_files_tree_1080p.png');
-    console.log('[2/11] PASS — Hierarchical `Files` tree & left Crystal/text tabs verified.');
+    console.log('[2/11] PASS — Hierarchical `Files` tree, palette-aware syntax highlighting & drag-cancel branches verified.');
 
     // 3. `Load` Tab (Examples + Moonrise Asset Separation + `Upload Project .ZIP` Round-Trip)
     await cdp.evaluate('window.__citrineStudio.switchPanel("load")');

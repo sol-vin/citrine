@@ -108,6 +108,7 @@ describe "PS2 23_model_viewer Multi-Format 3D Disc Packing, CBM2 Materials/UVs, 
       require "citrine"
       require "citrine/draw2d"
       require "citrine/draw3d"
+      require "citrine/gl"
 
       Citrine.init_window(640, 448, "CBM2 & Unicode Font Hardware Spec")
 
@@ -142,11 +143,16 @@ describe "PS2 23_model_viewer Multi-Format 3D Disc Packing, CBM2 Materials/UVs, 
         projection: 0
       )
 
-      # Render Gouraud Lit, Unlit, and 3D Wireframe passes + Unicode ellipsis & CJK wrapping
+      # Render Gouraud Lit, Unlit, Wireframe, and global GL.lighting(false) passes + Unicode ellipsis & CJK wrapping
       mode = 0
-      while mode < 3
+      while mode < 4
         m0.unlit = (mode == 1)
         m0.wireframe = (mode == 2)
+        if mode == 3
+          m0.unlit = false
+          m0.wireframe = false
+          GL.lighting(false)
+        end
         Citrine.begin_drawing
         Citrine.clear_background(Color.new(14_u8, 18_u8, 26_u8, 255_u8))
         Citrine.begin_mode_3d(cam)
@@ -159,6 +165,15 @@ describe "PS2 23_model_viewer Multi-Format 3D Disc Packing, CBM2 Materials/UVs, 
           Color::White
         )
         Citrine.end_mode_3d
+
+        if mode == 3
+          force_unlit_word = Pointer(Int32).new(0x002BE074_u64).value
+          normals_ptr_word = Pointer(Int32).new(0x002BE8BC_u64).value
+          Test.assert_equal(1, force_unlit_word, "gl_lighting_false_sets_force_unlit")
+          Test.assert_equal(0, normals_ptr_word, "gl_lighting_false_skips_headlamp_normals")
+          GL.lighting(true)
+          Test.assert_equal(0, Pointer(Int32).new(0x002BE074_u64).value, "gl_lighting_true_restores_gouraud")
+        end
 
         fnt.draw_ellipsis("Fantasy Windmill (風車) • Golden Treasure Chest (宝箱)", 24, 24, 160, sz, Color::White)
         lines_drawn = fnt.draw_wrapped("日本語テキスト折り返しテスト Fantasy Windmill 風車", 24, 48, 120, sz, Color::Cyan)
@@ -193,6 +208,9 @@ describe "PS2 23_model_viewer Multi-Format 3D Disc Packing, CBM2 Materials/UVs, 
       "font_b10_explicit_nearest",
       "font_b10_native_10px_cell",
       "cjk_draw_wrapped_multiline",
+      "gl_lighting_false_sets_force_unlit",
+      "gl_lighting_false_skips_headlamp_normals",
+      "gl_lighting_true_restores_gouraud",
       "cbm2_all_3_render_modes_drawn",
       "cbm2_100pct_vram_reclaimed_on_unload"
     )

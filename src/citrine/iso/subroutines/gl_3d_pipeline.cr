@@ -32,6 +32,7 @@ module Citrine
       #   +0x068 : fog_end         (Float32 radial end_dist or world-space y_end)
       #   +0x06C : force_nearest   (0 = normal filter, 1 = global nearest TEX1_1 = 0x00)
       #   +0x070 : fog_mode        (0 = radial 3D Euclidean distance, 1 = world-space Y height)
+      #   +0x074 : force_unlit     (0 = per-material Gouraud studio lighting [default], 1 = globally unlit 3D models)
       #   +0x080 : v_first (24B), +0x098 : v_slot0 (24B), +0x0B0 : v_slot1 (24B), +0x0C8 : v_slot2 (24B), +0x0E0 : v_cur (24B)
       #   +0x100 : clip_in (72B), +0x150 : clip_out (96B)
       #   +0x200 : 16 x 64B column-major 4x4 Float32 ModelView matrix stack
@@ -367,7 +368,7 @@ module Citrine
           # Configures world-space Y height fog (fog_mode = 1); supports both ceiling fog (y_end > y_start) and ground fog (y_end < y_start).
           emitter.label("glsc_chk_op16")
           emitter.ori(T0, ZERO, 16)
-          emitter.bne(S0, T0, "glsc_ret")
+          emitter.bne(S0, T0, "glsc_chk_op17")
           emitter.nop
           emitter.ori(T1, ZERO, 1)
           emitter.sw(T1, 0x70, V1) # fog_mode = 1 (world-space Y height)
@@ -395,6 +396,16 @@ module Citrine
           emitter.mtc1(T1, F5)
           emitter.div_s_fpu(F5, F5, F3)
           emitter.swc1(F5, 0x64, V1) # signed fog_inv_range
+          emitter.j("glsc_ret")
+          emitter.nop
+
+          # op == 17: lighting(enabled: S1 != 0 -> force_unlit = 0, S1 == 0 -> force_unlit = 1)
+          emitter.label("glsc_chk_op17")
+          emitter.ori(T0, ZERO, 17)
+          emitter.bne(S0, T0, "glsc_ret")
+          emitter.nop
+          emitter.sltiu(T1, S1, 1)
+          emitter.sw(T1, 0x74, V1) # force_unlit = (S1 == 0) ? 1 : 0
 
           emitter.label("glsc_ret")
           emitter.ori(V0, ZERO, 1)

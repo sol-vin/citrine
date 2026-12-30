@@ -1085,8 +1085,11 @@ module Citrine
           emitter.move(S6, ZERO)
 
           emitter.label("#{lbl_m}_no_uvs")
-          # Optional Mesh#normals (8(V0)) when !mat_unlit and !mat_wireframe
+          # Optional Mesh#normals (8(V0)) when !force_unlit (+0x74) && !mat_unlit (0x8D4) && !mat_wireframe (0x8C4)
           emitter.sw(ZERO, 0x8BC, S7)
+          emitter.lw(T3, 0x74, S7) # force_unlit via GL.lighting(false)
+          emitter.bnez(T3, "#{lbl_m}_chk_vcols")
+          emitter.nop
           emitter.lw(T3, 0x8D4, S7) # mat_unlit
           emitter.bnez(T3, "#{lbl_m}_chk_vcols")
           emitter.nop
