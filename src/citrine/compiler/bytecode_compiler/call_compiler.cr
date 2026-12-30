@@ -1069,6 +1069,41 @@ module Citrine
         return res_r
       end
 
+      if (obj_str.empty? || obj_str == "Citrine") && node.name == "pause_sounds" && node.args.empty?
+        z_r = emit_int32_const_reg(0, allocator, instructions)
+        op_r = emit_int32_const_reg(5, allocator, instructions)
+        res_r = emit_native_call(NativeId::SpuVoiceControl, [z_r, op_r, z_r, z_r, z_r, z_r], allocator, instructions, dest)
+        [z_r, op_r].each { |r| allocator.free_temp(r) }
+        return res_r
+      end
+
+      if (obj_str.empty? || obj_str == "Citrine") && node.name == "resume_sounds" && node.args.size <= 1
+        z_r = emit_int32_const_reg(0, allocator, instructions)
+        op_r = emit_int32_const_reg(6, allocator, instructions)
+        has_sc_r = emit_int32_const_reg(node.args.size == 1 ? 1 : 0, allocator, instructions)
+        sc_r = node.args.size == 1 ? compile_node(node.args[0], allocator, instructions, fn) : emit_int32_const_reg(256, allocator, instructions)
+        res_r = emit_native_call(NativeId::SpuVoiceControl, [z_r, op_r, z_r, z_r, has_sc_r, sc_r], allocator, instructions, dest)
+        [z_r, op_r, has_sc_r, sc_r].each { |r| allocator.free_temp(r) }
+        return res_r
+      end
+
+      if (obj_str.empty? || obj_str == "Citrine") && node.name == "stop_all_sounds" && node.args.empty?
+        z_r = emit_int32_const_reg(0, allocator, instructions)
+        op_r = emit_int32_const_reg(7, allocator, instructions)
+        res_r = emit_native_call(NativeId::SpuVoiceControl, [z_r, op_r, z_r, z_r, z_r, z_r], allocator, instructions, dest)
+        [z_r, op_r].each { |r| allocator.free_temp(r) }
+        return res_r
+      end
+
+      if (obj_str.empty? || obj_str == "Citrine") && node.name == "voice_nax" && node.args.size == 1
+        v_r = compile_node(node.args[0], allocator, instructions, fn)
+        op_r = emit_int32_const_reg(8, allocator, instructions)
+        z_r = emit_int32_const_reg(0, allocator, instructions)
+        res_r = emit_native_call(NativeId::SpuVoiceControl, [v_r, op_r, z_r, z_r, z_r, z_r], allocator, instructions, dest)
+        [v_r, op_r, z_r].each { |r| allocator.free_temp(r) }
+        return res_r
+      end
+
       if obj_str == "Citrine::GL" || obj_str == "GL"
         case node.name
         when "blend_mode"

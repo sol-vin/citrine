@@ -2056,6 +2056,23 @@ module Citrine
         a.ori(A1, ZERO, 1) # SD_TRANS_STATUS_WAIT
         a.jal("sceSdVoiceTransStatus")
         a.nop
+        a.ori(S4, ZERO, 32)
+        a.label("spu_up_post_wait")
+        a.ori(A0, ZERO, 1)
+        a.move(A1, ZERO) # SD_TRANS_STATUS_CHECK
+        a.jal("sceSdVoiceTransStatus")
+        a.nop
+        a.bgtz(V0, "spu_up_post_drain")
+        a.nop
+        a.addiu(S4, S4, -1)
+        a.blez(S4, "spu_up_post_drain")
+        a.nop
+        a.ori(A0, ZERO, 300)
+        a.jal("DelayThread")
+        a.nop
+        a.b("spu_up_post_wait")
+        a.nop
+        a.label("spu_up_post_drain")
         a.ori(A0, ZERO, 1500) # 1.5 ms SPU2 Core 1 internal FIFO drain for 4 KB chunks
         a.jal("DelayThread")
         a.nop
@@ -2063,8 +2080,9 @@ module Citrine
         a.b("cio_rpc_done")
         a.nop
 
-        # --- CMD 11: SPU2 VOICE PLAY/STOP/VOL/PITCH ---
-        # Layout: 0:voice(1..23), 4:act(0=stop,1=play,2=vol,3=pitch), 8:ssa, 12:lsa, 16:pitch, 20:voll, 24:volr
+        # --- CMD 11: SPU2 VOICE PLAY/STOP/VOL/PITCH/PAUSE_ALL/RESUME_ALL/STOP_ALL/QUERY_NAX ---
+        # Layout: 0:voice(0..23), 4:act(0=stop,1=play,2=vol,3=pitch,5=pause_all,6=resume_all,7=stop_all,8=query_nax),
+        #         8:ssa, 12:lsa, 16:pitch(or has_scale for act=6), 20:voll(or scale_256 for act=6), 24:volr
         a.label("chk_cmd_spu_vc")
         a.ori(T0, ZERO, CMD_SPU2_VOICE)
         a.bne(S0, T0, "chk_cmd_rtc")
@@ -2083,34 +2101,233 @@ module Citrine
           a.ori(A0, ZERO, mreg); a.ori(A1, ZERO, 0x3FFF); a.jal("sceSdSetParam"); a.nop
         end
         a.label("spu_vc_inited")
-        a.lw(S2, 0, S1) # voice (1..23)
-        a.lw(S3, 4, S1) # action (0=stop, 1=play, 2=vol, 3=pitch)
+        a.lw(S2, 0, S1) # voice (0..23)
+        a.lw(S3, 4, S1) # action
         a.nop
         a.andi(S2, S2, 31)
-        # action == 2: live stereo volume update without KON/KOFF
+
+        # action == 8: QUERY_VOICE_NAX -> returns sceSdGetAddr(0x2240 | (voice << 1)) in 0(S1)
+        a.ori(T0, ZERO, 8)
+        a.bne(S3, T0, "spu_vc_chk_act5")
+        a.nop
+        a.sll(T1, S2, 1)
+        a.ori(A0, T1, 0x2240)
+        a.jal("sceSdGetAddr")
+        a.nop
+        a.sw(V0, 0, S1)
+        a.jal("FlushDcache")
+        a.nop
+        a.b("cio_rpc_done")
+        a.nop
+
+        # action == 5: PAUSE_ALL_SFX (freeze active polyphonic Voices 2..21 in-place via PITCH=0, VOLL=0, VOLR=0)
+        a.label("spu_vc_chk_act5")
+        a.ori(T0, ZERO, 5)
+        a.bne(S3, T0, "spu_vc_chk_act6")
+        a.nop
+        a.la(T0, "bss_sfx_paused")
+        a.ori(T1, ZERO, 1)
+        a.sw(T1, 0, T0)
+        a.ori(A0, ZERO, 0x1700) # SD_S_ENDX Core 0 (hardware end-block latch bitmask)
+        a.jal("sceSdGetSwitch")
+        a.nop
+        a.move(S5, V0) # endx bitmask
+        a.la(S4, "bss_voice_state")
+        a.addiu(S4, S4, 16) # &bss_voice_state[2]
+        a.ori(S2, ZERO, 2)  # voice = 2..21
+        a.ori(S6, ZERO, 4)  # bitmask = (1 << 2)
+        a.label("spu_vc_pause_loop")
+        a.sltiu(T0, S2, 22)
+        a.beq(T0, ZERO, "spu_vc_done")
+        a.nop
+        a.lhu(T1, 6, S4) # flags (bit 0 = active, bit 1 = paused, bit 2 = loop)
+        a.nop
+        a.andi(T2, T1, 1)
+        a.beq(T2, ZERO, "spu_vc_pause_next")
+        a.nop
+        # If one-shot ((flags & 4) == 0) AND hardware ENDX bit is set, voice already finished naturally -> clear state!
+        a.andi(T2, T1, 4)
+        a.bne(T2, ZERO, "spu_vc_pause_do")
+        a.nop
+        a.and_(T3, S5, S6)
+        a.beq(T3, ZERO, "spu_vc_pause_do")
+        a.nop
+        a.sw(ZERO, 0, S4)
+        a.sw(ZERO, 4, S4)
+        a.b("spu_vc_pause_next")
+        a.nop
+        a.label("spu_vc_pause_do")
+        a.ori(T1, T1, 2) # mark paused bit
+        a.sh(T1, 6, S4)
+        a.sll(S3, S2, 1)
+        a.ori(A0, S3, 0x0200) # PITCH = 0 first so ADPCM decoder halts on exact sample nibble!
+        a.move(A1, ZERO)
+        a.jal("sceSdSetParam")
+        a.nop
+        a.move(A0, S3) # VOLL = 0
+        a.move(A1, ZERO)
+        a.jal("sceSdSetParam")
+        a.nop
+        a.ori(A0, S3, 0x0100) # VOLR = 0
+        a.move(A1, ZERO)
+        a.jal("sceSdSetParam")
+        a.nop
+        a.label("spu_vc_pause_next")
+        a.addiu(S4, S4, 8)
+        a.sll(S6, S6, 1)
+        a.addiu(S2, S2, 1)
+        a.b("spu_vc_pause_loop")
+        a.nop
+
+        # action == 6: RESUME_ALL_SFX (unfreeze paused Voices 2..21, optionally rescaling volume if 16(S1) != 0)
+        a.label("spu_vc_chk_act6")
+        a.ori(T0, ZERO, 6)
+        a.bne(S3, T0, "spu_vc_chk_act7")
+        a.nop
+        a.la(T0, "bss_sfx_paused")
+        a.sw(ZERO, 0, T0)
+        a.lw(S5, 16, S1) # has_scale (0 = 1.0x, non-zero = use 20(S1) / 256)
+        a.lw(S6, 20, S1) # scale_256
+        a.nop
+        a.bne(S5, ZERO, "spu_vc_res_sc_ok")
+        a.nop
+        a.ori(S6, ZERO, 256)
+        a.label("spu_vc_res_sc_ok")
+        a.bgez(S6, "spu_vc_res_sc_pos")
+        a.nop
+        a.move(S6, ZERO)
+        a.label("spu_vc_res_sc_pos")
+        a.la(S4, "bss_voice_state")
+        a.addiu(S4, S4, 16) # &bss_voice_state[2]
+        a.ori(S2, ZERO, 2)  # voice = 2..21
+        a.label("spu_vc_res_loop")
+        a.sltiu(T0, S2, 22)
+        a.beq(T0, ZERO, "spu_vc_done")
+        a.nop
+        a.lhu(T1, 6, S4) # flags
+        a.nop
+        a.andi(T2, T1, 3)
+        a.ori(T3, ZERO, 3) # must be active (1) AND paused (2)
+        a.bne(T2, T3, "spu_vc_res_next")
+        a.nop
+        a.andi(T1, T1, 0xFFFD) # clear bit 1 (paused)
+        a.sh(T1, 6, S4)
+        a.lhu(T4, 2, S4) # saved_voll
+        a.lhu(T5, 4, S4) # saved_volr
+        a.nop
+        a.ori(T0, ZERO, 256)
+        a.beq(S6, T0, "spu_vc_res_vol_rdy")
+        a.nop
+        a.multu(T4, S6); a.mflo(T4); a.srl(T4, T4, 8)
+        a.sltiu(T6, T4, 0x4000); a.bne(T6, ZERO, "spu_vc_rvl_ok"); a.nop; a.ori(T4, ZERO, 0x3FFF); a.label("spu_vc_rvl_ok")
+        a.multu(T5, S6); a.mflo(T5); a.srl(T5, T5, 8)
+        a.sltiu(T6, T5, 0x4000); a.bne(T6, ZERO, "spu_vc_rvr_ok"); a.nop; a.ori(T5, ZERO, 0x3FFF); a.label("spu_vc_rvr_ok")
+        a.sh(T4, 2, S4)
+        a.sh(T5, 4, S4)
+        a.label("spu_vc_res_vol_rdy")
+        a.sll(S3, S2, 1)
+        a.move(A0, S3) # restore VOLL
+        a.move(A1, T4)
+        a.jal("sceSdSetParam")
+        a.nop
+        a.ori(A0, S3, 0x0100) # restore VOLR
+        a.move(A1, T5)
+        a.jal("sceSdSetParam")
+        a.nop
+        a.lhu(A1, 0, S4) # restore PITCH
+        a.ori(A0, S3, 0x0200)
+        a.jal("sceSdSetParam")
+        a.nop
+        a.label("spu_vc_res_next")
+        a.addiu(S4, S4, 8)
+        a.addiu(S2, S2, 1)
+        a.b("spu_vc_res_loop")
+        a.nop
+
+        # action == 7: STOP_ALL_SFX (halt and clear all polyphonic Voices 2..21 cleanly)
+        a.label("spu_vc_chk_act7")
+        a.ori(T0, ZERO, 7)
+        a.bne(S3, T0, "spu_vc_chk_act2")
+        a.nop
+        a.la(T0, "bss_sfx_paused")
+        a.sw(ZERO, 0, T0)
+        a.la(S4, "bss_voice_state")
+        a.addiu(S4, S4, 16)
+        a.ori(S2, ZERO, 2)
+        a.label("spu_vc_stopall_loop")
+        a.sltiu(T0, S2, 22)
+        a.beq(T0, ZERO, "spu_vc_stopall_koff")
+        a.nop
+        a.sw(ZERO, 0, S4)
+        a.sw(ZERO, 4, S4)
+        a.sll(S3, S2, 1)
+        a.move(A0, S3); a.move(A1, ZERO); a.jal("sceSdSetParam"); a.nop
+        a.ori(A0, S3, 0x0100); a.move(A1, ZERO); a.jal("sceSdSetParam"); a.nop
+        a.ori(A0, S3, 0x0200); a.move(A1, ZERO); a.jal("sceSdSetParam"); a.nop
+        a.ori(A0, S3, 0x0400); a.move(A1, ZERO); a.jal("sceSdSetParam"); a.nop
+        a.addiu(S4, S4, 8)
+        a.addiu(S2, S2, 1)
+        a.b("spu_vc_stopall_loop")
+        a.nop
+        a.label("spu_vc_stopall_koff")
+        a.ori(A0, ZERO, 0x1600)
+        a.li(A1, 0x003FFFFC_u32) # Voices 2..21 bitmask
+        a.jal("sceSdSetSwitch")
+        a.nop
+        a.ori(A0, ZERO, 80)
+        a.jal("DelayThread")
+        a.nop
+        a.ori(A0, ZERO, 0x1600)
+        a.move(A1, ZERO)
+        a.jal("sceSdSetSwitch")
+        a.nop
+        a.b("spu_vc_done")
+        a.nop
+
+        # Compute S4 = &bss_voice_state[voice] for single-voice actions 0..3:
+        a.label("spu_vc_chk_act2")
+        a.la(S4, "bss_voice_state")
+        a.sll(T0, S2, 3)
+        a.addu(S4, S4, T0)
+
+        # action == 2: live stereo volume update without KON/KOFF (respects paused state!)
         a.ori(T0, ZERO, 2)
         a.bne(S3, T0, "spu_vc_chk_act3")
         a.nop
+        a.lw(T1, 20, S1)
+        a.lw(T2, 24, S1)
+        a.lhu(T3, 6, S4)
+        a.sh(T1, 2, S4)
+        a.sh(T2, 4, S4)
+        a.andi(T3, T3, 2)
+        a.bne(T3, ZERO, "spu_vc_done") # keep hardware muted while paused
+        a.nop
         a.sll(S3, S2, 1)
         a.move(A0, S3)
-        a.lw(A1, 20, S1)
+        a.move(A1, T1)
         a.jal("sceSdSetParam")
         a.nop
         a.ori(A0, S3, 0x0100)
-        a.lw(A1, 24, S1)
+        a.move(A1, T2)
         a.jal("sceSdSetParam")
         a.nop
         a.b("spu_vc_done")
         a.nop
 
-        # action == 3: live pitch update without KON/KOFF
+        # action == 3: live pitch update without KON/KOFF (respects paused state!)
         a.label("spu_vc_chk_act3")
         a.ori(T0, ZERO, 3)
         a.bne(S3, T0, "spu_vc_play_or_stop")
         a.nop
+        a.lw(T1, 16, S1)
+        a.lhu(T3, 6, S4)
+        a.sh(T1, 0, S4)
+        a.andi(T3, T3, 2)
+        a.bne(T3, ZERO, "spu_vc_done")
+        a.nop
         a.sll(S3, S2, 1)
         a.ori(A0, S3, 0x0200)
-        a.lw(A1, 16, S1)
+        a.move(A1, T1)
         a.jal("sceSdSetParam")
         a.nop
         a.b("spu_vc_done")
@@ -2133,8 +2350,10 @@ module Citrine
         a.bgtz(S3, "spu_vc_do_play")
         a.nop
 
-        # action == 0 (STOP): immediately zero VOLL, VOLR, PITCH, set instant ADSR2 release,
+        # action == 0 (STOP): clear saved voice state, immediately zero VOLL, VOLR, PITCH, set instant ADSR2 release,
         # and leave SD_S_KOFF asserted for >= 1 SPU2 48 kHz sample (768 IOP cycles) so voice halts immediately!
+        a.sw(ZERO, 0, S4)
+        a.sw(ZERO, 4, S4)
         a.sll(S3, S2, 1)
         a.move(A0, S3)
         a.move(A1, ZERO)
@@ -2167,6 +2386,34 @@ module Citrine
         a.nop
 
         a.label("spu_vc_do_play")
+        # Record active voice parameters in bss_voice_state[voice]
+        a.lw(T0, 16, S1) # pitch
+        a.lw(T1, 20, S1) # voll
+        a.lw(T2, 24, S1) # volr
+        a.lw(T3, 12, S1) # lsa (non-zero => looping)
+        a.sh(T0, 0, S4)
+        a.sh(T1, 2, S4)
+        a.sh(T2, 4, S4)
+        a.ori(T4, ZERO, 1)
+        a.beq(T3, ZERO, "spu_vc_fl_noloop")
+        a.nop
+        a.ori(T4, T4, 4)
+        a.label("spu_vc_fl_noloop")
+        # Only track/freeze polyphonic SFX pool voices 2..21 under bss_sfx_paused (leave Video Voice 22 independent)
+        a.addiu(T5, S2, -2)
+        a.sltiu(T5, T5, 20)
+        a.beq(T5, ZERO, "spu_vc_store_fl")
+        a.nop
+        a.la(T6, "bss_sfx_paused")
+        a.lw(T7, 0, T6)
+        a.nop
+        a.beq(T7, ZERO, "spu_vc_store_fl")
+        a.nop
+        a.ori(T4, T4, 2) # latch paused if triggered while SFX are paused!
+        a.label("spu_vc_store_fl")
+        a.sh(T4, 6, S4)
+        a.move(S5, T4) # keep flags in S5 across libsd calls
+
         # Clear any pending KOFF bit before programming new voice parameters and asserting KON
         a.ori(A0, ZERO, 0x1600)
         a.move(A1, ZERO)
@@ -2183,7 +2430,7 @@ module Citrine
         a.ori(A1, ZERO, 0x5FC7)
         a.jal("sceSdSetParam")
         a.nop
-        # SSA (0x2040 | (v << 1)) & LSA (0x2060 | (v << 1))
+        # SSA (0x2040 | (v << 1)) & LSA (0x2140 | (v << 1))
         a.ori(A0, S3, 0x2040)
         a.lw(A1, 8, S1)
         a.jal("sceSdSetAddr")
@@ -2197,6 +2444,16 @@ module Citrine
         a.ori(A0, S3, 0x2140)
         a.jal("sceSdSetAddr")
         a.nop
+        # If latched paused (S5 & 2 != 0), program PITCH=0, VOLL=0, VOLR=0 before KON so voice starts frozen at SSA!
+        a.andi(T0, S5, 2)
+        a.beq(T0, ZERO, "spu_vc_play_live")
+        a.nop
+        a.ori(A0, S3, 0x0200); a.move(A1, ZERO); a.jal("sceSdSetParam"); a.nop
+        a.move(A0, S3); a.move(A1, ZERO); a.jal("sceSdSetParam"); a.nop
+        a.ori(A0, S3, 0x0100); a.move(A1, ZERO); a.jal("sceSdSetParam"); a.nop
+        a.b("spu_vc_fire_kon")
+        a.nop
+        a.label("spu_vc_play_live")
         # PITCH (0x0200 | (v << 1))
         a.ori(A0, S3, 0x0200)
         a.lw(A1, 16, S1)
@@ -2211,6 +2468,7 @@ module Citrine
         a.lw(A1, 24, S1)
         a.jal("sceSdSetParam")
         a.nop
+        a.label("spu_vc_fire_kon")
         # Key On (0x1500)
         a.ori(A0, ZERO, 0x1500)
         a.lw(A1, 28, S1)
@@ -2218,6 +2476,8 @@ module Citrine
         a.nop
         a.label("spu_vc_done")
         a.sw(ZERO, 0, S1)
+        a.jal("FlushDcache")
+        a.nop
         a.b("cio_rpc_done")
         a.nop
 
@@ -2761,6 +3021,7 @@ module Citrine
           {"sceSdInit", 4},
           {"sceSdSetParam", 5},
           {"sceSdSetSwitch", 7},
+          {"sceSdGetSwitch", 8},
           {"sceSdSetAddr", 9},
           {"sceSdGetAddr", 10},
           {"sceSdVoiceTrans", 17},
@@ -2802,6 +3063,8 @@ module Citrine
         alloc_bss.call("bss_usb_cbw", 64_u32, 16_u32)
         alloc_bss.call("bss_usb_scratch", 128_u32, 16_u32)
         alloc_bss.call("bss_spu_inited", 4_u32, 4_u32)
+        alloc_bss.call("bss_sfx_paused", 4_u32, 4_u32)
+        alloc_bss.call("bss_voice_state", 256_u32, 16_u32)
         bss_base = (bss_base + 15_u32) & ~15_u32
         bss_size = bss_base - text_size
 

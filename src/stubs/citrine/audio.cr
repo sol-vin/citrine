@@ -339,7 +339,7 @@ module Citrine
     @@voice_volume : Float32 = 1.0_f32
     @@muted_buses_mask : UInt32 = 0_u32
 
-    # Music Engine State
+    # Music & SFX Pause State
     @@music_playing : Bool = false
     @@music_paused : Bool = false
     @@music_loop : Bool = true
@@ -347,6 +347,8 @@ module Citrine
     @@music_duration : Float32 = 0.0_f32
     @@current_music_track : Int32 = 0
     @@last_sent_hw_vol : Int32 = -1
+    @@sfx_paused : Bool = false
+    @@paused_master_vol : Float32 = 1.0_f32
 
     # -----------------------------------------------------------------------
     # Audio Bus Mixer Controls
@@ -712,7 +714,6 @@ module Citrine
     end
 
     def self.resume_music : Bool
-      @@music_playing = true
       @@music_paused = false
       Citrine.resume_stream
     end
@@ -722,6 +723,52 @@ module Citrine
       @@music_paused = false
       @@music_time = 0.0_f32
       Citrine.stop_stream
+    end
+
+    # Freezes all active SPU2 `.vag` sound effects (`Voices 2..21`) at their exact ADPCM sample position.
+    def self.pause_sounds : Bool
+      @@sfx_paused = true
+      @@paused_master_vol = @@master_volume
+      Citrine.pause_sounds
+    end
+
+    # Resumes all paused SPU2 `.vag` sound effects (`Voices 2..21`), rescaling volumes if `Audio.master_volume` changed while paused.
+    def self.resume_sounds : Bool
+      if @@sfx_paused
+        @@sfx_paused = false
+        if (@@master_volume - @@paused_master_vol).abs > 0.001_f32
+          scale = @@paused_master_vol > 0.001_f32 ? ((@@master_volume / @@paused_master_vol) * 256.0_f32).round.to_i.clamp(0, 1024) : 0
+          return Citrine.resume_sounds(scale)
+        end
+      end
+      Citrine.resume_sounds
+    end
+
+    # Immediately stops and keys off all active or paused SPU2 `.vag` sound effects (`Voices 2..21`).
+    def self.stop_all_sounds : Bool
+      @@sfx_paused = false
+      Citrine.stop_all_sounds
+    end
+
+    # Pauses both the optical `.cas` music stream and all active SPU2 `.vag` sound effects.
+    def self.pause_all : Bool
+      pause_music
+      pause_sounds
+      true
+    end
+
+    # Resumes both the optical `.cas` music stream and all paused SPU2 `.vag` sound effects.
+    def self.resume_all : Bool
+      resume_music
+      resume_sounds
+      true
+    end
+
+    # Stops both the optical `.cas` music stream and all SPU2 `.vag` sound effects.
+    def self.stop_all : Bool
+      stop_music
+      stop_all_sounds
+      true
     end
 
     def self.seek_music(seconds : Number) : Bool

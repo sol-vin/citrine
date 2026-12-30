@@ -330,6 +330,32 @@ module Citrine
           emitter.ori(T2, ZERO, 16)
           emitter.sw(T2, 20, SP)
           emitter.call("cio_sif_call")
+
+          emitter.lw(T1, 32, SP) # op
+          emitter.ori(T2, ZERO, 7)
+          emitter.bne(T1, T2, "spuv_chk_qnax")
+          emitter.nop
+          # op == 7 (STOP_ALL_SFX): clear last_voice (+10) across all 64 EE SFX slots (0x002BCC00..0x002BCFFF)
+          emitter.li(T3, 0xCC00)
+          emitter.addu(T3, S0, T3)
+          emitter.ori(T4, ZERO, 64)
+          emitter.label("spuv_clr_lv")
+          emitter.sb(ZERO, 10, T3)
+          emitter.addiu(T3, T3, 16)
+          emitter.addiu(T4, T4, -1)
+          emitter.bgtz(T4, "spuv_clr_lv")
+          emitter.nop
+
+          emitter.label("spuv_chk_qnax")
+          emitter.ori(T2, ZERO, 8)
+          emitter.bne(T1, T2, "spuv_ret_one")
+          emitter.nop
+          emitter.addiu(T0, S0, 0x0600)
+          emitter.lw(V0, 0, T0)
+          emitter.j("spuv_ret")
+          emitter.nop
+
+          emitter.label("spuv_ret_one")
           emitter.ori(V0, ZERO, 1)
           emitter.j("spuv_ret")
           emitter.nop

@@ -1440,6 +1440,28 @@ module Citrine
     0.0_f32
   end
 
+  # Freezes all active SPU2 polyphonic `.vag` sound effect voices (`Voices 2..21`) in-place without key-off.
+  def self.pause_sounds : Bool
+    true
+  end
+
+  # Unfreezes all paused SPU2 polyphonic `.vag` sound effect voices (`Voices 2..21`), optionally scaling volume (`256 == 1.0x`).
+  def self.resume_sounds(vol_scale_256 : Int32 = 256) : Bool
+    _ = vol_scale_256
+    true
+  end
+
+  # Immediately halts and keys off all active or paused SPU2 polyphonic `.vag` sound effect voices (`Voices 2..21`).
+  def self.stop_all_sounds : Bool
+    true
+  end
+
+  # Queries the live SPU2 hardware `SD_VA_NAX` byte address for Core 0 `voice` (`0..23`).
+  def self.voice_nax(voice : Int32) : Int32
+    _ = voice
+    0
+  end
+
   # Uploads raw 16-byte-aligned ADPCM data from EE RAM to SPU2 Sound RAM (`spu_addr`).
   def self.spu_upload_raw(spu_addr : Int32, ee_ptr : Pointer(UInt8), byte_len : Int32) : Int32
     1

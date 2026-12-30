@@ -844,7 +844,7 @@ module Citrine
         sub_mips.sw(RA, 28, SP)
         sub_mips.sw(A2, 24, SP)
         sub_mips.sw(A3, 20, SP)
-        sub_mips.ori(S6, ZERO, 32)
+        sub_mips.ori(S6, ZERO, 64)
         sub_mips.label("sirx_vt_retry")
         sub_mips.sw(S4, 16, SP)
         sub_mips.lw(A2, 24, SP)
@@ -855,15 +855,28 @@ module Citrine
         sub_mips.bgez(V0, "sirx_vt_ok")
         sub_mips.addiu(S6, S6, -1)
         sub_mips.blez(S6, "sirx_vt_ok")
-        sub_mips.ori(A0, ZERO, 500)
-        sub_mips.jalr(FP); sub_mips.nop
+        sub_mips.nop
+        sub_mips.jalr(FP); sub_mips.ori(A0, ZERO, 500)
         sub_mips.beq(ZERO, ZERO, "sirx_vt_retry")
         sub_mips.nop
         sub_mips.label("sirx_vt_ok")
-        sub_mips.ori(A1, ZERO, 1)
+        sub_mips.ori(A1, ZERO, 1)      # SD_TRANS_STATUS_WAIT
         sub_mips.addiu(T9, S0, 0x0f3c) # sceSdVoiceTransStatus
         sub_mips.jalr(T9); sub_mips.move(A0, ZERO)
-        sub_mips.jalr(FP); sub_mips.ori(A0, ZERO, 2500)
+        sub_mips.ori(S6, ZERO, 64)
+        sub_mips.label("sirx_post_wait")
+        sub_mips.move(A1, ZERO) # SD_TRANS_STATUS_CHECK (0): confirm DMA idle before staging_buf reuse!
+        sub_mips.addiu(T9, S0, 0x0f3c)
+        sub_mips.jalr(T9); sub_mips.move(A0, ZERO)
+        sub_mips.bgtz(V0, "sirx_post_drain")
+        sub_mips.addiu(S6, S6, -1)
+        sub_mips.blez(S6, "sirx_post_drain")
+        sub_mips.nop
+        sub_mips.jalr(FP); sub_mips.ori(A0, ZERO, 500)
+        sub_mips.beq(ZERO, ZERO, "sirx_post_wait")
+        sub_mips.nop
+        sub_mips.label("sirx_post_drain")
+        sub_mips.jalr(FP); sub_mips.ori(A0, ZERO, 5000) # 5.0 ms full 16 KB SPU2 Core 0 FIFO drain!
         sub_mips.lw(RA, 28, SP)
         sub_mips.nop
         sub_mips.jr(RA); sub_mips.addiu(SP, SP, 32)
@@ -1209,13 +1222,22 @@ module Citrine
         mips.label("chk_cmd_pause")
         mips.bne(T0, T2, "chk_cmd_resume")
         mips.ori(T3, ZERO, 3)
+        mips.lw(T4, 0x190c, S0)
+        mips.ori(T5, ZERO, 1)
+        mips.bne(T4, T5, "process_cmd_loop_next")
+        mips.lw(T2, 0x5a00, S0)
+        mips.ori(T5, ZERO, 2)
         mips.bal("mute_voice0_sub")
-        mips.sw(T2, 0x190c, S0) # play_state = 2 (paused)
+        mips.sw(T5, 0x190c, S0) # play_state = 2 (paused)
         mips.beq(ZERO, ZERO, "process_cmd_loop_next"); mips.lw(T2, 0x5a00, S0)
 
         mips.label("chk_cmd_resume")
         mips.bne(T0, T3, "chk_cmd_play")
         mips.ori(T2, ZERO, 1)
+        mips.lw(T4, 0x190c, S0)
+        mips.ori(T5, ZERO, 2)
+        mips.bne(T4, T5, "process_cmd_loop_next")
+        mips.lw(T2, 0x5a00, S0)
         mips.label("do_resume")
         mips.bal("set_all_volumes")
         mips.nop
