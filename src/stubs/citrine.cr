@@ -2671,12 +2671,6 @@ require "./citrine/video"
 require "./citrine/rng"
 
 module Citrine
-  {% unless @type.has_constant?("Sound") %}
-    alias Sound = Citrine::Audio::Sound
-  {% end %}
-  {% unless @type.has_constant?("Video") %}
-    alias Video = Citrine::VideoStream
-  {% end %}
   alias WorkerPool = Citrine::Concurrency::WorkerPool
   alias ComputePool = Citrine::Concurrency::ComputePool
   alias Pipeline = Citrine::Concurrency::Pipeline
@@ -2710,16 +2704,6 @@ end
 macro context(name, &block)
   {{block.body}}
 end
-
-{% unless @type.has_constant?("Sound") %}
-  alias Sound = Citrine::Audio::Sound
-{% end %}
-{% unless @type.has_constant?("VideoStream") %}
-  alias VideoStream = Citrine::VideoStream
-{% end %}
-{% unless @type.has_constant?("Video") %}
-  alias Video = Citrine::VideoStream
-{% end %}
 
 # Top-level exit keyword breaking the active Citrine.main_loop
 def exit(status : Int = 0)
