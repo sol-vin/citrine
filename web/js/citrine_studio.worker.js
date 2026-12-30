@@ -41,8 +41,7 @@ let studioMod = null;
 let baseUrl = '';
 let manifest = null;
 
-// Lazy macro-tool compiler worker + 8 MB SharedArrayBuffer streaming pipe
-let toolWorker = null;
+// 8 MB SharedArrayBuffer streaming pipe for top-level sibling macro-tool worker
 let toolLatchSab = null;
 let toolXferSab = null;
 
@@ -228,20 +227,7 @@ function registerOpfsStreamingIsoFilesystem(FS) {
   }
 }
 
-function ensureMacroToolWorker() {
-  if (!toolWorker) {
-    toolWorker = new Worker(new URL('./citrine_tool_compiler.worker.js', self.location.href), {
-      type: 'module',
-    });
-    toolWorker.onmessage = (ev) => {
-      const msg = ev.data || {};
-      if (msg.type === 'tool-status') {
-        self.postMessage({ type: 'status', text: msg.text });
-      } else if (msg.type === 'tool-diag') {
-        self.postMessage({ type: 'tool-diag', diagJson: msg.diagJson });
-      }
-    };
-  }
+function ensureMacroToolBuffers() {
   if (!toolLatchSab && typeof SharedArrayBuffer !== 'undefined') {
     toolLatchSab = new SharedArrayBuffer(64);
     toolXferSab = new SharedArrayBuffer(8 * 1024 * 1024); // 8 MB streaming chunk pipe
@@ -257,7 +243,7 @@ function invokeMacroToolSync(reqJsonStr) {
     };
   }
 
-  ensureMacroToolWorker();
+  ensureMacroToolBuffers();
   const latch = new Int32Array(toolLatchSab);
   const xfer = new Uint8Array(toolXferSab);
   Atomics.store(latch, 0, 0);
@@ -277,8 +263,12 @@ function invokeMacroToolSync(reqJsonStr) {
   emitBuildLog('stage', `Invoking compile-time Crystal tool: ${toolLabel}`, `Running ${toolLabel}`);
   self.postMessage({ type: 'status', text: `Running ${toolLabel}…` });
 
-  toolWorker.postMessage({
-    cmd: 'invoke-macro-tool',
+  // Dispatch to the main window thread (`app.js`), which owns `citrine_tool_compiler.worker.js`
+  // as a top-level sibling Dedicated Worker! Spawning a nested sub-worker from inside this
+  // worker deadlocks in Chromium Blink because nested ES-module subresource loading proxies
+  // through the parent worker thread while it is blocked in `Atomics.wait`.
+  self.postMessage({
+    type: 'invoke-macro-tool',
     baseUrl,
     reqJson: reqJsonStr,
     filesSnapshot,

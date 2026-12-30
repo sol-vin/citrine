@@ -770,6 +770,7 @@ module MusicPackTool
             )
             active_procs << {trk, cas_abs, sig, proc}
           else
+            ctx.log("[pack_music]   [#{cursor}/#{encode_queue.size}] Encoding #{trk.artist} - #{trk.title}...")
             ok = Citrine::Importers::CasEncoder.encode_from_ffmpeg(
               trk.source_path,
               cas_abs,

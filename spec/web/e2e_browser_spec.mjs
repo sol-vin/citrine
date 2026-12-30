@@ -349,6 +349,25 @@ async function main() {
     assert.ok(moonriseCheck.gameAssetPaths.some((p) => p.endsWith('.ogg')), 'Expected Moonrise .ogg assets in Assets tab');
     assert.equal(moonriseCheck.extrasBtnVisibleInAssets, true, 'Expected + Full Album button inside Assets tab');
 
+    // Compile & master the full `10_cd_player` Moonrise DVD `.ISO` (`{{ run("tools/pack_music.cr") }}`) in real Chrome!
+    await cdp.evaluate('void window.__citrineStudio.buildIso(false)');
+    await cdp.waitFor(
+      '!window.__citrineStudio.getState().busy && window.__citrineStudio.getState().lastIsoBytes >= 14000000',
+      180000
+    );
+    const moonriseIsoAudit = await cdp.evaluate(`(() => ({
+      isoBytes: window.__citrineStudio.getState().lastIsoBytes,
+      tocRows: document.querySelectorAll('#iso-active-table-wrap tbody tr').length,
+      logsText: window.__citrineStudio.getCompilerLogs().join('\\n'),
+      statusText: document.getElementById('status-text')?.textContent || '',
+      progressHidden: document.getElementById('progress-strip')?.classList.contains('hidden')
+    }))()`);
+    assert.ok(moonriseIsoAudit.isoBytes >= 14_000_000, `Expected >= 14 MB Moonrise DVD ISO, got ${moonriseIsoAudit.isoBytes}`);
+    assert.ok(moonriseIsoAudit.tocRows >= 6, `Expected Moonrise DISC.TOC rows in Disc & ISO table, got ${moonriseIsoAudit.tocRows}`);
+    assert.ok(moonriseIsoAudit.logsText.includes('[pack_music]'), 'Expected live [pack_music] logs in Compiler Logs modal');
+    assert.equal(moonriseIsoAudit.progressHidden, true, 'Progress strip must hide cleanly after Moonrise ISO build finishes');
+    assert.ok(moonriseIsoAudit.statusText.includes('Built .ISO'), `Expected 'Built .ISO' status badge, got '${moonriseIsoAudit.statusText}'`);
+
     // Test `Upload Project .ZIP` round-trip into single active workspace
     await cdp.evaluate('window.__citrineStudio.loadExample("01_hello_world")');
     await cdp.evaluate(`(async () => {

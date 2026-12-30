@@ -285,11 +285,16 @@ function appendCompilerLogLine(level, text, stage = '') {
     : `[${new Date().toLocaleTimeString([], { hour12: false })}]`;
 
   const lines = clean.split('\n');
+  const recentWindow = state.buildLogs.slice(-16).map((s) => s.replace(/^\[[^\]]+\]\s*/, ''));
   for (const ln of lines) {
-    if (!ln.trim()) continue;
+    const trimmedLn = ln.trim();
+    if (!trimmedLn) continue;
+    // Skip duplicate echo when `citrine_studio_wasm` reprints a macro-tool STDERR line already streamed live
+    if (recentWindow.includes(trimmedLn)) continue;
+    recentWindow.push(trimmedLn);
     state.buildLogs.push(`${prefix} ${ln}`);
-    if (state.buildActive && (/^\[pack_|^Compiling|^Linking|^Encoding|^Mastering/i.test(ln.trim()) || level === 'stage')) {
-      state.buildStage = ln.trim().slice(0, 90);
+    if (state.buildActive && (/^\[pack_|^Compiling|^Linking|^Encoding|^Mastering|^Running asset packer/i.test(trimmedLn) || level === 'stage')) {
+      state.buildStage = trimmedLn.slice(0, 90);
       if (el.logModalStage) el.logModalStage.textContent = state.buildStage;
       if (el.statusText) el.statusText.textContent = state.buildStage;
     }
@@ -620,11 +625,32 @@ xterm.writeln('\x1b[1m[CITRINE PS2 WEB STUDIO // INTERACTIVE VIRTUAL PTY]\x1b[0m
 xterm.writeln('Run Citrine CLI commands or launch the full-screen \x1b[1mcitrine ui\x1b[0m Opal TUI.\r\n');
 
 // -----------------------------------------------------------------------------
-// 5. Dedicated Studio Worker RPC Client
+// 5. Dedicated Studio Worker & Top-Level Sibling Macro-Tool Worker RPC Client
 // -----------------------------------------------------------------------------
-const studioWorker = new Worker(new URL('./citrine_studio.worker.js', import.meta.url), { type: 'module' });
+const studioWorker = new Worker(new URL('./citrine_studio.worker.js?v=20261230b', import.meta.url), { type: 'module' });
+let macroToolWorker = null;
 let nextReqId = 1;
 const pendingRpc = new Map();
+
+function ensureTopLevelMacroToolWorker() {
+  if (!macroToolWorker) {
+    macroToolWorker = new Worker(new URL('./citrine_tool_compiler.worker.js?v=20261230b', import.meta.url), {
+      type: 'module',
+    });
+    macroToolWorker.onmessage = (ev) => {
+      const tmsg = ev.data || {};
+      if (tmsg.type === 'tool-status' && (state.busy || state.cliRunning)) {
+        setStatusBadge('running', tmsg.text);
+        showProgress(tmsg.text, 68, 'Asset Packer');
+      }
+    };
+    macroToolWorker.onerror = (err) => {
+      const errText = err && err.message ? err.message : 'Macro-tool worker error';
+      appendCompilerLogLine('error', `Macro-tool worker error: ${errText}`);
+    };
+  }
+  return macroToolWorker;
+}
 
 function callWorker(cmd, payload = {}, transfers = []) {
   return new Promise((resolve, reject) => {
@@ -677,9 +703,37 @@ studioWorker.onmessage = async (ev) => {
     }
     return;
   }
+  if (msg.type === 'invoke-macro-tool') {
+    try {
+      const tw = ensureTopLevelMacroToolWorker();
+      tw.postMessage({
+        cmd: 'invoke-macro-tool',
+        baseUrl: msg.baseUrl,
+        reqJson: msg.reqJson,
+        filesSnapshot: msg.filesSnapshot,
+        latchSab: msg.latchSab,
+        xferSab: msg.xferSab,
+      });
+    } catch (err) {
+      // Unblock studioWorker immediately if worker creation fails
+      if (msg.latchSab && msg.xferSab) {
+        const latch = new Int32Array(msg.latchSab);
+        const xfer = new Uint8Array(msg.xferSab);
+        const eb = new TextEncoder().encode(err && err.message ? err.message : String(err));
+        const n = Math.min(eb.byteLength, xfer.byteLength);
+        xfer.set(eb.subarray(0, n), 0);
+        Atomics.store(latch, 1, n);
+        Atomics.store(latch, 0, -1);
+        Atomics.notify(latch, 0, 1);
+      }
+    }
+    return;
+  }
   if (msg.type === 'status') {
-    setStatusBadge('running', msg.text);
-    showProgress(msg.text, 65, 'Toolchain');
+    if (state.busy || state.cliRunning) {
+      setStatusBadge('running', msg.text);
+      showProgress(msg.text, 65, 'Toolchain');
+    }
     return;
   }
   if (msg.type === 'tool-emitted-files' && state.project && Array.isArray(msg.files)) {
@@ -2159,6 +2213,12 @@ async function performCleanResetAndReload() {
   try {
     studioWorker.terminate();
   } catch (_) {}
+  if (macroToolWorker) {
+    try {
+      macroToolWorker.terminate();
+    } catch (_) {}
+    macroToolWorker = null;
+  }
   await cleanResetAllBrowserStorage();
   location.reload();
 }

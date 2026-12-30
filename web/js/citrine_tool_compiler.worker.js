@@ -33,9 +33,12 @@ const MAX_COMPILER_REUSE_BYTES = 900 * 1024 * 1024;
 const buildLogChannel =
   typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('citrine_build_logs_v1') : null;
 
+let lastBroadcastStageText = '';
 function broadcastToolLog(level, text, stage = '') {
   const clean = String(text || '').replace(/\r/g, '').trimEnd();
   if (!clean && !stage) return;
+  if (level === 'stage' && clean && clean === lastBroadcastStageText) return;
+  if (clean) lastBroadcastStageText = clean;
   if (buildLogChannel) {
     try {
       buildLogChannel.postMessage({
@@ -448,7 +451,10 @@ function snapshotFsTree(FS, rootDir) {
 
 async function runMacroToolInHost(baseUrl, sideWasmBytes, reqObj, filesSnapshot) {
   await ensureToolHostLoaded(baseUrl);
-  self.postMessage({ type: 'tool-status', text: `Running compile-time asset packer (${reqObj.tool_script})…` });
+  const shortScript = String(reqObj.tool_script || 'tool.cr').replace(/^\/work\/project\//, '');
+  const runMsg = `Running asset packer (${shortScript})…`;
+  self.postMessage({ type: 'tool-status', text: runMsg });
+  broadcastToolLog('stage', runMsg, runMsg);
 
   const outChunks = [];
   const errChunks = [];
