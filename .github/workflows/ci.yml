@@ -47,47 +47,18 @@ jobs:
         with:
           crystal: latest
 
-      - name: Cache Static Embedded FFmpeg Media Archive (libcitrine_media)
-        uses: actions/cache@v4
-        with:
-          path: |
-            c_src/lib
-            ~/.cache/citrine-ffmpeg
-          key: ${{ runner.os }}-citrine-media-ffmpeg711-${{ hashFiles('c_src/citrine_media_bridge.c', 'c_src/citrine_media_bridge.h', 'scripts/build_ffmpeg_static.sh', 'scripts/build_ffmpeg_static.ps1') }}
-          restore-keys: |
-            ${{ runner.os }}-citrine-media-ffmpeg711-
-
-      - name: Build Static Embedded FFmpeg Media Archive (Linux / macOS)
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          set -euo pipefail
-          export CITRINE_FFMPEG_CACHE="$HOME/.cache/citrine-ffmpeg"
-          if [ "${{ runner.os }}" = "Linux" ] && [ ! -f "c_src/lib/linux-x86_64/libcitrine_media.a" ]; then
-            bash scripts/build_ffmpeg_static.sh linux-x86_64
-          elif [ "${{ runner.os }}" = "macOS" ] && [ ! -f "c_src/lib/macos/libcitrine_media.a" ]; then
-            bash scripts/build_ffmpeg_static.sh macos
-          fi
-
-      - name: Build Static Embedded FFmpeg Media Archive (Windows MSVC)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $env:CITRINE_FFMPEG_CACHE = "$HOME/.cache/citrine-ffmpeg"
-          if (-not (Test-Path "c_src/lib/windows-x86_64/citrine_media.lib")) {
-            pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build_ffmpeg_static.ps1 -Target windows-x86_64
-          }
-
-      - name: Cache Shards
+      - name: Cache Shards & Prebuilt libffmpeg Archives
         uses: actions/cache@v4
         with:
           path: lib
-          key: ${{ runner.os }}-shards-${{ hashFiles('shard.yml', 'shard.lock') }}
+          key: ${{ runner.os }}-shards-libffmpeg-${{ hashFiles('shard.yml', 'shard.lock') }}
           restore-keys: |
-            ${{ runner.os }}-shards-
+            ${{ runner.os }}-shards-libffmpeg-
 
-      - name: Install Shards
-        run: shards install --ignore-crystal-version
+      - name: Install Shards & Ensure libffmpeg Static Archive
+        run: |
+          shards install --ignore-crystal-version
+          crystal run lib/libffmpeg/scripts/postinstall.cr
 
       - name: Build Jasper Documentation
         run: |
@@ -350,8 +321,12 @@ jobs:
           version: ${{ steps.meta.outputs.emsdk_version }}
           actions-cache-folder: emsdk-cache
 
-      - name: Install Shards
-        run: shards install --ignore-crystal-version
+      - name: Install Shards (with WebAssembly libffmpeg Archive)
+        env:
+          LIBFFMPEG_WITH_WASM: "1"
+        run: |
+          shards install --ignore-crystal-version
+          crystal run lib/libffmpeg/scripts/postinstall.cr
 
       - name: Cache sol-vin/crystal + Emscripten LLVM 24 + Static FFmpeg WASM
         uses: actions/cache@v4
@@ -360,9 +335,8 @@ jobs:
             ~/.cache/citrine/crystal-wasm
             ~/.cache/citrine/llvm-24-emscripten
             ~/.cache/citrine/wasm-deps
-            ~/.cache/citrine-ffmpeg-wasm
-            c_src/lib/wasm32-emscripten
-          key: citrine-web-wasm-${{ runner.os }}-${{ steps.meta.outputs.emsdk_version }}-${{ steps.meta.outputs.crystal_sha }}-${{ hashFiles('c_src/citrine_media_bridge.c', 'scripts/build_ffmpeg_static.sh') }}
+            lib/libffmpeg/rsrc/wasm32-emscripten
+          key: citrine-web-wasm-${{ runner.os }}-${{ steps.meta.outputs.emsdk_version }}-${{ steps.meta.outputs.crystal_sha }}-${{ hashFiles('shard.yml', 'shard.lock') }}
           restore-keys: |
             citrine-web-wasm-${{ runner.os }}-${{ steps.meta.outputs.emsdk_version }}-${{ steps.meta.outputs.crystal_sha }}-
             citrine-web-wasm-${{ runner.os }}-${{ steps.meta.outputs.emsdk_version }}-
@@ -418,6 +392,8 @@ jobs:
         run: node --expose-gc ./spec/web/wasm_studio_pipeline_spec.mjs
 
       - name: Run Real Headless Chrome Browser E2E Studio Spec
+        env:
+          GH_E2E_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: node ./spec/web/e2e_browser_spec.mjs
 
       - name: Upload Citrine Web Release Zip

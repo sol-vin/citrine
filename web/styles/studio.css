@@ -1360,11 +1360,86 @@ body.studio-drag-active::after {
 
 .load-actions-strip {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: 1fr;
   gap: 0.45rem;
-  padding: 0.5rem 0.6rem;
+  padding: 0.45rem 0.6rem;
   border-bottom: 1px solid var(--border-color);
   background: var(--bg-color);
+}
+
+@container rightpane (min-width: 640px) {
+  .load-actions-strip {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.load-github-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.45rem 0.6rem;
+  border-bottom: 1px dashed var(--border-color);
+  background: var(--bg-window);
+}
+
+.load-github-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.load-github-icon {
+  font-size: 0.9rem;
+  opacity: 0.85;
+}
+
+.load-github-repo-input {
+  flex: 2 1 210px;
+  min-width: 160px;
+}
+
+.load-github-ref-input {
+  flex: 0 1 135px;
+  min-width: 105px;
+}
+
+.load-github-token-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.38rem;
+  padding-top: 0.15rem;
+}
+
+.load-github-error {
+  border: 1px solid var(--border-color);
+  background: var(--bg-color);
+  padding: 0.28rem 0.48rem;
+  font-family: var(--font-mono);
+  font-size: 0.69rem;
+  font-weight: 700;
+}
+
+.load-github-active-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  padding: 0.34rem 0.6rem;
+  border-bottom: 1px solid var(--border-color);
+  background: var(--bg-window);
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+}
+
+.load-github-active-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.36rem;
+  min-width: 0;
 }
 
 .load-action-card {

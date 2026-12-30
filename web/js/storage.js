@@ -32,7 +32,7 @@ const ASSET_TEXT_EXTENSIONS = new Set([
 ]);
 
 const ASSET_FOLDER_PREFIXES = [
-  'assets/', 'album/', 'albums/', 'models_src/', 'fonts_src/', 'videos_src/', '.citrine/',
+  'assets/', 'source_assets/', 'album/', 'albums/', 'models_src/', 'fonts_src/', 'videos_src/', '.citrine/',
 ];
 
 let dbPromise = null;
@@ -365,33 +365,105 @@ export async function cleanResetAllBrowserStorage() {
 }
 
 // -----------------------------------------------------------------------------
-// Lazy Media Hydration (`/studio/media/*` -> OPFS)
+// Lazy Media Hydration (`/studio/media/*`, `raw.githubusercontent.com` & Git LFS -> OPFS)
 // -----------------------------------------------------------------------------
-export async function hydrateLazyBinaryAssets(project, onProgress) {
+const GIT_LFS_POINTER_PREFIX = 'version https://git-lfs.github.com/spec/v1';
+
+export async function fetchLazyBinaryBytes(meta, authToken = '') {
+  if (!meta || !meta.url) return null;
+  const isCrossOrigin = /^https?:\/\//i.test(meta.url);
+  const fetchOpts = {};
+  if (meta.requiresAuth && authToken) {
+    fetchOpts.mode = 'cors';
+    fetchOpts.headers = {
+      Accept: 'application/vnd.github.raw',
+      Authorization: `Bearer ${authToken}`,
+    };
+  } else if (isCrossOrigin) {
+    fetchOpts.mode = 'cors';
+  } else {
+    fetchOpts.credentials = 'same-origin';
+  }
+
+  const resp = await fetch(meta.url, fetchOpts);
+  if (!resp.ok) {
+    throw new Error(`HTTP ${resp.status} fetching media asset ${meta.url}`);
+  }
+  let bytes = new Uint8Array(await resp.arrayBuffer());
+
+  // Transparently resolve Git LFS pointer files (`media.githubusercontent.com` serves CORS + CORP: cross-origin)
+  if (bytes.byteLength > 0 && bytes.byteLength < 320 && meta.lfsUrl) {
+    const headTxt = new TextDecoder('utf-8').decode(bytes);
+    if (headTxt.startsWith(GIT_LFS_POINTER_PREFIX)) {
+      const lfsResp = await fetch(meta.lfsUrl, { mode: 'cors' });
+      if (!lfsResp.ok) {
+        throw new Error(`HTTP ${lfsResp.status} fetching Git LFS asset ${meta.lfsUrl}`);
+      }
+      bytes = new Uint8Array(await lfsResp.arrayBuffer());
+    }
+  }
+  return bytes;
+}
+
+export async function hydrateLazyBinaryAssets(project, onProgress, options = {}) {
   const binMap = project.binaryFiles || {};
   const paths = Object.keys(binMap);
   const hydrated = {};
-  let idx = 0;
+  if (paths.length === 0) return hydrated;
 
-  for (const relPath of paths) {
-    idx++;
-    const meta = binMap[relPath];
-    let bytes = await readBinaryAsset(project.id, relPath);
-    if (!bytes && meta && meta.url) {
+  const authToken = String(options.authToken || '').trim();
+  const concurrency = Math.min(12, Math.max(1, paths.length));
+  const totalBytesExpected = paths.reduce((acc, p) => acc + ((binMap[p] && binMap[p].size) || 0), 0);
+
+  // First check OPFS / IndexedDB cache in parallel batches
+  const missing = [];
+  let checkCursor = 0;
+  let hydratedBytes = 0;
+  const cacheWorkers = Array.from({ length: concurrency }, async () => {
+    while (checkCursor < paths.length) {
+      const relPath = paths[checkCursor++];
+      const cached = await readBinaryAsset(project.id, relPath);
+      if (cached) {
+        hydrated[relPath] = cached;
+        hydratedBytes += cached.byteLength;
+      } else if (binMap[relPath] && binMap[relPath].url) {
+        missing.push(relPath);
+      }
+    }
+  });
+  await Promise.all(cacheWorkers);
+
+  if (missing.length === 0) return hydrated;
+
+  // Parallel 12-way download of uncached binary assets over HTTP/2 into OPFS
+  let dlCursor = 0;
+  let completed = paths.length - missing.length;
+  const dlConcurrency = Math.min(12, missing.length);
+
+  const dlWorkers = Array.from({ length: dlConcurrency }, async () => {
+    while (dlCursor < missing.length) {
+      const relPath = missing[dlCursor++];
+      const meta = binMap[relPath];
+      const bytes = await fetchLazyBinaryBytes(meta, authToken);
+      if (bytes) {
+        await writeBinaryAsset(project.id, relPath, bytes);
+        hydrated[relPath] = bytes;
+        meta.size = bytes.byteLength;
+        hydratedBytes += bytes.byteLength;
+      }
+      completed++;
       if (onProgress) {
-        onProgress(`Fetching ${relPath} (${idx}/${paths.length})…`, Math.round((idx / paths.length) * 100));
+        const pct = Math.min(99, Math.round((completed / paths.length) * 100));
+        const sizeLabel =
+          totalBytesExpected > 0
+            ? ` • ${formatBytes(hydratedBytes)} / ${formatBytes(totalBytesExpected)}`
+            : '';
+        onProgress(`Hydrating assets (${completed}/${paths.length}${sizeLabel}): ${relPath}`, pct);
       }
-      const resp = await fetch(meta.url, { credentials: 'same-origin' });
-      if (!resp.ok) {
-        throw new Error(`HTTP ${resp.status} fetching media asset ${meta.url} for ${relPath}`);
-      }
-      bytes = new Uint8Array(await resp.arrayBuffer());
-      await writeBinaryAsset(project.id, relPath, bytes);
     }
-    if (bytes) {
-      hydrated[relPath] = bytes;
-    }
-  }
+  });
+  await Promise.all(dlWorkers);
+
   return hydrated;
 }
 

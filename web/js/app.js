@@ -70,6 +70,7 @@ import {
   writeBinaryAsset,
   readBinaryAsset,
   deleteBinaryAsset,
+  fetchLazyBinaryBytes,
   hydrateLazyBinaryAssets,
   getOpfsBuildIsoFile,
   appendCc0Attribution,
@@ -77,6 +78,11 @@ import {
   createProjectZipBlob,
   triggerDownloadFileOrBlob,
 } from './storage.js';
+import {
+  pullGitHubRepository,
+  getSavedGitHubToken,
+  saveGitHubToken,
+} from './github_loader.js';
 import { AssetWorkbenchController } from './workbench.js';
 import { IsoStudioController } from './iso_studio.js';
 import { HardwareInspectorController } from './inspector.js';
@@ -101,7 +107,7 @@ const RIGHT_PANEL_META = {
   compile: { icon: 'fa-solid fa-microchip', title: 'COMPILE // BOOT.ELF & R5900 Inspector' },
   iso: { icon: 'fa-solid fa-compact-disc', title: 'DISC & ISO // Optical Layout' },
   docs: { icon: 'fa-solid fa-book', title: 'DOCS // Game & Citrine SDK' },
-  load: { icon: 'fa-solid fa-folder-open', title: 'LOAD // Examples & Project .ZIP' },
+  load: { icon: 'fa-solid fa-folder-open', title: 'LOAD // Examples, GitHub & .ZIP' },
   terminal: { icon: 'fa-solid fa-terminal', title: 'TERMINAL // Citrine CLI & Opal TUI' },
 };
 
@@ -627,14 +633,14 @@ xterm.writeln('Run Citrine CLI commands or launch the full-screen \x1b[1mcitrine
 // -----------------------------------------------------------------------------
 // 5. Dedicated Studio Worker & Top-Level Sibling Macro-Tool Worker RPC Client
 // -----------------------------------------------------------------------------
-const studioWorker = new Worker(new URL('./citrine_studio.worker.js?v=20261230b', import.meta.url), { type: 'module' });
+const studioWorker = new Worker(new URL('./citrine_studio.worker.js?v=20261230c', import.meta.url), { type: 'module' });
 let macroToolWorker = null;
 let nextReqId = 1;
 const pendingRpc = new Map();
 
 function ensureTopLevelMacroToolWorker() {
   if (!macroToolWorker) {
-    macroToolWorker = new Worker(new URL('./citrine_tool_compiler.worker.js?v=20261230b', import.meta.url), {
+    macroToolWorker = new Worker(new URL('./citrine_tool_compiler.worker.js?v=20261230c', import.meta.url), {
       type: 'module',
     });
     macroToolWorker.onmessage = (ev) => {
@@ -1314,11 +1320,12 @@ async function renameSourceFile(oldPath, newPath) {
 }
 
 // -----------------------------------------------------------------------------
-// 8. Tab 6 (`Load`): Examples Browser, Upload Project .ZIP & New Blank Project
+// 8. Tab 6 (`Load`): Examples Browser, GitHub Repo Pull, Upload .ZIP & Blank
 // -----------------------------------------------------------------------------
 function renderLoadTabShell() {
   if (!el.panelLoad) return;
   const focusIcon = getRightFocusIconClass();
+  const savedPat = getSavedGitHubToken();
   el.panelLoad.innerHTML = `
     <div class="load-shell">
       <div class="subtab-bar">
@@ -1334,10 +1341,21 @@ function renderLoadTabShell() {
       <div class="load-actions-strip">
         <div class="load-action-card">
           <div class="load-action-text">
+            <strong>Pull from GitHub</strong>
+            <span title="Pull any public or private Citrine PS2 repository directly from GitHub">Load <code>owner/repo</code> or URL</span>
+          </div>
+          <button type="button" id="btn-load-github-toggle" class="export-btn mini-btn export-btn-primary icon-btn" title="Point Citrine Studio at a GitHub repository and pull its source &amp; assets">
+            <i class="fa-brands fa-github"></i>
+            <span>GitHub Repo</span>
+          </button>
+        </div>
+
+        <div class="load-action-card">
+          <div class="load-action-text">
             <strong>Upload Project .ZIP</strong>
             <span title="Extract a saved Citrine .zip project as the active workspace">Open a saved <code>.zip</code> workspace</span>
           </div>
-          <button type="button" id="btn-load-upload-zip" class="export-btn mini-btn export-btn-primary icon-btn" title="Select a .zip archive containing Crystal sources &amp; assets">
+          <button type="button" id="btn-load-upload-zip" class="export-btn mini-btn icon-btn" title="Select a .zip archive containing Crystal sources &amp; assets">
             <i class="fa-solid fa-file-zipper"></i>
             <span>Upload .ZIP</span>
           </button>
@@ -1354,6 +1372,58 @@ function renderLoadTabShell() {
           </button>
         </div>
       </div>
+
+      <form id="load-github-form" class="load-github-form hidden">
+        <div class="load-github-row">
+          <i class="fa-brands fa-github load-github-icon" aria-hidden="true"></i>
+          <input
+            id="load-github-repo-input"
+            type="text"
+            class="compact-search load-github-repo-input"
+            placeholder="owner/repo or https://github.com/sol-vin/solo_oasis_ps2"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <input
+            id="load-github-ref-input"
+            type="text"
+            class="compact-search load-github-ref-input"
+            placeholder="branch / tag (auto)"
+            title="Optional branch, tag, or commit SHA (leave blank for repository default branch)"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <button
+            type="button"
+            id="btn-load-github-token-toggle"
+            class="export-btn mini-btn icon-btn ${savedPat ? 'active' : ''}"
+            title="Optional GitHub Personal Access Token (unlocks private repositories &amp; 5,000 req/hr API rate limits)"
+          >
+            <i class="fa-solid fa-key"></i>
+            <span>Token</span>
+          </button>
+          <button type="submit" id="btn-load-github-submit" class="export-btn mini-btn export-btn-primary icon-btn" title="Pull repository from GitHub into active workspace">
+            <i class="fa-solid fa-cloud-arrow-down"></i>
+            <span>Pull Repo</span>
+          </button>
+          <button type="button" id="load-github-cancel" class="export-btn mini-btn">Cancel</button>
+        </div>
+        <div id="load-github-token-row" class="load-github-token-row hidden">
+          <span class="wb-meta"><i class="fa-solid fa-lock"></i> GitHub Token (optional, stored locally):</span>
+          <input
+            id="load-github-token-input"
+            type="password"
+            class="compact-search"
+            style="flex:1"
+            placeholder="ghp_… or github_pat_… (leave empty for public repos)"
+            value="${escHtml(savedPat)}"
+            autocomplete="off"
+          />
+        </div>
+        <div id="load-github-error" class="load-github-error hidden" role="alert"></div>
+      </form>
+
+      <div id="load-github-active-bar" class="load-github-active-bar hidden"></div>
 
       <form id="load-blank-form" class="subtab-bar hidden" style="border-bottom-style:dashed">
         <span class="wb-meta">Project Title:</span>
@@ -1372,9 +1442,72 @@ function renderLoadTabShell() {
     el.inpUploadZip.click();
   });
 
+  const ghForm = el.panelLoad.querySelector('#load-github-form');
+  const ghRepoInput = el.panelLoad.querySelector('#load-github-repo-input');
+  const ghRefInput = el.panelLoad.querySelector('#load-github-ref-input');
+  const ghTokToggle = el.panelLoad.querySelector('#btn-load-github-token-toggle');
+  const ghTokRow = el.panelLoad.querySelector('#load-github-token-row');
+  const ghTokInput = el.panelLoad.querySelector('#load-github-token-input');
+  const ghErrBox = el.panelLoad.querySelector('#load-github-error');
+  const ghSubmitBtn = el.panelLoad.querySelector('#btn-load-github-submit');
   const blankForm = el.panelLoad.querySelector('#load-blank-form');
   const blankInput = el.panelLoad.querySelector('#load-blank-name-input');
+
+  el.panelLoad.querySelector('#btn-load-github-toggle').addEventListener('click', () => {
+    blankForm.classList.add('hidden');
+    ghErrBox.classList.add('hidden');
+    ghForm.classList.toggle('hidden');
+    if (!ghForm.classList.contains('hidden')) {
+      if (!ghRepoInput.value && state.project && state.project.githubSource) {
+        ghRepoInput.value = state.project.githubSource.fullName || '';
+        ghRefInput.value = state.project.githubSource.ref || '';
+      }
+      ghRepoInput.focus();
+      ghRepoInput.select();
+    }
+  });
+
+  ghTokToggle.addEventListener('click', () => {
+    ghTokRow.classList.toggle('hidden');
+    if (!ghTokRow.classList.contains('hidden')) {
+      ghTokInput.focus();
+    }
+  });
+
+  ghTokInput.addEventListener('change', () => {
+    saveGitHubToken(ghTokInput.value);
+    ghTokToggle.classList.toggle('active', Boolean(ghTokInput.value.trim()));
+  });
+
+  el.panelLoad.querySelector('#load-github-cancel').addEventListener('click', () => {
+    ghForm.classList.add('hidden');
+    ghErrBox.classList.add('hidden');
+  });
+
+  ghForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const spec = (ghRepoInput.value || '').trim();
+    const ref = (ghRefInput.value || '').trim();
+    const tok = (ghTokInput.value || '').trim();
+    saveGitHubToken(tok);
+    ghTokToggle.classList.toggle('active', Boolean(tok));
+    ghErrBox.classList.add('hidden');
+    ghSubmitBtn.disabled = true;
+    try {
+      const ok = await loadProjectFromGitHub(spec, { ref, token: tok });
+      if (ok) {
+        ghForm.classList.add('hidden');
+      }
+    } catch (err) {
+      ghErrBox.textContent = err && err.message ? err.message : String(err);
+      ghErrBox.classList.remove('hidden');
+    } finally {
+      if (ghSubmitBtn.isConnected) ghSubmitBtn.disabled = false;
+    }
+  });
+
   el.panelLoad.querySelector('#btn-load-new-blank').addEventListener('click', () => {
+    ghForm.classList.add('hidden');
     blankForm.classList.toggle('hidden');
     if (!blankForm.classList.contains('hidden')) {
       blankInput.focus();
@@ -1404,7 +1537,54 @@ function renderLoadTabExamples() {
   if (!el.panelLoad) return;
   const tierBar = el.panelLoad.querySelector('#load-tier-bar');
   const grid = el.panelLoad.querySelector('#load-examples-grid');
+  const activeGhBar = el.panelLoad.querySelector('#load-github-active-bar');
   if (!tierBar || !grid) return;
+
+  if (activeGhBar) {
+    const gh = state.project && state.project.githubSource;
+    if (gh) {
+      const subTxt = gh.subdir ? `/${gh.subdir}` : '';
+      const statsTxt = `${gh.sourceCount || 0} source • ${gh.assetCount || 0} assets (${formatBytes(gh.assetBytes || 0)})`;
+      activeGhBar.innerHTML = `
+        <div class="load-github-active-info">
+          <i class="fa-brands fa-github"></i>
+          <strong>${escHtml(gh.fullName)}${escHtml(subTxt)}</strong>
+          <span class="wb-badge">@${escHtml(gh.ref || 'main')}</span>
+          <span class="wb-meta">${escHtml(statsTxt)}</span>
+        </div>
+        <div class="subtab-bar-group">
+          <a href="${escHtml(gh.htmlUrl || `https://github.com/${gh.fullName}`)}" target="_blank" rel="noopener" class="export-btn mini-btn icon-btn" title="View repository on GitHub">
+            <i class="fa-solid fa-arrow-up-right-from-square"></i>
+            <span>GitHub</span>
+          </a>
+          <button type="button" id="btn-load-github-repull" class="export-btn mini-btn mini-btn-accent icon-btn" title="Re-pull latest commits &amp; assets from ${escHtml(gh.fullName)}@${escHtml(gh.ref || 'main')}">
+            <i class="fa-solid fa-arrows-rotate"></i>
+            <span>Re-pull</span>
+          </button>
+        </div>
+      `;
+      activeGhBar.classList.remove('hidden');
+      const repullBtn = activeGhBar.querySelector('#btn-load-github-repull');
+      if (repullBtn) {
+        repullBtn.addEventListener('click', async () => {
+          repullBtn.disabled = true;
+          try {
+            const spec = gh.subdir
+              ? `https://github.com/${gh.fullName}/tree/${gh.ref}/${gh.subdir}`
+              : gh.fullName;
+            await loadProjectFromGitHub(spec, { ref: gh.ref });
+          } catch (err) {
+            setStatusBadge('error', (err && err.message) || 'GitHub re-pull failed');
+          } finally {
+            if (repullBtn.isConnected) repullBtn.disabled = false;
+          }
+        });
+      }
+    } else {
+      activeGhBar.classList.add('hidden');
+      activeGhBar.innerHTML = '';
+    }
+  }
 
   const tiers = ['ALL', ...Array.from(new Set(CITRINE_EXAMPLES.map((e) => e.tier)))];
   tierBar.innerHTML = tiers
@@ -1485,9 +1665,8 @@ async function getProjectFileBytes(relPath) {
   if (bin) return bin;
   const meta = state.project.binaryFiles[relPath];
   if (meta && meta.url) {
-    const resp = await fetch(meta.url, { credentials: 'same-origin' });
-    if (resp.ok) {
-      const bytes = new Uint8Array(await resp.arrayBuffer());
+    const bytes = await fetchLazyBinaryBytes(meta, getSavedGitHubToken());
+    if (bytes) {
       await writeBinaryAsset(state.project.id, relPath, bytes);
       return bytes;
     }
@@ -1497,10 +1676,25 @@ async function getProjectFileBytes(relPath) {
 
 async function materializeFullWorkspaceMap() {
   showProgress('Hydrating workspace assets…', 30, 'OPFS');
-  const hydratedBins = await hydrateLazyBinaryAssets(state.project, (txt, pct) => {
-    showProgress(txt, pct, 'Lazy Media');
-  });
+  const hydratedBins = await hydrateLazyBinaryAssets(
+    state.project,
+    (txt, pct) => {
+      showProgress(txt, pct, 'Lazy Media');
+    },
+    { authToken: getSavedGitHubToken() }
+  );
   return Object.assign({}, hydratedBins, state.project.textFiles);
+}
+
+function projectNeedsBinaryHydrationForCompile(proj) {
+  if (!proj || !proj.textFiles) return false;
+  for (const [path, src] of Object.entries(proj.textFiles)) {
+    if (!path.endsWith('.cr') || typeof src !== 'string') continue;
+    if (/\{\{[\s\S]*?\b(?:run|read_file)\s*\(/.test(src)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function buildDefaultDiscConfig() {
@@ -1629,6 +1823,54 @@ async function loadProjectFromZipFile(zipFile) {
     setStatusBadge('error', 'Invalid Project .ZIP');
     console.error('[CitrineStudio] ZIP load error:', err);
   } finally {
+    hideProgress();
+  }
+}
+
+async function loadProjectFromGitHub(rawSpec, options = {}) {
+  if (state.busy) throw new Error('Toolchain is currently busy — wait for the active build to finish.');
+  state.busy = true;
+  setStatusBadge('running', 'Pulling GitHub repository…');
+  showProgress('Connecting to GitHub API…', 10, 'GitHub');
+  appendCompilerLogLine('stage', `Pulling GitHub repository: ${rawSpec}`, 'GitHub Loader');
+
+  try {
+    const pulled = await pullGitHubRepository(rawSpec, {
+      ref: options.ref || '',
+      token: options.token !== undefined ? options.token : getSavedGitHubToken(),
+      onProgress: (txt, pct) => {
+        showProgress(txt, pct, 'GitHub');
+        setStatusBadge('running', txt);
+      },
+    });
+
+    await deleteProjectRecord(WORKSPACE_ID);
+    await activateProject({
+      id: WORKSPACE_ID,
+      name: pulled.name,
+      entry: pulled.entry,
+      exampleId: null,
+      mountedExtras: false,
+      githubSource: pulled.githubSource,
+      discConfig: buildDefaultDiscConfig(),
+      textFiles: pulled.textFiles,
+      binaryFiles: pulled.binaryFiles,
+    });
+
+    const gh = pulled.githubSource;
+    const msg = `Pulled ${gh.fullName}@${gh.ref} (${gh.sourceCount} source, ${gh.assetCount} assets)`;
+    appendCompilerLogLine('success', msg, 'GitHub Ready');
+    xterm.writeln(`\r\n\x1b[32m[GitHub]\x1b[0m ${msg}\r\n`);
+    switchRightPanel('files');
+    setStatusBadge('ready', `Pulled ${gh.fullName}`);
+    return true;
+  } catch (err) {
+    const errMsg = err && err.message ? err.message : String(err);
+    appendCompilerLogLine('error', `GitHub pull failed: ${errMsg}`, 'GitHub Error');
+    setStatusBadge('error', 'GitHub Pull Failed');
+    throw err;
+  } finally {
+    state.busy = false;
     hideProgress();
   }
 }
@@ -1849,7 +2091,9 @@ async function compileCurrentWorkspace(disasmSymbol = 'main', disasmCount = 96) 
   showProgress('Compiling Crystal → Citrine-32 .cbc → R5900 BOOT.ELF…', 45, 'Compiler');
 
   try {
-    const files = await materializeFullWorkspaceMap();
+    const files = projectNeedsBinaryHydrationForCompile(state.project)
+      ? await materializeFullWorkspaceMap()
+      : Object.assign({}, state.project.textFiles);
     const res = await callWorker('compile', {
       files,
       clean: true,
@@ -2619,6 +2863,7 @@ window.__citrineStudio = {
     projectId: state.project ? state.project.id : null,
     projectName: state.project ? state.project.name : null,
     exampleId: state.project ? state.project.exampleId : null,
+    githubSource: state.project ? state.project.githubSource || null : null,
     activeFile: state.activeFile,
     openEditorTabs: state.openTabs.slice(),
     activeRightPanel: state.activeRightPanel,
@@ -2658,6 +2903,7 @@ window.__citrineStudio = {
   setFocusMode: (m) => setFocusMode(m),
   getFocusMode: () => state.focusMode,
   loadExample: (id) => loadExampleIntoWorkspace(id),
+  loadGitHubRepo: (spec, opts = {}) => loadProjectFromGitHub(spec, opts),
   createProjectZipBlob: async () => {
     const allFiles = await materializeFullWorkspaceMap();
     return await createProjectZipBlob(allFiles);

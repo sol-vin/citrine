@@ -560,6 +560,42 @@ export class AssetWorkbenchController {
       this.renderVideoView(relPath, info, toolbar, pipeline);
     } else if (info.type === 'pak') {
       this.renderPakView(relPath, info);
+    } else if (info.type === 'ccol') {
+      this.detailEl.innerHTML = `
+        <div class="wb-header-row">
+          <div>
+            <strong>${escHtml(relPath)}</strong>
+            <span class="wb-badge">CCOL v${info.version || 1}</span>
+            <span class="wb-badge">3D Collision World</span>
+          </div>
+          <span class="wb-meta">${formatBytes(info.file_bytes)}</span>
+        </div>
+        <div class="iso-kpi-grid" style="margin-top:0.45rem">
+          <div class="iso-kpi-card"><span class="iso-kpi-label">Colliders</span><span class="iso-kpi-val">${info.collider_count || 0}</span></div>
+          <div class="iso-kpi-card"><span class="iso-kpi-label">Trigger Volumes</span><span class="iso-kpi-val">${info.trigger_count || 0}</span></div>
+          <div class="iso-kpi-card"><span class="iso-kpi-label">BVH Triangles</span><span class="iso-kpi-val">${info.triangle_count || 0}</span></div>
+          <div class="iso-kpi-card"><span class="iso-kpi-label">EE Memory</span><span class="iso-kpi-val">${formatBytes(info.file_bytes)}</span></div>
+        </div>
+        <p class="wb-muted" style="margin-top:0.45rem">4-byte aligned PlayStation 2 Emotion Engine 3D collision &amp; trigger world (<code>Citrine::Collision3D::CollisionWorld3D.load("${escHtml(relPath)}")</code>).</p>
+      `;
+    } else if (info.type === 'cseq') {
+      this.detailEl.innerHTML = `
+        <div class="wb-header-row">
+          <div>
+            <strong>${escHtml(relPath)}</strong>
+            <span class="wb-badge">CSEQ v${info.version || 1}</span>
+            <span class="wb-badge">${info.loop ? 'Looping Timeline' : 'One-Shot Timeline'}</span>
+          </div>
+          <span class="wb-meta">${formatBytes(info.file_bytes)}</span>
+        </div>
+        <div class="iso-kpi-grid" style="margin-top:0.45rem">
+          <div class="iso-kpi-card"><span class="iso-kpi-label">Duration</span><span class="iso-kpi-val">${info.duration_seconds || 0}s</span></div>
+          <div class="iso-kpi-card"><span class="iso-kpi-label">Keyframe Tracks</span><span class="iso-kpi-val">${info.track_count || 0}</span></div>
+          <div class="iso-kpi-card"><span class="iso-kpi-label">Event Cues</span><span class="iso-kpi-val">${info.cue_count || 0}</span></div>
+          <div class="iso-kpi-card"><span class="iso-kpi-label">Loop</span><span class="iso-kpi-val">${info.loop ? 'Yes' : 'No'}</span></div>
+        </div>
+        <p class="wb-muted" style="margin-top:0.45rem">Zero-copy 4-byte aligned PlayStation 2 binary keyframe animation &amp; cue sequence.</p>
+      `;
     } else if (info.type === 'media_probe') {
       this.renderMediaProbeView(relPath, info, toolbar, pipeline);
     } else {

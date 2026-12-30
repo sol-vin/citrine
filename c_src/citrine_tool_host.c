@@ -6,7 +6,7 @@
 // statically embedded FFmpeg 7.1.1 (`citrine_media_*`) and POSIX MEMFS / OPFS!
 // =============================================================================
 
-#include "citrine_media_bridge.h"
+#include "../lib/libffmpeg/c_src/ffmpeg_crystal_bridge.h"
 
 #include <emscripten.h>
 #include <emscripten/stack.h>
@@ -20,10 +20,28 @@
 extern "C" {
 #endif
 
-// Force-retain embedded FFmpeg C bridge symbols so SIDE_MODULE=2 tools resolve them dynamically
+// Force-retain embedded FFmpeg C bridge symbols (`ffmpeg_crystal_*` & `citrine_media_*`)
+// so `SIDE_MODULE=2` compile-time Crystal tools resolve them dynamically!
 EMSCRIPTEN_KEEPALIVE
 const void* citrine_tool_host_media_keepalive(int idx) {
   static const void* const syms[] = {
+    (const void*)&ffmpeg_crystal_version,
+    (const void*)&ffmpeg_crystal_free,
+    (const void*)&ffmpeg_crystal_probe_json,
+    (const void*)&ffmpeg_crystal_decode_image_rgba,
+    (const void*)&ffmpeg_crystal_decode_image_memory_rgba,
+    (const void*)&ffmpeg_crystal_scale_rgba,
+    (const void*)&ffmpeg_crystal_encode_png_file,
+    (const void*)&ffmpeg_crystal_encode_png_memory,
+    (const void*)&ffmpeg_crystal_detect_opaque_crop,
+    (const void*)&ffmpeg_crystal_audio_open,
+    (const void*)&ffmpeg_crystal_audio_read_s16le,
+    (const void*)&ffmpeg_crystal_audio_close,
+    (const void*)&ffmpeg_crystal_video_open,
+    (const void*)&ffmpeg_crystal_video_read_frame,
+    (const void*)&ffmpeg_crystal_video_close,
+    (const void*)&ffmpeg_crystal_extract_subtitles_srt,
+    (const void*)&ffmpeg_crystal_transcode_mpeg2_m2v,
     (const void*)&citrine_media_version,
     (const void*)&citrine_media_free,
     (const void*)&citrine_media_probe_json,

@@ -32,9 +32,10 @@ WEB_WASM_DIR="${WEB_DIR}/wasm"
 DIST_DIR="${REPO_ROOT}/dist/studio"
 mkdir -p "${BUILD_DIR}" "${WEB_WASM_DIR}" "${DIST_DIR}"
 
-MEDIA_WASM_A="${REPO_ROOT}/c_src/lib/wasm32-emscripten/libcitrine_media.a"
+MEDIA_WASM_A="${REPO_ROOT}/lib/libffmpeg/rsrc/wasm32-emscripten/libffmpeg_crystal.a"
 if [ ! -f "${MEDIA_WASM_A}" ]; then
-  bash "${REPO_ROOT}/scripts/build_ffmpeg_static.sh" wasm32-emscripten
+  HOST_CR="$(command -v crystal 2>/dev/null || echo "${CRYSTAL_BIN}")"
+  LIBFFMPEG_WITH_WASM=1 "${HOST_CR}" run "${REPO_ROOT}/lib/libffmpeg/scripts/postinstall.cr"
 fi
 
 KIT_STAGE="${BUILD_DIR}/web_link_kit_stage"
@@ -76,7 +77,7 @@ fi
 emcc -O2 -fPIC -fwasm-exceptions -c "${REPO_ROOT}/c_src/citrine_studio_host.c" -o "${BUILD_DIR}/citrine_studio_host.o"
 
 SHARD_PATHS=""
-for sh in opal carbon jasper cradare2 fluorite; do
+for sh in opal carbon jasper cradare2 fluorite libffmpeg; do
   if [ -d "${REPO_ROOT}/lib/${sh}/src" ]; then
     SHARD_PATHS="${SHARD_PATHS}:${REPO_ROOT}/lib/${sh}/src"
   fi
@@ -115,14 +116,14 @@ gzip -9 -f "${WEB_WASM_DIR}/citrine_studio.wasm"
 
 # 2. Engine 2 Host: citrine_tool_host.wasm (MAIN_MODULE=1)
 EMCC_FORCE_STDLIBS=1 emcc "${REPO_ROOT}/c_src/citrine_tool_host.c" "${MEDIA_WASM_A}" \
-  -I"${REPO_ROOT}/c_src" \
+  -I"${REPO_ROOT}/c_src" -I"${REPO_ROOT}/lib/libffmpeg/c_src" \
   -O2 -sASSERTIONS=0 -fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=1 -sUSE_ZLIB=1 \
   -sMAIN_MODULE=1 -sENVIRONMENT=worker,node -sMODULARIZE=1 -sEXPORT_NAME=CitrineToolHostModule \
   -sINCOMING_MODULE_JS_API=wasmBinary,locateFile,print,printErr,preRun \
   -sINVOKE_RUN=0 -sNO_EXIT_RUNTIME=1 -sALLOW_MEMORY_GROWTH=1 \
   -sINITIAL_MEMORY=67108864 -sMAXIMUM_MEMORY=1073741824 -sSTACK_SIZE=8388608 \
   -sFILESYSTEM=1 -sFORCE_FILESYSTEM=1 \
-  -sEXPORTED_FUNCTIONS=_citrine_tool_host_media_keepalive,_citrine_tool_host_setenv,_citrine_media_version,_citrine_media_free,_citrine_media_probe_json,_citrine_media_decode_image_rgba,_citrine_media_decode_image_memory_rgba,_citrine_media_encode_png_file,_citrine_media_detect_opaque_crop,_citrine_media_audio_open,_citrine_media_audio_read_s16le,_citrine_media_audio_close,_citrine_media_video_open,_citrine_media_video_read_frame,_citrine_media_video_close,_citrine_media_extract_subtitles_srt,_citrine_media_transcode_mpeg2_m2v,_wavellite_flush_stdio,_wavellite_stack_base,_wavellite_stack_end,_wavellite_pty_set_mode,_wavellite_pty_get_mode,_wavellite_pty_read,_wavellite_pty_has_ready,_wavellite_wait_ms,_wavellite_net_notify_port,_wavellite_net_poll_packet,_wavellite_net_ui_send,_wavellite_net_ui_close,_wavellite_http_fetch,_wavellite_ws_connect,_wavellite_ws_send,_wavellite_ws_close,_malloc,_free \
+  -sEXPORTED_FUNCTIONS=_citrine_tool_host_media_keepalive,_citrine_tool_host_setenv,_ffmpeg_crystal_version,_ffmpeg_crystal_free,_ffmpeg_crystal_probe_json,_ffmpeg_crystal_decode_image_rgba,_ffmpeg_crystal_decode_image_memory_rgba,_ffmpeg_crystal_scale_rgba,_ffmpeg_crystal_encode_png_file,_ffmpeg_crystal_encode_png_memory,_ffmpeg_crystal_detect_opaque_crop,_ffmpeg_crystal_audio_open,_ffmpeg_crystal_audio_read_s16le,_ffmpeg_crystal_audio_close,_ffmpeg_crystal_video_open,_ffmpeg_crystal_video_read_frame,_ffmpeg_crystal_video_close,_ffmpeg_crystal_extract_subtitles_srt,_ffmpeg_crystal_transcode_mpeg2_m2v,_citrine_media_version,_citrine_media_free,_citrine_media_probe_json,_citrine_media_decode_image_rgba,_citrine_media_decode_image_memory_rgba,_citrine_media_encode_png_file,_citrine_media_detect_opaque_crop,_citrine_media_audio_open,_citrine_media_audio_read_s16le,_citrine_media_audio_close,_citrine_media_video_open,_citrine_media_video_read_frame,_citrine_media_video_close,_citrine_media_extract_subtitles_srt,_citrine_media_transcode_mpeg2_m2v,_wavellite_flush_stdio,_wavellite_stack_base,_wavellite_stack_end,_wavellite_pty_set_mode,_wavellite_pty_get_mode,_wavellite_pty_read,_wavellite_pty_has_ready,_wavellite_wait_ms,_wavellite_net_notify_port,_wavellite_net_poll_packet,_wavellite_net_ui_send,_wavellite_net_ui_close,_wavellite_http_fetch,_wavellite_ws_connect,_wavellite_ws_send,_wavellite_ws_close,_malloc,_free \
   -sEXPORTED_RUNTIME_METHODS=ENV,ccall,FS,LDSO,loadDynamicLibrary,UTF8ToString,stringToUTF8,lengthBytesUTF8,stackSave,stackRestore,stackAlloc,HEAP8,HEAPU8,HEAP32,HEAPU32,wasmMemory \
   -o "${WEB_WASM_DIR}/citrine_tool_host.js"
 

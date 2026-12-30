@@ -752,6 +752,10 @@ module Citrine
         inspect_cvf(path, frame_idx, preview_rgba_out)
       when ".pak"
         inspect_pak(path)
+      when ".ccol"
+        inspect_ccol(path)
+      when ".cseq"
+        inspect_cseq(path)
       when ".png", ".jpg", ".jpeg", ".bmp", ".tga", ".webp", ".gif"
         if tup = Importers::EmbeddedMedia.decode_image_rgba(path)
           rgba, w, h = tup
@@ -800,6 +804,60 @@ module Citrine
       end
     rescue ex : Exception
       error_json("#{ex.class.name}: #{ex.message}")
+    end
+
+    private def self.inspect_ccol(path : String) : String
+      bytes = File.read(path).to_slice
+      return error_json("Invalid CCOL file") if bytes.size < 16 || String.new(bytes[0, 4]) != "CCOL"
+      ver = IO::ByteFormat::LittleEndian.decode(UInt16, bytes[4, 2]).to_i
+      col_cnt = IO::ByteFormat::LittleEndian.decode(UInt16, bytes[6, 2]).to_i
+      tri_cnt = IO::ByteFormat::LittleEndian.decode(UInt16, bytes[8, 2]).to_i
+      tri_off = IO::ByteFormat::LittleEndian.decode(UInt32, bytes[12, 4]).to_i
+      trig_cnt = 0
+      off = 16
+      col_cnt.times do
+        break if off + 48 > bytes.size
+        trig_cnt += 1 if (bytes[off + 1] & 0x01_u8) != 0
+        off += 48
+      end
+      JSON.build do |j|
+        j.object do
+          j.field "ok", true
+          j.field "type", "ccol"
+          j.field "magic", "CCOL"
+          j.field "version", ver
+          j.field "file_bytes", bytes.size
+          j.field "collider_count", col_cnt
+          j.field "trigger_count", trig_cnt
+          j.field "triangle_count", tri_cnt
+          j.field "triangles_offset", tri_off
+        end
+      end
+    end
+
+    private def self.inspect_cseq(path : String) : String
+      bytes = File.read(path).to_slice
+      return error_json("Invalid CSEQ file") if bytes.size < 16 || String.new(bytes[0, 4]) != "CSEQ"
+      ver_flags = IO::ByteFormat::LittleEndian.decode(UInt32, bytes[4, 4])
+      ver = (ver_flags & 0xFFFF_u32).to_i
+      loop_tl = (((ver_flags >> 16) & 0xFFFF_u32) & 1_u32) != 0
+      dur = IO::ByteFormat::LittleEndian.decode(Float32, bytes[8, 4])
+      counts = IO::ByteFormat::LittleEndian.decode(UInt32, bytes[12, 4])
+      tracks = (counts & 0xFFFF_u32).to_i
+      cues = ((counts >> 16) & 0xFFFF_u32).to_i
+      JSON.build do |j|
+        j.object do
+          j.field "ok", true
+          j.field "type", "cseq"
+          j.field "magic", "CSEQ"
+          j.field "version", ver
+          j.field "file_bytes", bytes.size
+          j.field "duration_seconds", dur.round(3)
+          j.field "loop", loop_tl
+          j.field "track_count", tracks
+          j.field "cue_count", cues
+        end
+      end
     end
 
     private def self.inspect_cbt(path : String, preview_rgba_out : String) : String

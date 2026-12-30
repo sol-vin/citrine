@@ -28,6 +28,9 @@ dependencies:
   fluorite:
     github: sol-vin/fluorite
     branch: main
+  libffmpeg:
+    github: sol-vin/libffmpeg
+    branch: main
 
 targets:
   citrine:

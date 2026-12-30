@@ -1,5 +1,6 @@
 require "compiler/crystal/syntax"
 require "./error"
+require "./embedded_sdk_stubs"
 require "../compiler/macro_expander"
 require "../ast/vm_context"
 
@@ -413,6 +414,16 @@ module Citrine
         sub_parser = DslParser.new(filename: target_file)
         sub_parser.current_context = @current_context
         sub_parser.parse(sub_source, existing_program: program)
+      elsif embedded_src = EmbeddedSdkStubs.source_for(req_name)
+        clean_req = req_name.gsub('\\', '/').sub(/\.cr\z/, "")
+        virtual_path = "/__citrine_sdk__/stubs/#{clean_req}.cr"
+        return if program.loaded_requires.includes?(clean_req) || program.loaded_requires.includes?(virtual_path)
+        program.loaded_requires << clean_req
+        program.loaded_requires << virtual_path
+
+        sub_parser = DslParser.new(filename: virtual_path)
+        sub_parser.current_context = @current_context
+        sub_parser.parse(embedded_src, existing_program: program)
       end
     end
   end

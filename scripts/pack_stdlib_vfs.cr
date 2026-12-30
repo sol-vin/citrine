@@ -65,6 +65,13 @@ fluorite_files = if Dir.exists?(fluorite_src)
                    [] of String
                  end
 
+libffmpeg_src = citrine_root.join("lib", "libffmpeg", "src")
+libffmpeg_files = if Dir.exists?(libffmpeg_src)
+                    Dir.glob(libffmpeg_src.to_s.gsub('\\', '/') + "/**/*.cr").reject { |f| File.directory?(f) }.sort!
+                  else
+                    [] of String
+                  end
+
 added = Set(String).new
 
 File.open(out_zip, "wb") do |io|
@@ -96,6 +103,14 @@ File.open(out_zip, "wb") do |io|
 
     fluorite_files.each do |f|
       rel = Path.new(f).relative_to(fluorite_src).to_s.gsub('\\', '/')
+      zpath = "src/#{rel}"
+      next if added.includes?(zpath)
+      added << zpath
+      File.open(f, "rb") { |in_io| zip.add(zpath, in_io) }
+    end
+
+    libffmpeg_files.each do |f|
+      rel = Path.new(f).relative_to(libffmpeg_src).to_s.gsub('\\', '/')
       zpath = "src/#{rel}"
       next if added.includes?(zpath)
       added << zpath

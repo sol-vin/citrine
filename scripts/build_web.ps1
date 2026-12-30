@@ -94,12 +94,17 @@ $CrystalBin = if ($env:CITRINE_CRYSTAL_BIN) {
   throw "Cross-capable crystal.exe not found at $CrystalRepo\.build\crystal.exe"
 }
 
-# 1. Ensure embedded static FFmpeg (`libcitrine_media.a`) is built for wasm32-emscripten
-$MediaWasmA = Join-Path $RepoRoot "c_src\lib\wasm32-emscripten\libcitrine_media.a"
+# 1. Ensure embedded static FFmpeg (`lib/libffmpeg/rsrc/wasm32-emscripten/libffmpeg_crystal.a`) is present
+$MediaWasmA = Join-Path $RepoRoot "lib\libffmpeg\rsrc\wasm32-emscripten\libffmpeg_crystal.a"
 if (-not (Test-Path $MediaWasmA)) {
-  Write-Host "[CitrineWebBuild] Building libcitrine_media.a for wasm32-emscripten..." -ForegroundColor Cyan
-  & powershell -NoProfile -ExecutionPolicy Bypass -File "$RepoRoot\scripts\build_ffmpeg_static.ps1" -Target wasm32-emscripten
-  if ($LASTEXITCODE -ne 0) { throw "build_ffmpeg_static.ps1 failed" }
+  Write-Host "[CitrineWebBuild] Resolving libffmpeg static archive for wasm32-emscripten..." -ForegroundColor Cyan
+  $prevWasmEnv = $env:LIBFFMPEG_WITH_WASM
+  $env:LIBFFMPEG_WITH_WASM = "1"
+  try {
+    Invoke-NativeChecked { crystal run "$RepoRoot\lib\libffmpeg\scripts\postinstall.cr" } "libffmpeg postinstall wasm32-emscripten failed"
+  } finally {
+    $env:LIBFFMPEG_WITH_WASM = $prevWasmEnv
+  }
 }
 
 # 2. Stage PIC WebAssembly runtime archives (`libgc.a`, `libpcre2-8.a`, `libyaml.a`, `libz.a`) & package `web_link_kit.zip`
@@ -179,7 +184,7 @@ if ($Force -or (-not (Test-Path $StudioObj)) -or ($NewestSrcCr -gt (Get-Item $St
   Write-Host "[CitrineWebBuild] Cross-compiling citrine_studio_wasm.cr -> citrine_studio_wasm.o..." -ForegroundColor Cyan
 
   $ShardPaths = @()
-  foreach ($sh in @("opal", "carbon", "jasper", "cradare2", "fluorite")) {
+  foreach ($sh in @("opal", "carbon", "jasper", "cradare2", "fluorite", "libffmpeg")) {
     $sp = Join-Path $RepoRoot "lib\$sh\src"
     if (Test-Path $sp) { $ShardPaths += $sp }
   }
@@ -262,13 +267,13 @@ if ($Force -or (-not (Test-Path $StudioGzWasm)) -or ((Get-Item $StudioObj).LastW
 $ToolHostSrc = Join-Path $RepoRoot "c_src\citrine_tool_host.c"
 $ToolHostJs = Join-Path $WebWasmDir "citrine_tool_host.js"
 $ToolHostWasm = Join-Path $WebWasmDir "citrine_tool_host.wasm"
-if ($Force -or (-not (Test-Path $ToolHostWasm)) -or ((Get-Item $ToolHostSrc).LastWriteTimeUtc -gt (Get-Item $ToolHostWasm).LastWriteTimeUtc)) {
-  Write-Host "[CitrineWebBuild] Building citrine_tool_host.wasm (MAIN_MODULE=1 + embedded FFmpeg exports)..." -ForegroundColor Cyan
+if ($Force -or (-not (Test-Path $ToolHostWasm)) -or ((Get-Item $ToolHostSrc).LastWriteTimeUtc -gt (Get-Item $ToolHostWasm).LastWriteTimeUtc) -or ((Get-Item $MediaWasmA).LastWriteTimeUtc -gt (Get-Item $ToolHostWasm).LastWriteTimeUtc)) {
+  Write-Host "[CitrineWebBuild] Building citrine_tool_host.wasm (MAIN_MODULE=1 + embedded libffmpeg exports)..." -ForegroundColor Cyan
   $env:EMCC_FORCE_STDLIBS = "1"
   try {
     Invoke-NativeChecked {
       & $Emcc "$ToolHostSrc" "$MediaWasmA" `
-        "-I$RepoRoot\c_src" `
+        "-I$RepoRoot\c_src" "-I$RepoRoot\lib\libffmpeg\c_src" `
         -O2 `
         -sASSERTIONS=0 `
         -fwasm-exceptions `
@@ -287,7 +292,7 @@ if ($Force -or (-not (Test-Path $ToolHostWasm)) -or ((Get-Item $ToolHostSrc).Las
         -sSTACK_SIZE=8388608 `
         -sFILESYSTEM=1 `
         -sFORCE_FILESYSTEM=1 `
-        "-sEXPORTED_FUNCTIONS=_citrine_tool_host_media_keepalive,_citrine_tool_host_setenv,_citrine_media_version,_citrine_media_free,_citrine_media_probe_json,_citrine_media_decode_image_rgba,_citrine_media_decode_image_memory_rgba,_citrine_media_encode_png_file,_citrine_media_detect_opaque_crop,_citrine_media_audio_open,_citrine_media_audio_read_s16le,_citrine_media_audio_close,_citrine_media_video_open,_citrine_media_video_read_frame,_citrine_media_video_close,_citrine_media_extract_subtitles_srt,_citrine_media_transcode_mpeg2_m2v,_wavellite_flush_stdio,_wavellite_stack_base,_wavellite_stack_end,_wavellite_pty_set_mode,_wavellite_pty_get_mode,_wavellite_pty_read,_wavellite_pty_has_ready,_wavellite_wait_ms,_wavellite_net_notify_port,_wavellite_net_poll_packet,_wavellite_net_ui_send,_wavellite_net_ui_close,_wavellite_http_fetch,_wavellite_ws_connect,_wavellite_ws_send,_wavellite_ws_close,_malloc,_free" `
+        "-sEXPORTED_FUNCTIONS=_citrine_tool_host_media_keepalive,_citrine_tool_host_setenv,_ffmpeg_crystal_version,_ffmpeg_crystal_free,_ffmpeg_crystal_probe_json,_ffmpeg_crystal_decode_image_rgba,_ffmpeg_crystal_decode_image_memory_rgba,_ffmpeg_crystal_scale_rgba,_ffmpeg_crystal_encode_png_file,_ffmpeg_crystal_encode_png_memory,_ffmpeg_crystal_detect_opaque_crop,_ffmpeg_crystal_audio_open,_ffmpeg_crystal_audio_read_s16le,_ffmpeg_crystal_audio_close,_ffmpeg_crystal_video_open,_ffmpeg_crystal_video_read_frame,_ffmpeg_crystal_video_close,_ffmpeg_crystal_extract_subtitles_srt,_ffmpeg_crystal_transcode_mpeg2_m2v,_citrine_media_version,_citrine_media_free,_citrine_media_probe_json,_citrine_media_decode_image_rgba,_citrine_media_decode_image_memory_rgba,_citrine_media_encode_png_file,_citrine_media_detect_opaque_crop,_citrine_media_audio_open,_citrine_media_audio_read_s16le,_citrine_media_audio_close,_citrine_media_video_open,_citrine_media_video_read_frame,_citrine_media_video_close,_citrine_media_extract_subtitles_srt,_citrine_media_transcode_mpeg2_m2v,_wavellite_flush_stdio,_wavellite_stack_base,_wavellite_stack_end,_wavellite_pty_set_mode,_wavellite_pty_get_mode,_wavellite_pty_read,_wavellite_pty_has_ready,_wavellite_wait_ms,_wavellite_net_notify_port,_wavellite_net_poll_packet,_wavellite_net_ui_send,_wavellite_net_ui_close,_wavellite_http_fetch,_wavellite_ws_connect,_wavellite_ws_send,_wavellite_ws_close,_malloc,_free" `
         "-sEXPORTED_RUNTIME_METHODS=ENV,ccall,FS,LDSO,loadDynamicLibrary,UTF8ToString,stringToUTF8,lengthBytesUTF8,stackSave,stackRestore,stackAlloc,HEAP8,HEAPU8,HEAP32,HEAPU32,wasmMemory" `
         -o "$ToolHostJs"
     } "Building citrine_tool_host.wasm failed"

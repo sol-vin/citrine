@@ -568,9 +568,128 @@ async function main() {
     assert.equal(afterReset.credits, null, 'Clean Reset must wipe imported CREDITS.txt');
     assert.equal(afterReset.bins.length, 0, 'Clean Reset must wipe OPFS binary assets');
     assert.equal(afterReset.fontSize, 13, 'Clean Reset must restore default 13px font size setting');
-    console.log('[10/11] PASS — `Settings` menu & `Clean Reset` full storage wipe + fresh reload verified.');
+    console.log('[10/12] PASS — `Settings` menu & `Clean Reset` full storage wipe + fresh reload verified.');
 
-    // 11. `bin/citrine editor examples/20_crystal_vanguard_shmup` Local CLI Server Mount
+    // 11. `Load` Tab — Live `Pull from GitHub` (`sol-vin/solo_oasis_ps2`) UI, 32-Room Files/Assets/Docs & Fast BOOT.ELF + Optional Full DVD .ISO
+    await cdp.evaluate('window.__citrineStudio.switchPanel("load")');
+    await cdp.waitFor('document.getElementById("btn-load-github-toggle") !== null');
+    await cdp.evaluate('document.getElementById("btn-load-github-toggle").click()');
+    await cdp.waitFor('!document.getElementById("load-github-form").classList.contains("hidden")');
+
+    const e2eGhToken = process.env.GH_E2E_TOKEN || process.env.GH_TOKEN || '';
+    await cdp.evaluate(`(() => {
+      const repoInp = document.getElementById('load-github-repo-input');
+      repoInp.value = 'sol-vin/solo_oasis_ps2';
+      repoInp.dispatchEvent(new Event('input', { bubbles: true }));
+      const tokInp = document.getElementById('load-github-token-input');
+      if (tokInp && ${JSON.stringify(e2eGhToken)}) {
+        tokInp.value = ${JSON.stringify(e2eGhToken)};
+        tokInp.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    })()`);
+    await cdp.saveScreenshot('ui_12_github_pull_form.png');
+
+    await cdp.evaluate('document.getElementById("btn-load-github-submit").click()');
+    await cdp.waitFor(
+      '!window.__citrineStudio.getState().busy && window.__citrineStudio.getState().githubSource && window.__citrineStudio.getState().githubSource.fullName === "sol-vin/solo_oasis_ps2"',
+      120000
+    );
+
+    const soloPullAudit = await cdp.evaluate(`(() => {
+      const st = window.__citrineStudio.getState();
+      return {
+        name: st.projectName,
+        gh: st.githubSource,
+        sourceCount: st.sourceCodeFiles.length,
+        hasMain: st.sourceCodeFiles.includes('main.cr'),
+        hasR00: st.sourceCodeFiles.includes('src/rooms/r00_starting_room.cr'),
+        hasR31: st.sourceCodeFiles.includes('src/rooms/r31_credits.cr'),
+        assetsCount: st.gameAssetsCount,
+        openTabs: st.openEditorTabs,
+      };
+    })()`);
+    assert.equal(soloPullAudit.gh.fullName, 'sol-vin/solo_oasis_ps2');
+    assert.equal(soloPullAudit.hasMain, true);
+    assert.equal(soloPullAudit.hasR00, true);
+    assert.equal(soloPullAudit.hasR31, true);
+    assert.ok(soloPullAudit.sourceCount >= 45, `Expected >= 45 source files in solo_oasis_ps2, got ${soloPullAudit.sourceCount}`);
+    assert.ok(soloPullAudit.assetsCount >= 500, `Expected >= 500 lazy binary assets in solo_oasis_ps2, got ${soloPullAudit.assetsCount}`);
+    assert.ok(
+      soloPullAudit.openTabs.every((p) => p.endsWith('.cr') || p.endsWith('.yml') || p.endsWith('.md')),
+      'Left editor tabs must strictly hold only Crystal/text files after GitHub pull'
+    );
+
+    // Verify Active GitHub Workspace Bar renders inside `Load` tab
+    await cdp.evaluate('window.__citrineStudio.switchPanel("load")');
+    const activeGhBarText = await cdp.evaluate('document.getElementById("load-github-active-bar")?.textContent || ""');
+    assert.ok(activeGhBarText.includes('sol-vin/solo_oasis_ps2') && activeGhBarText.includes('Re-pull'));
+    await cdp.saveScreenshot('ui_13_github_solo_oasis_loaded.png');
+
+    // Verify live Game Docs extraction across all 46+ `.cr` files of `solo_oasis_ps2`
+    await cdp.evaluate('window.__citrineStudio.openDocs("game")');
+    await cdp.waitFor('window.__citrineStudio.getDocsState().gameTypesCount >= 20', 60000);
+
+    // Verify fast (< 5s) `Compile BOOT.ELF` on `solo_oasis_ps2` without waiting for 119 MB of `.cas` streams!
+    const tComp0 = Date.now();
+    await cdp.evaluate('void window.__citrineStudio.compile()');
+    await cdp.waitFor('!window.__citrineStudio.getState().busy && window.__citrineStudio.getState().lastCompileOk', 60000);
+    const fastCompileMs = Date.now() - tComp0;
+
+    // Optional full 32-overlay 139 MB DVD `.ISO` browser build & OPFS export (enabled via CITRINE_E2E_FULL_GITHUB_ISO=1)
+    let fullIsoBytes = 0;
+    if (process.env.CITRINE_E2E_FULL_GITHUB_ISO === '1') {
+      await cdp.evaluate('void window.__citrineStudio.buildIso(false)');
+      await cdp.waitFor(
+        '!window.__citrineStudio.getState().busy && window.__citrineStudio.getState().lastIsoBytes >= 120000000',
+        420000
+      );
+      const soloIsoAudit = await cdp.evaluate(`(() => ({
+        isoBytes: window.__citrineStudio.getState().lastIsoBytes,
+        isoSectors: window.__citrineStudio.getState().lastIsoSectors,
+        lbaSegs: document.querySelectorAll('#panel-iso .lba-seg').length,
+        tocRows: document.querySelectorAll('#iso-active-table-wrap tbody tr').length,
+      }))()`);
+      fullIsoBytes = soloIsoAudit.isoBytes;
+      assert.ok(soloIsoAudit.isoBytes >= 120_000_000, `Expected >= 120 MB solo_oasis_ps2 DVD ISO, got ${soloIsoAudit.isoBytes}`);
+      assert.ok(soloIsoAudit.lbaSegs >= 35, `Expected >= 35 LBA segments (GLOBAL.PAK + 32 room PAKs), got ${soloIsoAudit.lbaSegs}`);
+      assert.ok(soloIsoAudit.tocRows >= 450, `Expected >= 450 DISC.TOC entries, got ${soloIsoAudit.tocRows}`);
+      await cdp.saveScreenshot('ui_14_github_solo_oasis_iso.png');
+
+      if (process.env.CITRINE_EXPORT_ISO_PATH) {
+        const exportTarget = process.env.CITRINE_EXPORT_ISO_PATH;
+        fs.mkdirSync(path.dirname(exportTarget), { recursive: true });
+        const fd = fs.openSync(exportTarget, 'w');
+        try {
+          const chunkSize = 4 * 1024 * 1024;
+          for (let off = 0; off < soloIsoAudit.isoBytes; off += chunkSize) {
+            const end = Math.min(soloIsoAudit.isoBytes, off + chunkSize);
+            const b64 = await cdp.evaluate(`(async () => {
+              const root = await navigator.storage.getDirectory();
+              const dir = await root.getDirectoryHandle('citrine_builds');
+              const fh = await dir.getFileHandle('citrine_active_workspace.iso');
+              const file = await fh.getFile();
+              const ab = await file.slice(${off}, ${end}).arrayBuffer();
+              const u8 = new Uint8Array(ab);
+              let bin = '';
+              const step = 32768;
+              for (let i = 0; i < u8.length; i += step) {
+                bin += String.fromCharCode.apply(null, u8.subarray(i, i + step));
+              }
+              return btoa(bin);
+            })()`);
+            fs.writeSync(fd, Buffer.from(b64, 'base64'));
+          }
+        } finally {
+          fs.closeSync(fd);
+        }
+        console.log(`  -> Exported browser-mastered solo_oasis_ps2.iso to ${exportTarget} (${fs.statSync(exportTarget).size} bytes)`);
+      }
+    }
+    console.log(
+      `[11/12] PASS — GitHub Repo Loader ('sol-vin/solo_oasis_ps2') verified (${soloPullAudit.sourceCount} .cr, ${soloPullAudit.assetsCount} assets, BOOT.ELF in ${fastCompileMs}ms${fullIsoBytes ? `, DVD .ISO = ${fullIsoBytes} B` : ''}).`
+    );
+
+    // 12. `bin/citrine editor examples/20_crystal_vanguard_shmup` Local CLI Server Mount
     const editorSrv = await startCitrineEditorServer('examples/20_crystal_vanguard_shmup');
     if (editorSrv) {
       try {
@@ -585,12 +704,12 @@ async function main() {
         await cdp.waitFor('window.__citrineStudio.getDocsState().gameTypesCount >= 1');
         await cdp.evaluate('window.__citrineStudio.compile()');
         await cdp.waitFor('!window.__citrineStudio.getState().busy && window.__citrineStudio.getState().lastCompileOk', 60000);
-        console.log('[11/11] PASS — `citrine editor` local server mount, Assets detection, Game Docs & BOOT.ELF compile verified.');
+        console.log('[12/12] PASS — `citrine editor` local server mount, Assets detection, Game Docs & BOOT.ELF compile verified.');
       } finally {
         try { editorSrv.proc.kill('SIGKILL'); } catch (_) {}
       }
     } else {
-      console.log('[11/11] SKIP — Host bin/citrine binary not present in this WASM-only runner.');
+      console.log('[12/12] SKIP — Host bin/citrine binary not present in this WASM-only runner.');
     }
 
     assert.equal(cdp.pageExceptions.length, 0, `Uncaught page exceptions: ${JSON.stringify(cdp.pageExceptions)}`);
