@@ -15,8 +15,11 @@ module Citrine
         new.start
       end
 
+      @examples : Array(String)
+      @selected_idx : Int32
+
       def initialize
-        @examples = Dir.glob("examples/*/main.cr").sort
+        @examples = Dir.glob(["examples/basic/*/main.cr", "examples/advanced/*/main.cr"]).sort
         @selected_idx = 0
       end
 

@@ -165,8 +165,8 @@ describe "Citrine Audio Subsystem, Compile-Time Tools, Stereo CAS & Unicode CBF2
     end
 
     it "rasterizes Japanese Kanji, Hiragana, Katakana, and ASCII into a compact CBF2 multi-script font" do
-      ttf_path = "examples/10_cd_player/assets/fonts/BoutiqueBitmap9x9.ttf"
-      fb_path = "examples/10_cd_player/assets/fonts/VonwaonBitmap-16px.ttf"
+      ttf_path = "examples/advanced/01_optical_music_player/assets/fonts/BoutiqueBitmap9x9.ttf"
+      fb_path = "examples/advanced/01_optical_music_player/assets/fonts/VonwaonBitmap-16px.ttf"
       File.exists?(ttf_path).should be_true
       corpus = "ネオ東京 アンディとロックとベンガルトラとウィスキー 完全版「バンドBについて」 夜韻 創業"
       font = Citrine::Importers::FontImporter.import_unicode_ttf(
@@ -192,7 +192,7 @@ describe "Citrine Audio Subsystem, Compile-Time Tools, Stereo CAS & Unicode CBF2
     it "compiles upgraded 10_cd_player via project-only add_album / build_music_disc! macros" do
       Citrine::ISO::DiscManifest.reset!
       Citrine::ToolRunner.reset_session!
-      main_file = "examples/10_cd_player/main.cr"
+      main_file = "examples/advanced/01_optical_music_player/main.cr"
       prog = Citrine::DslParser.new(main_file).parse(File.read(main_file))
       compiler = Citrine::BytecodeCompiler.new(main_file)
       cbc_bytes = compiler.compile(prog)

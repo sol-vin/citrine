@@ -1036,9 +1036,13 @@ module Citrine
         end
       end
 
-      # User class / module method lookup (explicit receiver OR implicit `self` inside a class/struct!)
+      # User class / module method lookup (explicit receiver, implicit `self`, OR `super` inside a subclass!)
+      is_super_call = node.obj.nil? && node.name == "super" && !@current_class.nil? && !@current_method_name.nil?
+      lookup_method_name = is_super_call ? @current_method_name.not_nil! : node.name
       recv_t = if recv = node.obj
                  infer_expr_type(recv, depth)
+               elsif is_super_call
+                 @current_class.not_nil!.superclass_name
                elsif cls = @current_class
                  cls.name
                else
@@ -1046,12 +1050,12 @@ module Citrine
                end
       if clean_rt = strip_nilable_type(recv_t)
         if (clean_rt == "Color" || clean_rt == "Citrine::Color") && node.args.empty?
-          case node.name
+          case lookup_method_name
           when "r", "g", "b", "a" then return "UInt8"
           when "to_u32"           then return "UInt32"
           end
         elsif clean_rt == "Vector2"
-          case node.name
+          case lookup_method_name
           when "x", "y", "dot", "length", "length_squared" then return "Float32"
           end
         end
@@ -1062,13 +1066,13 @@ module Citrine
           seen_cls << curr
           cls_info = resolve_class_info(curr)
           if cls_info
-            if mrt = cls_info.method_return_types[node.name]?
+            if mrt = cls_info.method_return_types[lookup_method_name]?
               return normalize_type_name(mrt)
             end
-            if ft = cls_info.field_types[node.name]?
+            if ft = cls_info.field_types[lookup_method_name]?
               return normalize_type_name(ft)
             end
-            if (m_def = cls_info.methods[node.name]?) && node.args.size <= m_def.args.size
+            if (m_def = cls_info.methods[lookup_method_name]?) && (is_super_call || node.args.size <= m_def.args.size)
               if rt = m_def.return_type
                 rt_s = normalize_type_name(rt.to_s)
                 return resolve_class_info(rt_s).try(&.name) || rt_s

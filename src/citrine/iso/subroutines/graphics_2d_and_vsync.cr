@@ -19,6 +19,30 @@ module Citrine
           emitter.ori(T1, T1, 0x0010)
           emitter.sw(T1, 0x90, T0)
           emitter.sw(ZERO, 0x94, T0)
+          # If previous frame left a custom sub-viewport / scissor active, reset to full screen automatically
+          emitter.lw(T2, MM::SPRAM_VP_ACTIVE, T0)
+          emitter.beqz(T2, "bd_vp_clean")
+          emitter.nop
+          emitter.sw(ZERO, MM::SPRAM_VP_ACTIVE, T0)
+          emitter.lw(T3, MM::SPRAM_VIDEO_MODE, T0)
+          emitter.ori(T4, ZERO, 447)
+          emitter.ori(T5, ZERO, 2)
+          emitter.bne(T3, T5, "bd_sc_emit")
+          emitter.nop
+          emitter.ori(T4, ZERO, 511)
+          emitter.label("bd_sc_emit")
+          emitter.lui(T2, 0x027F) # SCAX0=0, SCAX1=639 (0x027F << 16)
+          emitter.sll(T4, T4, 16) # SCAY0=0, SCAY1=447/511
+          emitter.sw(T2, 0, T1)
+          emitter.sw(T4, 4, T1)
+          emitter.ori(T5, ZERO, 0x40) # GS SCISSOR_1
+          emitter.sw(T5, 8, T1)
+          emitter.sw(ZERO, 12, T1)
+          emitter.addiu(T1, T1, 16)
+          emitter.sw(T1, 0x90, T0)
+          emitter.ori(T5, ZERO, 1)
+          emitter.sw(T5, 0x94, T0)
+          emitter.label("bd_vp_clean")
           emitter.jr(RA)
           emitter.nop
         when "Citrine_ClearBackground" # A0 = color (RGBA)
@@ -683,12 +707,18 @@ module Citrine
           emitter.sw(T1, 4, T0)
 
           emitter.lui(T0, 0x7000)
-          emitter.lw(T5, 16, T0)   # save Port 0 current buttons
-          emitter.sw(T5, 20, T0)   # store Port 0 previous buttons at 0x70000014
-          emitter.lw(T6, 36, T0)   # save Port 1 current buttons
-          emitter.sw(T6, 40, T0)   # store Port 1 previous buttons at 0x70000028
-          emitter.sw(ZERO, 16, T0) # clear current buttons to prevent OR accumulation in pad driver
+          emitter.lw(T5, 16, T0)    # save Port 0 current buttons
+          emitter.sw(T5, 20, T0)    # store Port 0 previous buttons at 0x70000014
+          emitter.lw(T6, 36, T0)    # save Port 1 current buttons
+          emitter.sw(T6, 40, T0)    # store Port 1 previous buttons at 0x70000028
+          emitter.lw(T7, 0x180, T0) # save Port 2 current buttons
+          emitter.sw(T7, 0x184, T0) # store Port 2 previous buttons at 0x70000184
+          emitter.lw(T8, 0x194, T0) # save Port 3 current buttons
+          emitter.sw(T8, 0x198, T0) # store Port 3 previous buttons at 0x70000198
+          emitter.sw(ZERO, 16, T0)  # clear current buttons to prevent OR accumulation in pad driver
           emitter.sw(ZERO, 36, T0)
+          emitter.sw(ZERO, 0x180, T0)
+          emitter.sw(ZERO, 0x194, T0)
 
           # Poll DualShock 2 controllers so live pad and analog data stay updated
           emitter.li(T9, PadRuntimePayload::POLL_ENTRY)
@@ -710,7 +740,7 @@ module Citrine
           emitter.label("ed_vpad_done")
 
           if sched_addr > 0_u32
-            # Check Virtual Input Schedule for automated test harnesses
+            # Check Virtual Input Schedule for automated test harnesses (supports Ports 0..3)
             emitter.lui(T0, 0x7000)
             emitter.lw(T1, 4, T0) # T1 = current hardware frame counter
             emitter.li(T8, sched_addr)
@@ -729,21 +759,33 @@ module Citrine
             emitter.beqz(T7, "ed_sched_next")
             emitter.nop
 
-            # Apply schedule button mask
+            # Apply schedule button mask across Ports 0..3
             emitter.lhu(T4, 4, T8) # button_mask
             emitter.lbu(T3, 8, T8) # port
-            emitter.bnez(T3, "ed_sched_apply_p1")
+            emitter.bnez(T3, "ed_sched_chk_p1")
             emitter.nop
-            emitter.lw(T7, 16, T0)
-            emitter.or_(T7, T7, T4)
-            emitter.sw(T7, 16, T0)
+            emitter.lw(T7, 16, T0); emitter.or_(T7, T7, T4); emitter.sw(T7, 16, T0)
             emitter.jump("ed_sched_next")
             emitter.nop
 
-            emitter.label("ed_sched_apply_p1")
-            emitter.lw(T7, 36, T0)
-            emitter.or_(T7, T7, T4)
-            emitter.sw(T7, 36, T0)
+            emitter.label("ed_sched_chk_p1")
+            emitter.ori(T5, ZERO, 1)
+            emitter.bne(T3, T5, "ed_sched_chk_p2")
+            emitter.nop
+            emitter.lw(T7, 36, T0); emitter.or_(T7, T7, T4); emitter.sw(T7, 36, T0)
+            emitter.jump("ed_sched_next")
+            emitter.nop
+
+            emitter.label("ed_sched_chk_p2")
+            emitter.ori(T5, ZERO, 2)
+            emitter.bne(T3, T5, "ed_sched_apply_p3")
+            emitter.nop
+            emitter.lw(T7, 0x180, T0); emitter.or_(T7, T7, T4); emitter.sw(T7, 0x180, T0)
+            emitter.jump("ed_sched_next")
+            emitter.nop
+
+            emitter.label("ed_sched_apply_p3")
+            emitter.lw(T7, 0x194, T0); emitter.or_(T7, T7, T4); emitter.sw(T7, 0x194, T0)
 
             emitter.label("ed_sched_next")
             emitter.addiu(T8, T8, 16)
@@ -753,26 +795,18 @@ module Citrine
             emitter.label("ed_sched_done")
           end
 
-          # Compute Edge Transitions for Port 0:
+          # Compute Edge Transitions for Port 0..3:
           emitter.lui(T0, 0x7000)
-          emitter.lw(T1, 16, T0)    # live Port 0 current buttons (0x70000010)
-          emitter.lw(T5, 20, T0)    # Port 0 previous buttons (0x70000014)
-          emitter.nor(T7, T5, ZERO) # ~prev
-          emitter.and_(T8, T1, T7)  # newly pressed edges (curr & ~prev)
-          emitter.sw(T8, 24, T0)    # store pressed at 0x70000018
-          emitter.nor(T7, T1, ZERO) # ~curr
-          emitter.and_(T7, T5, T7)  # newly released edges (prev & ~curr)
-          emitter.sw(T7, 28, T0)    # store released at 0x7000001C
-
-          # Compute Edge Transitions for Port 1:
-          emitter.lw(T2, 36, T0)    # live Port 1 current buttons (0x70000024)
-          emitter.lw(T6, 40, T0)    # Port 1 previous buttons (0x70000028)
-          emitter.nor(T7, T6, ZERO) # ~prev
-          emitter.and_(T9, T2, T7)  # newly pressed edges (curr & ~prev)
-          emitter.sw(T9, 44, T0)    # store pressed at 0x7000002C
-          emitter.nor(T7, T2, ZERO) # ~curr
-          emitter.and_(T7, T6, T7)  # newly released edges (prev & ~curr)
-          emitter.sw(T7, 48, T0)    # store released at 0x70000030
+          [{16, 20, 24, 28}, {36, 40, 44, 48}, {0x180, 0x184, 0x188, 0x18C}, {0x194, 0x198, 0x19C, 0x1A0}].each do |(c_off, p_off, pr_off, rl_off)|
+            emitter.lw(T1, c_off, T0)
+            emitter.lw(T5, p_off, T0)
+            emitter.nor(T7, T5, ZERO)
+            emitter.and_(T8, T1, T7)
+            emitter.sw(T8, pr_off, T0)
+            emitter.nor(T7, T1, ZERO)
+            emitter.and_(T7, T5, T7)
+            emitter.sw(T7, rl_off, T0)
+          end
 
           # Check newly pressed button edges for console logging
           unless button_msg_addrs.empty?
@@ -1246,13 +1280,28 @@ module Citrine
           # 3. TEST_1 (0x47): ZTE=1, ZTST=1 (ALWAYS -> 0x00030000)
           emitter.lui(T2, 0x0003)
           emitter.sw(T2, 32, T1); emitter.sw(ZERO, 36, T1); emitter.ori(T4, ZERO, 0x47); emitter.sw(T4, 40, T1); emitter.sw(ZERO, 44, T1)
-          # 4. Fullscreen sprite clearing Z=0 (PRIM=6, RGBAQ=0, XYZ3=(0,0,0), XYZ2=(640<<4,448<<4,0))
+          # 4. Active viewport (or fullscreen) sprite clearing Z=0 (PRIM=6, RGBAQ=0, XYZ3=(x0,y0,0), XYZ2=(x1,y1,0))
           emitter.ori(T2, ZERO, 6)
           emitter.sw(T2, 48, T1); emitter.sw(ZERO, 52, T1); emitter.sw(ZERO, 56, T1); emitter.sw(ZERO, 60, T1)
           emitter.sw(ZERO, 64, T1); emitter.lui(T2, 0x3F80); emitter.sw(T2, 68, T1); emitter.ori(T4, ZERO, 0x01); emitter.sw(T4, 72, T1); emitter.sw(ZERO, 76, T1)
-          emitter.sw(ZERO, 80, T1); emitter.sw(ZERO, 84, T1); emitter.ori(T4, ZERO, 0x0D); emitter.sw(T4, 88, T1); emitter.sw(ZERO, 92, T1)
-          emitter.lui(T2, 0x1C00); emitter.ori(T2, T2, 0x2800)
-          emitter.sw(T2, 96, T1); emitter.sw(ZERO, 100, T1); emitter.ori(T4, ZERO, 0x05); emitter.sw(T4, 104, T1); emitter.sw(ZERO, 108, T1)
+          emitter.lw(T5, MM::SPRAM_VP_ACTIVE, T0)
+          emitter.move(T6, ZERO)
+          emitter.lui(T7, 0x1C00); emitter.ori(T7, T7, 0x2800)
+          emitter.beqz(T5, "cdb_rect_rdy")
+          emitter.nop
+          emitter.lw(T2, MM::SPRAM_VP_X, T0)
+          emitter.lw(T3, MM::SPRAM_VP_Y, T0)
+          emitter.lw(T8, MM::SPRAM_VP_W, T0)
+          emitter.lw(T9, MM::SPRAM_VP_H, T0)
+          emitter.addu(T8, T2, T8)
+          emitter.addu(T9, T3, T9)
+          emitter.sll(T2, T2, 4); emitter.andi(T2, T2, 0xFFFF)
+          emitter.sll(T3, T3, 20); emitter.or_(T6, T2, T3)
+          emitter.sll(T8, T8, 4); emitter.andi(T8, T8, 0xFFFF)
+          emitter.sll(T9, T9, 20); emitter.or_(T7, T8, T9)
+          emitter.label("cdb_rect_rdy")
+          emitter.sw(T6, 80, T1); emitter.sw(ZERO, 84, T1); emitter.ori(T4, ZERO, 0x0D); emitter.sw(T4, 88, T1); emitter.sw(ZERO, 92, T1)
+          emitter.sw(T7, 96, T1); emitter.sw(ZERO, 100, T1); emitter.ori(T4, ZERO, 0x05); emitter.sw(T4, 104, T1); emitter.sw(ZERO, 108, T1)
           # 5. Restore FRAME_1 (FBMSK=0) & enable reversed-Z TEST_1 (ZTE=1, ZTST=2 GEQUAL -> 0x00050000)
           emitter.lui(T2, 0x000A)
           emitter.sw(T2, 112, T1); emitter.sw(ZERO, 116, T1); emitter.ori(T4, ZERO, 0x4C); emitter.sw(T4, 120, T1); emitter.sw(ZERO, 124, T1)
@@ -1264,6 +1313,116 @@ module Citrine
           emitter.addiu(T4, T4, 9)
           emitter.sw(T4, 0x94, T0)
           emitter.label("cdb_ret")
+          emitter.move(V0, ZERO)
+          emitter.jr(RA)
+          emitter.nop
+        when "Citrine_SetViewport" # A0 = op (0=reset, 1=set_viewport, 2=set_scissor), A1 = x, A2 = y, A3 = w, 16(SP) = h
+          emitter.lui(T0, 0x7000)
+          emitter.lw(T2, MM::SPRAM_VIDEO_MODE, T0)
+          emitter.ori(T8, ZERO, 448)
+          emitter.ori(T3, ZERO, 2)
+          emitter.bne(T2, T3, "svp_sh_ok")
+          emitter.nop
+          emitter.ori(T8, ZERO, 512)
+          emitter.label("svp_sh_ok")
+
+          emitter.bnez(A0, "svp_set_custom")
+          emitter.nop
+          # op == 0: reset full-screen viewport & GS SCISSOR_1
+          emitter.sw(ZERO, MM::SPRAM_VP_ACTIVE, T0)
+          emitter.sw(ZERO, MM::SPRAM_VP_X, T0)
+          emitter.sw(ZERO, MM::SPRAM_VP_Y, T0)
+          emitter.ori(T2, ZERO, 640)
+          emitter.sw(T2, MM::SPRAM_VP_W, T0)
+          emitter.sw(T8, MM::SPRAM_VP_H, T0)
+          emitter.ori(T2, ZERO, 320)
+          emitter.sw(T2, MM::SPRAM_VP_CX, T0)
+          emitter.srl(T2, T8, 1)
+          emitter.sw(T2, MM::SPRAM_VP_CY, T0)
+          emitter.lui(T2, 0x3F80)
+          emitter.sw(T2, MM::SPRAM_VP_FOCAL_SCALE, T0)
+          emitter.move(A1, ZERO)
+          emitter.ori(T5, ZERO, 639)
+          emitter.move(A2, ZERO)
+          emitter.addiu(T6, T8, -1)
+          emitter.j("svp_emit_scissor")
+          emitter.nop
+
+          emitter.label("svp_set_custom")
+          emitter.lw(T4, 16, SP)    # h
+          emitter.addiu(T7, T8, -1) # max_y = screen_h - 1
+          # Clamp x0 (A1) to [0..639]
+          emitter.bgez(A1, "svp_x0_lo"); emitter.nop; emitter.move(A1, ZERO); emitter.label("svp_x0_lo")
+          emitter.ori(T2, ZERO, 639)
+          emitter.slt(T3, T2, A1); emitter.beqz(T3, "svp_x0_hi"); emitter.nop; emitter.move(A1, T2); emitter.label("svp_x0_hi")
+          # Clamp y0 (A2) to [0..max_y]
+          emitter.bgez(A2, "svp_y0_lo"); emitter.nop; emitter.move(A2, ZERO); emitter.label("svp_y0_lo")
+          emitter.slt(T3, T7, A2); emitter.beqz(T3, "svp_y0_hi"); emitter.nop; emitter.move(A2, T7); emitter.label("svp_y0_hi")
+          # Compute x1 (T5) = clamp(x0 + max(w, 1) - 1, x0..639)
+          emitter.bgtz(A3, "svp_w_ok"); emitter.nop; emitter.ori(A3, ZERO, 1); emitter.label("svp_w_ok")
+          emitter.addu(T5, A1, A3); emitter.addiu(T5, T5, -1)
+          emitter.ori(T2, ZERO, 639)
+          emitter.slt(T3, T2, T5); emitter.beqz(T3, "svp_x1_hi"); emitter.nop; emitter.move(T5, T2); emitter.label("svp_x1_hi")
+          # Compute y1 (T6) = clamp(y0 + max(h, 1) - 1, y0..max_y)
+          emitter.bgtz(T4, "svp_h_ok"); emitter.nop; emitter.ori(T4, ZERO, 1); emitter.label("svp_h_ok")
+          emitter.addu(T6, A2, T4); emitter.addiu(T6, T6, -1)
+          emitter.slt(T3, T7, T6); emitter.beqz(T3, "svp_y1_hi"); emitter.nop; emitter.move(T6, T7); emitter.label("svp_y1_hi")
+
+          # op == 2 updates GS SCISSOR_1 only without altering 3D projection viewport
+          emitter.ori(T2, ZERO, 2)
+          emitter.beq(A0, T2, "svp_emit_scissor")
+          emitter.nop
+
+          # op == 1: update active 3D sub-viewport center & focal scale
+          emitter.ori(T2, ZERO, 1)
+          emitter.sw(T2, MM::SPRAM_VP_ACTIVE, T0)
+          emitter.sw(A1, MM::SPRAM_VP_X, T0)
+          emitter.sw(A2, MM::SPRAM_VP_Y, T0)
+          emitter.subu(T2, T5, A1); emitter.addiu(T2, T2, 1); emitter.sw(T2, MM::SPRAM_VP_W, T0) # eff_w
+          emitter.subu(T3, T6, A2); emitter.addiu(T3, T3, 1); emitter.sw(T3, MM::SPRAM_VP_H, T0) # eff_h
+          emitter.srl(T4, T2, 1); emitter.addu(T4, A1, T4); emitter.sw(T4, MM::SPRAM_VP_CX, T0)
+          emitter.srl(T4, T3, 1); emitter.addu(T4, A2, T4); emitter.sw(T4, MM::SPRAM_VP_CY, T0)
+
+          emitter.mtc1(T2, F1); emitter.cvt_s_w(F1, F1)
+          emitter.ori(T4, ZERO, 640); emitter.mtc1(T4, F2); emitter.cvt_s_w(F2, F2)
+          emitter.div_s_fpu(F1, F1, F2)
+          emitter.mtc1(T3, F3); emitter.cvt_s_w(F3, F3)
+          emitter.mtc1(T8, F4); emitter.cvt_s_w(F4, F4)
+          emitter.div_s_fpu(F3, F3, F4)
+          emitter.c_lt_s(F3, F1)
+          emitter.bc1f("svp_fsc_ok")
+          emitter.nop
+          emitter.mov_s(F1, F3)
+          emitter.label("svp_fsc_ok")
+          emitter.swc1(F1, MM::SPRAM_VP_FOCAL_SCALE, T0)
+
+          emitter.label("svp_emit_scissor")
+          emitter.lw(T1, 0x90, T0)
+          emitter.beqz(T1, "svp_ret")
+          emitter.nop
+          emitter.lui(T9, 0x309F)
+          emitter.sltu(T9, T1, T9)
+          emitter.beqz(T9, "svp_ret")
+          emitter.nop
+          emitter.andi(T2, A1, 0x7FF)
+          emitter.andi(T3, T5, 0x7FF)
+          emitter.sll(T3, T3, 16)
+          emitter.or_(T2, T2, T3)
+          emitter.andi(T3, A2, 0x7FF)
+          emitter.andi(T4, T6, 0x7FF)
+          emitter.sll(T4, T4, 16)
+          emitter.or_(T3, T3, T4)
+          emitter.sw(T2, 0, T1)
+          emitter.sw(T3, 4, T1)
+          emitter.ori(T4, ZERO, 0x40) # GS SCISSOR_1 (0x40)
+          emitter.sw(T4, 8, T1)
+          emitter.sw(ZERO, 12, T1)
+          emitter.addiu(T1, T1, 16)
+          emitter.sw(T1, 0x90, T0)
+          emitter.lw(T4, 0x94, T0)
+          emitter.addiu(T4, T4, 1)
+          emitter.sw(T4, 0x94, T0)
+          emitter.label("svp_ret")
           emitter.move(V0, ZERO)
           emitter.jr(RA)
           emitter.nop

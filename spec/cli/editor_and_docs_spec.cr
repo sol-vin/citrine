@@ -125,6 +125,35 @@ describe "Citrine::DocExtractor & `citrine editor` Local Web Studio Server" do
     end
   end
 
+  it "places `Top Level` at the top of the generated Citrine PS2 API docs catalog with top-level methods, macros, and aliases" do
+    repo_root = File.expand_path("../..", __DIR__)
+    cat_path = File.join(repo_root, "web", "js", "citrine_docs_catalog.generated.js")
+    if File.exists?(cat_path)
+      cat_js = File.read(cat_path)
+      marker = "export const CITRINE_SDK_TYPES = "
+      idx = cat_js.index(marker).not_nil!
+      json_body = cat_js[(idx + marker.size)..].strip.rstrip(';')
+      arr = JSON.parse(json_body).as_a
+      arr.should_not be_empty
+      top = arr[0]
+      top["full_name"].as_s.should eq("Top Level")
+      top["kind"].as_s.should eq("toplevel")
+      top_methods = top["instance_methods"].as_a.map { |m| m["name"].as_s }
+      top_methods.should contain("puts")
+      top_methods.should contain("spawn")
+      top_methods.should contain("bake_texture")
+      top_methods.should contain("draw_model")
+      top_methods.should contain("disc_layout")
+      top_methods.should contain("asm")
+      top_macros = top["macros"].as_a.map { |m| m["name"].as_s }
+      top_macros.should contain("context")
+      top_macros.should contain("input_map")
+      top_consts = top["constants"].as_a.map { |c| c["name"].as_s }
+      top_consts.should contain("Draw3D")
+      top_consts.should contain("Rectangle")
+    end
+  end
+
   it "gracefully reports syntax warnings while still extracting docs from valid game files" do
     proj_dir = make_temp_editor_project
     begin

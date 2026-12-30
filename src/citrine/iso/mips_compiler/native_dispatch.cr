@@ -18,6 +18,7 @@ module Citrine
         NativeId::ClearBackground  => NativeAbiSpec.new("Citrine_ClearBackground", 1),
         NativeId::SetBlendMode     => NativeAbiSpec.new("Citrine_SetBlendMode", 1),
         NativeId::ClearDepthBuffer => NativeAbiSpec.new("Citrine_ClearDepthBuffer", 0),
+        NativeId::SetViewport      => NativeAbiSpec.new("Citrine_SetViewport", 5),
         NativeId::GSDrawBatch3D    => NativeAbiSpec.new("Citrine_GSDrawBatch3D", 1),
         NativeId::GSDrawTexBatch3D => NativeAbiSpec.new("Citrine_GSDrawTexBatch3D", 2),
         NativeId::OverlayLoad      => NativeAbiSpec.new("Citrine_OverlayLoad", 2),

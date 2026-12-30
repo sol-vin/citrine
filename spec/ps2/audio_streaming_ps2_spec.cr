@@ -33,7 +33,7 @@ describe "Citrine PS2 Audio Streaming Suite" do
 
   it "verifies IsoBuilder deterministically calculates sector LBAs for disk-backed stereo .cas disc streaming" do
     tc = Citrine::Spec::Ps2TestCase.new("10_iso_streaming_layout")
-    tc.target("examples/10_cd_player/main.cr")
+    tc.target("examples/advanced/01_optical_music_player/main.cr")
     bytes, _sm = tc.compile
     bytes.size.should be > 18
 
@@ -60,7 +60,7 @@ describe "Citrine PS2 Audio Streaming Suite" do
 
   it "boots and streams full-length album audio continuously off disc in PCSX2" do
     tc = Citrine::Spec::Ps2TestCase.new("10_cd_audio_streaming")
-    tc.target("examples/10_cd_player/main.cr")
+    tc.target("examples/advanced/01_optical_music_player/main.cr")
 
     # Inject controller input:
     # Frame 60: DPAD Right (Next Track)

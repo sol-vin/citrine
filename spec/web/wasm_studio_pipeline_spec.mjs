@@ -273,7 +273,7 @@ async function main() {
   const { CITRINE_EXAMPLES, CITRINE_CC0_LIBRARY } = await import(
     `file:///${catalogPath.replace(/\\/g, '/')}`
   );
-  assert.equal(CITRINE_EXAMPLES.length, 24, `Expected all 24 examples, got ${CITRINE_EXAMPLES.length}`);
+  assert.equal(CITRINE_EXAMPLES.length, 85, `Expected all 85 examples (59 basic + 26 advanced), got ${CITRINE_EXAMPLES.length}`);
   assert.ok(CITRINE_CC0_LIBRARY.length >= 20, `Expected >= 20 CC0 library entries, got ${CITRINE_CC0_LIBRARY.length}`);
   for (const item of CITRINE_CC0_LIBRARY) {
     assert.equal(item.license, 'CC0-1.0', `Non-CC0 asset in starter library: ${item.id} (${item.license})`);
@@ -290,7 +290,7 @@ async function main() {
   assert.ok(CITRINE_SDK_GUIDES.length >= 25, `Expected >= 25 Citrine SDK guides, got ${CITRINE_SDK_GUIDES.length}`);
   assert.ok(CITRINE_SDK_TYPES.length >= 220, `Expected >= 220 Citrine PS2 API types, got ${CITRINE_SDK_TYPES.length}`);
   console.log(
-    `[1/7] PASS — Verified all 24 examples, ${CITRINE_CC0_LIBRARY.length} CC0-1.0 assets, ${CITRINE_SDK_GUIDES.length} SDK guides & ${CITRINE_SDK_TYPES.length} PS2 API types.`
+    `[1/8] PASS — Verified all 85 examples (59 basic + 26 advanced), ${CITRINE_CC0_LIBRARY.length} CC0-1.0 assets, ${CITRINE_SDK_GUIDES.length} SDK guides & ${CITRINE_SDK_TYPES.length} PS2 API types.`
   );
 
   // ---------------------------------------------------------------------------
@@ -485,7 +485,7 @@ async function main() {
 
   // 3e. Video WebM -> CVF2 .cvf + frame decode
   stageHostFile(
-    'examples/21_gta_streaming_and_fmv/assets/original/Glasses_lying_on_a_laptop_keyboard,_while_a_TV_broadcast_is_reflected_in_the_glasses_and_on_the_laptop_screen.webm',
+    'examples/advanced/09_open_world_zone_streaming/assets/original/Glasses_lying_on_a_laptop_keyboard,_while_a_TV_broadcast_is_reflected_in_the_glasses_and_on_the_laptop_screen.webm',
     '/tmp/assets_test/clip.webm'
   );
   const cvfConv = callStudioJson('citrine_studio_wasm_convert_asset', {
@@ -508,9 +508,13 @@ async function main() {
   console.log('[3/6] PASS — All 5 PS2 media conversion & inspection pipelines verified in WASM with PATH="".');
 
   // ---------------------------------------------------------------------------
-  // 4. Standard Example Compile + R5900/GIF Audit + ISO Build (`01_hello_world`)
+  // 4. Standard Example Compile + R5900/GIF Audit + ISO Build (`basic/01_the_program`)
   // ---------------------------------------------------------------------------
-  const ex01 = CITRINE_EXAMPLES.find((e) => e.id === '01_hello_world');
+  assert.equal(CITRINE_EXAMPLES.length, 85, `Expected 85 catalog examples (59 basic + 26 advanced), got ${CITRINE_EXAMPLES.length}`);
+  assert.equal(CITRINE_EXAMPLES.filter((e) => e.category === 'basic').length, 59);
+  assert.equal(CITRINE_EXAMPLES.filter((e) => e.category === 'advanced').length, 26);
+
+  const ex01 = CITRINE_EXAMPLES.find((e) => e.id === 'basic/01_the_program');
   cleanDirFs(studioMod.FS, '/work/project');
   for (const [rel, txt] of Object.entries(ex01.files)) {
     const full = `/work/project/${rel}`;
@@ -537,7 +541,7 @@ async function main() {
   const iso01Bytes = studioMod.FS.readFile('/tmp/ex01_wasm.iso');
   assert.ok(iso01Bytes.byteLength >= 32 * 2048 && iso01Bytes.byteLength % 2048 === 0, `Unexpected ISO size: ${iso01Bytes.byteLength}`);
   assert.equal(Buffer.from(iso01Bytes.subarray(32769, 32774)).toString('ascii'), 'CD001');
-  console.log(`[4/7] PASS — Compiled 01_hello_world BOOT.ELF (${comp01.elf_bytes} B) + ISO9660 (${iso01.iso_bytes} B) in WASM.`);
+  console.log(`[4/8] PASS — Compiled basic/01_the_program BOOT.ELF (${comp01.elf_bytes} B) + ISO9660 (${iso01.iso_bytes} B) in WASM.`);
 
   // ---------------------------------------------------------------------------
   // 4b. In-Browser Live Crystal AST Game Documentation Extraction (`citrine_studio_wasm_extract_docs`)
@@ -620,37 +624,80 @@ async function main() {
     return ex;
   };
 
-  // 5a. `20_crystal_vanguard_shmup` (`assets/boom.vag`, `assets/laser.vag` auto-ingestion)
-  stageExampleWorkspace('20_crystal_vanguard_shmup');
+  // 5a. Full 81 non-macro-tool examples (`59 basic + 22 direct advanced`) WASM compile sweep + `14_dynamic_overlay_screensaver_menu` 11-overlay ISO!
+  let directCompiledCount = 0;
+  for (const ex of CITRINE_EXAMPLES) {
+    if (ex.usesMacroTools) continue;
+    stageExampleWorkspace(ex.id);
+    const compRes = callStudioJson('citrine_studio_wasm_compile', {
+      entry_path: `/work/project/${ex.entry || 'main.cr'}`,
+      project_dir: '/work/project',
+      disasm_symbol: 'main',
+      disasm_count: 16,
+    });
+    assert.equal(compRes.ok, true, `WASM compile failed for ${ex.id}: ${JSON.stringify(compRes)}`);
+    assert.equal(compRes.elf_audit.valid, true, `ELF memory map audit failed for ${ex.id}: ${JSON.stringify(compRes.elf_audit)}`);
+    directCompiledCount += 1;
+  }
+  assert.equal(directCompiledCount, 81, `Expected 81 direct WASM example compiles (59 basic + 22 direct advanced), got ${directCompiledCount}`);
+
+  // Verify self-contained 11-overlay `advanced/14_dynamic_overlay_screensaver_menu` ISO build in WASM
+  stageExampleWorkspace('advanced/14_dynamic_overlay_screensaver_menu');
+  const isoOvl = callStudioJson('citrine_studio_wasm_build_iso', {
+    entry_path: '/work/project/main.cr',
+    project_dir: '/work/project',
+    output_iso: '/tmp/ex14_overlays_wasm.iso',
+  });
+  assert.equal(isoOvl.ok, true, JSON.stringify(isoOvl));
+  const tocOvlPaths = (isoOvl.toc_entries || []).map((t) => t.logical_path);
+  assert.ok(tocOvlPaths.some((p) => p.toUpperCase().includes('EX01.OVL')) && tocOvlPaths.some((p) => p.toUpperCase().includes('EX11.OVL')), `Expected EX01..EX11.OVL in overlay menu ISO, got ${JSON.stringify(tocOvlPaths)}`);
+  console.log(`[5b/8] PASS — All ${directCompiledCount} direct examples (59 Basic + 22 Advanced) compiled & 11-overlay COV1 ISO mastered in WASM.`);
+
+  // 5b. `advanced/08_crystal_vanguard_shmup` (`assets/boom.vag`, `assets/laser.vag` auto-ingestion)
+  stageExampleWorkspace('advanced/08_crystal_vanguard_shmup');
   const iso20 = callStudioJson('citrine_studio_wasm_build_iso', {
     entry_path: '/work/project/main.cr',
     project_dir: '/work/project',
-    output_iso: '/tmp/ex20_shmup_wasm.iso',
+    output_iso: '/tmp/ex08_shmup_wasm.iso',
   });
   assert.equal(iso20.ok, true, JSON.stringify(iso20));
   const toc20Paths = (iso20.toc_entries || []).map((t) => t.logical_path);
-  assert.ok(toc20Paths.includes('boom.vag') && toc20Paths.includes('laser.vag'), `Missing .vag assets in 20_crystal_vanguard_shmup DISC.TOC: ${JSON.stringify(toc20Paths)}`);
+  assert.ok(toc20Paths.includes('boom.vag') && toc20Paths.includes('laser.vag'), `Missing .vag assets in 08_crystal_vanguard_shmup DISC.TOC: ${JSON.stringify(toc20Paths)}`);
 
-  // 5b. `23_model_viewer` (`{{ run("tools/pack_models.cr") }}`)
+  // 5c. All 4 Dual-Engine Macro-Tool Advanced Examples (`03_model_viewer`, `04_font_explorer`, `02_video_player`, `01_optical_music_player`)
   await ensureV8ToolWorker();
-  stageExampleWorkspace('23_model_viewer');
+  stageExampleWorkspace('advanced/03_multi_format_model_viewer');
   const iso23 = callStudioJson('citrine_studio_wasm_build_iso', {
     entry_path: '/work/project/main.cr',
     project_dir: '/work/project',
-    output_iso: '/tmp/ex23_model_viewer_wasm.iso',
+    output_iso: '/tmp/ex03_model_viewer_wasm.iso',
   });
   assert.equal(iso23.ok, true, JSON.stringify(iso23));
   const toc23Paths = (iso23.toc_entries || []).map((t) => t.logical_path);
-  assert.ok(toc23Paths.includes('models/catalog.bin'), `Expected models/catalog.bin in 23_model_viewer DISC.TOC, got ${JSON.stringify(toc23Paths)}`);
-  const iso23Bytes = studioMod.FS.readFile('/tmp/ex23_model_viewer_wasm.iso');
-  assert.ok(iso23Bytes.byteLength >= 300 * 2048 && iso23Bytes.byteLength % 2048 === 0, `Unexpected 23_model_viewer ISO size: ${iso23Bytes.byteLength}`);
+  assert.ok(toc23Paths.includes('models/catalog.bin'), `Expected models/catalog.bin in 03_multi_format_model_viewer DISC.TOC, got ${JSON.stringify(toc23Paths)}`);
+  const iso23Bytes = studioMod.FS.readFile('/tmp/ex03_model_viewer_wasm.iso');
+  assert.ok(iso23Bytes.byteLength >= 300 * 2048 && iso23Bytes.byteLength % 2048 === 0, `Unexpected 03_multi_format_model_viewer ISO size: ${iso23Bytes.byteLength}`);
 
-  // 5c. `10_cd_player` Moonrise Optical Music Player (`{{ run("tools/pack_music.cr") }}` -> DVD-ROM UDF 1.02 + SPU2 .cas + CBF2 + 512x512 cover.cbt!)
-  stageExampleWorkspace('10_cd_player');
+  stageExampleWorkspace('advanced/04_pan_unicode_font_explorer');
+  const compFont = callStudioJson('citrine_studio_wasm_compile', {
+    entry_path: '/work/project/main.cr',
+    project_dir: '/work/project',
+  });
+  assert.equal(compFont.ok, true, `WASM compile failed for 04_pan_unicode_font_explorer: ${JSON.stringify(compFont)}`);
+
+  stageExampleWorkspace('advanced/02_dvd_cinema_video_player');
+  const compVid = callStudioJson('citrine_studio_wasm_compile', {
+    entry_path: '/work/project/main.cr',
+    project_dir: '/work/project',
+  });
+  assert.equal(compVid.ok, true, `WASM compile failed for 02_dvd_cinema_video_player: ${JSON.stringify(compVid)}`);
+
+  // 5d. `advanced/01_optical_music_player` Moonrise (`{{ run("tools/pack_music.cr") }}` -> DVD-ROM UDF 1.02 + SPU2 .cas + CBF2 + 512x512 cover.cbt!)
+  stageExampleWorkspace('advanced/01_optical_music_player');
   const iso10 = callStudioJson('citrine_studio_wasm_build_iso', {
     entry_path: '/work/project/main.cr',
     project_dir: '/work/project',
-    output_iso: '/tmp/ex10_cd_player_wasm.iso',
+    output_iso: '/tmp/ex01_music_player_wasm.iso',
   });
   assert.equal(iso10.ok, true, JSON.stringify(iso10));
   const toc10Paths = (iso10.toc_entries || []).map((t) => t.logical_path);
@@ -663,12 +710,12 @@ async function main() {
     'albums/a000/t000.cas',
     'albums/a000/t001.cas',
   ]) {
-    assert.ok(toc10Paths.includes(reqVfs), `Missing '${reqVfs}' in 10_cd_player Moonrise DISC.TOC! Got: ${JSON.stringify(toc10Paths)}`);
+    assert.ok(toc10Paths.includes(reqVfs), `Missing '${reqVfs}' in 01_optical_music_player Moonrise DISC.TOC! Got: ${JSON.stringify(toc10Paths)}`);
   }
-  const iso10Bytes = studioMod.FS.readFile('/tmp/ex10_cd_player_wasm.iso');
+  const iso10Bytes = studioMod.FS.readFile('/tmp/ex01_music_player_wasm.iso');
   assert.ok(iso10Bytes.byteLength >= 10 * 1024 * 1024 && iso10Bytes.byteLength % 2048 === 0, `Expected >= 10 MB Moonrise DVD ISO, got ${iso10Bytes.byteLength}`);
   console.log(
-    `[6/7] PASS — Dual-Engine WASM mastered 20_shmup, 23_model_viewer (${iso23.iso_bytes} B) & 10_cd_player Moonrise (${iso10.iso_bytes} B, ${toc10Paths.length} DISC.TOC entries)!`
+    `[6/8] PASS — All 85 examples compiled in WASM (59 Basic + 26 Advanced) & Dual-Engine mastered Moonrise (${iso10.iso_bytes} B)!`
   );
 
   // ---------------------------------------------------------------------------
@@ -685,9 +732,11 @@ async function main() {
     await verifyIsoBootsInPcsx2(hostIso23, '23_model_viewer (WASM Dual-Engine ISO)');
   } finally {
     if (toolNodeWorker) await toolNodeWorker.terminate();
-    fs.rmSync(tmpHostDir, { recursive: true, force: true });
+    try {
+      fs.rmSync(tmpHostDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 200 });
+    } catch (_) {}
   }
-  console.log('[7/7] ALL V8 WEBASSEMBLY + LIVE DOCS + PCSX2 HARDWARE PIPELINE CHECKS PASSED!');
+  console.log('[8/8] ALL V8 WEBASSEMBLY (85 EXAMPLES) + LIVE DOCS + PCSX2 HARDWARE PIPELINE CHECKS PASSED!');
 }
 
 async function runToolWorkerThread() {
@@ -712,16 +761,19 @@ async function runToolWorkerThread() {
   globalThis.__wavelliteWorkerOnProgress = () => {};
   globalThis.__wavelliteWorkerOnDiag = (dj) => console.warn('  [ToolWorkerDiag]', dj);
 
-  const toolCompMod = await WavelliteCompilerModule({
-    wasmBinary: toolCompWasmBytes,
-    print: () => {},
-    printErr: (t) => console.warn('[ToolCompiler]', t),
-  });
-  mkdirpFs(toolCompMod.FS, '/web_link_kit');
-  mkdirpFs(toolCompMod.FS, '/cache');
-  mkdirpFs(toolCompMod.FS, '/work/project');
-  extractZipSync(toolCompMod.FS, kitZipBytes, '/web_link_kit');
-  assert.equal(toolCompMod.ccall('wavellite_compiler_wasm_init', 'number', ['string'], ['/cache']), 0);
+  async function instantiateFreshToolCompiler() {
+    const mod = await WavelliteCompilerModule({
+      wasmBinary: toolCompWasmBytes,
+      print: () => {},
+      printErr: (t) => console.warn('[ToolCompiler]', t),
+    });
+    mkdirpFs(mod.FS, '/web_link_kit');
+    mkdirpFs(mod.FS, '/cache');
+    mkdirpFs(mod.FS, '/work/project');
+    extractZipSync(mod.FS, kitZipBytes, '/web_link_kit');
+    assert.equal(mod.ccall('wavellite_compiler_wasm_init', 'number', ['string'], ['/cache']), 0);
+    return mod;
+  }
 
   const compiledCache = new Map();
   const { parentPort } = await import('node:worker_threads');
@@ -738,16 +790,17 @@ async function runToolWorkerThread() {
 
       let sideBytes = compiledCache.get(relTool);
       if (!sideBytes) {
-        cleanDirFs(toolCompMod.FS, '/work/project');
+        const compMod = await instantiateFreshToolCompiler();
+        cleanDirFs(compMod.FS, '/work/project');
         for (const [rel, b] of Object.entries(filesSnapshot)) {
           if (!rel.endsWith('.cr') && !rel.endsWith('.json') && !rel.endsWith('.yml')) continue;
           const full = `/work/project/${rel}`;
-          mkdirpFs(toolCompMod.FS, path.posix.dirname(full));
-          toolCompMod.FS.writeFile(full, new Uint8Array(b));
+          mkdirpFs(compMod.FS, path.posix.dirname(full));
+          compMod.FS.writeFile(full, new Uint8Array(b));
         }
         const outWasm = '/work/tool_side.wasm';
-        try { toolCompMod.FS.unlink(outWasm); } catch (_) {}
-        const cRc = toolCompMod.ccall(
+        try { compMod.FS.unlink(outWasm); } catch (_) {}
+        const cRc = compMod.ccall(
           'wavellite_compiler_wasm_build',
           'number',
           ['string'],
@@ -766,7 +819,7 @@ async function runToolWorkerThread() {
           ]
         );
         if (cRc !== 0) throw new Error(`Tool compilation failed (rc=${cRc})`);
-        sideBytes = toolCompMod.FS.readFile(outWasm).slice(0);
+        sideBytes = compMod.FS.readFile(outWasm).slice(0);
         compiledCache.set(relTool, sideBytes);
       }
 
@@ -847,7 +900,10 @@ async function runToolWorkerThread() {
         exitCode = userEntry(dsoStart, dsoEnd, argvList.length, argvPtr) | 0;
       } catch (e) {
         exitCode = typeof e.status === 'number' ? e.status : 1;
-        if (typeof e.status !== 'number') errArr.push(...Buffer.from(String(e.stack || e)));
+        if (typeof e.status !== 'number') {
+          const desc = (e && (e.stack || e.message)) ? (e.stack || e.message) : `${String(e)} ${JSON.stringify(e)}`;
+          errArr.push(...Buffer.from(desc));
+        }
       } finally {
         hostMod.stackRestore(sp);
         if (hostMod._wavellite_flush_stdio) hostMod._wavellite_flush_stdio();
@@ -889,7 +945,8 @@ async function runToolWorkerThread() {
         }
       }
     } catch (err) {
-      const eb = Buffer.from(String(err && err.stack ? err.stack : err), 'utf8');
+      const desc = (err && (err.stack || err.message)) ? (err.stack || err.message) : `${String(err)} ${JSON.stringify(err)}`;
+      const eb = Buffer.from(desc, 'utf8');
       const n = Math.min(eb.byteLength, xfer.byteLength);
       xfer.set(eb.subarray(0, n), 0);
       Atomics.store(latch, 1, n);

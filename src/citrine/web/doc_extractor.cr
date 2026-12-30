@@ -340,9 +340,9 @@ module Citrine
       end
 
       private def top_level_script_type(loc : Crystal::Location?) : TypeDoc
-        td = get_or_create_type("TopLevel (#{@rel_file})", @rel_file, "script", loc)
+        td = get_or_create_type("Top Level (#{@rel_file})", @rel_file, "script", loc)
         if td.summary.empty?
-          td.summary = "Top-level game functions, macros, and constants defined in #{@rel_file}."
+          td.summary = "Top-level functions, macros, and constants defined in #{@rel_file}."
         end
         td
       end
@@ -817,7 +817,7 @@ module Citrine
         )
       end
 
-      # Filter out empty `TopLevel (...)` entries that have no defs, macros, or constants
+      # Filter out empty `Top Level (...)` entries that have no defs, macros, or constants
       sorted_types = shared_types.values.reject do |td|
         td.kind == "script" &&
           td.constants.empty? &&
@@ -827,7 +827,7 @@ module Citrine
           td.instance_methods.empty? &&
           td.macros.empty?
       end
-      sorted_types.sort_by! { |td| {td.kind == "script" ? 1 : 0, td.full_name} }
+      sorted_types.sort_by! { |td| {td.kind == "script" ? 0 : 1, td.full_name} }
 
       ProjectDocsBundle.new(
         project_name: project_name,

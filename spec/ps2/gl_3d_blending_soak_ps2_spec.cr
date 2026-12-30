@@ -162,7 +162,7 @@ describe "Citrine PS2 3D GL Modes & Hardware Alpha/Color Blending Soak & 32 MB M
     ]
     run = run_gl_3d_blend_soak(
       "gl_3d_blend_alchemy_soak",
-      "adv_examples/09_gl_3d_blend_alchemy/main.cr",
+      "examples/advanced/23_gl_3d_blend_alchemy/main.cr",
       "[SOAK] INIT GL3DBlendAlchemy",
       sched
     )
@@ -182,7 +182,7 @@ describe "Citrine PS2 3D GL Modes & Hardware Alpha/Color Blending Soak & 32 MB M
     ]
     run = run_gl_3d_blend_soak(
       "gl_3d_color_space_volume_soak",
-      "adv_examples/10_gl_3d_color_space_volume/main.cr",
+      "examples/advanced/24_gl_3d_color_space_volume/main.cr",
       "[SOAK] INIT GL3DColorSpaceVolume",
       sched
     )
@@ -201,7 +201,7 @@ describe "Citrine PS2 3D GL Modes & Hardware Alpha/Color Blending Soak & 32 MB M
     ]
     run = run_gl_3d_blend_soak(
       "gl_3d_crystal_cathedral_soak",
-      "adv_examples/11_gl_3d_crystal_cathedral/main.cr",
+      "examples/advanced/25_gl_3d_crystal_cathedral/main.cr",
       "[SOAK] INIT GL3DCrystalCathedral",
       sched
     )

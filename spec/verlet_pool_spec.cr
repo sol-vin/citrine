@@ -4,12 +4,12 @@ require "../src/citrine/compiler/bytecode_compiler"
 require "../src/stubs/citrine"
 require "../src/stubs/citrine/rng"
 require "../src/stubs/citrine/physics/verlet"
-require "../adv_examples/01_verlet_windmill_chamber/src/config"
-require "../adv_examples/01_verlet_windmill_chamber/src/physics/chamber"
-require "../adv_examples/01_verlet_windmill_chamber/src/physics/windmill"
-require "../adv_examples/01_verlet_windmill_chamber/src/physics/solver"
-require "../adv_examples/01_verlet_windmill_chamber/src/sim/ring_history"
-require "../adv_examples/01_verlet_windmill_chamber/src/sim/spawner"
+require "../examples/advanced/15_verlet_windmill_chamber/src/config"
+require "../examples/advanced/15_verlet_windmill_chamber/src/physics/chamber"
+require "../examples/advanced/15_verlet_windmill_chamber/src/physics/windmill"
+require "../examples/advanced/15_verlet_windmill_chamber/src/physics/solver"
+require "../examples/advanced/15_verlet_windmill_chamber/src/sim/ring_history"
+require "../examples/advanced/15_verlet_windmill_chamber/src/sim/spawner"
 
 describe "Citrine Fast Verlet Pool & Windmill Chamber Physics" do
   it "recycles VerletPool slots in O(1) without exceeding capacity" do

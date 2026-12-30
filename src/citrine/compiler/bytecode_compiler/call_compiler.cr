@@ -133,6 +133,20 @@ module Citrine
           allocator.free_temp(open_r)
           allocator.free_temp(false_r)
           return dest
+        elsif (node.name == "set_viewport" || node.name == "set_scissor") && node.args.size == 4
+          op_r = emit_int32_const_reg(node.name == "set_viewport" ? 1 : 2, allocator, instructions)
+          x_r = compile_2d_int32_arg(node.args[0], allocator, instructions, fn)
+          y_r = compile_2d_int32_arg(node.args[1], allocator, instructions, fn)
+          w_r = compile_2d_int32_arg(node.args[2], allocator, instructions, fn)
+          h_r = compile_2d_int32_arg(node.args[3], allocator, instructions, fn)
+          res_reg = emit_native_call(NativeId::SetViewport, [op_r, x_r, y_r, w_r, h_r], allocator, instructions, dest)
+          [op_r, x_r, y_r, w_r, h_r].each { |r| allocator.free_temp(r) }
+          return res_reg
+        elsif (node.name == "reset_viewport" || node.name == "reset_scissor") && node.args.empty?
+          z_r = emit_int32_const_reg(0, allocator, instructions)
+          res_reg = emit_native_call(NativeId::SetViewport, [z_r, z_r, z_r, z_r, z_r], allocator, instructions, dest)
+          allocator.free_temp(z_r)
+          return res_reg
         elsif (node.name == "get_screen_width" || node.name == "screen_width") && node.args.empty?
           instructions << Instruction.encode_load_int(dest, 640_u16)
           return dest

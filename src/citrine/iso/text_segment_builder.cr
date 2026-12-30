@@ -308,6 +308,8 @@ module Citrine
             emitter.li(T1, 0x80808080_u32)
             emitter.sw(T1, MemoryMap::SPRAM_ANALOG_NEUTRAL, T0)
             emitter.sw(T1, MemoryMap::SPRAM_PAD2_ANALOG, T0)
+            emitter.sw(T1, MemoryMap::SPRAM_PAD3_ANALOG, T0)
+            emitter.sw(T1, MemoryMap::SPRAM_PAD4_ANALOG, T0)
 
             emitter.li(A0, @rodata.entering_main_addr)
             emitter.call("debug_puts")

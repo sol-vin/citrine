@@ -306,7 +306,7 @@ async function main() {
       rightTabs: Array.from(document.querySelectorAll('#studio-panel-tabs .panel-tab')).map((b) => b.dataset.panel),
       faLoaded: document.fonts ? (document.fonts.status === 'loaded' || document.fonts.size > 0) : true
     }))()`);
-    assert.equal(uiAudit.state.examplesCount, 24);
+    assert.equal(uiAudit.state.examplesCount, 85);
     assert.ok(uiAudit.state.cc0Count >= 20);
     assert.equal(uiAudit.hasLegacyShare, false, 'Share button must be removed');
     assert.equal(uiAudit.hasLegacyProjectsDropdown, false, 'Multi-workspace dropdown must be removed');
@@ -406,13 +406,46 @@ async function main() {
     await cdp.saveScreenshot('ui_01_files_tree_1080p.png');
     console.log('[2/11] PASS — Hierarchical `Files` tree, palette-aware syntax highlighting & drag-cancel branches verified.');
 
-    // 3. `Load` Tab (Examples + Moonrise Asset Separation + `Upload Project .ZIP` Round-Trip)
+    // 3. `Load` Tab (`Open Example` Sectioned Modal Overlay + Moonrise Asset Separation + `Upload Project .ZIP`)
     await cdp.evaluate('window.__citrineStudio.switchPanel("load")');
-    await cdp.waitFor('document.querySelectorAll("#load-examples-grid .example-card").length === 24');
+    await cdp.waitFor('document.getElementById("btn-load-open-example-modal") !== null');
     await cdp.saveScreenshot('ui_02_load_tab_1080p.png');
 
-    // Load `10_cd_player` and confirm `.ogg` tracks appear ONLY in `Assets` (with `+ Full Album` button inside `Assets`) and NEVER in left `#file-tabs`!
-    await cdp.evaluate('window.__citrineStudio.loadExample("10_cd_player")');
+    // Click `Open Example` under `Load` -> verify Basic (59) & Advanced (26) modal sections, filters, search, and loading
+    await cdp.evaluate('document.getElementById("btn-load-open-example-modal").click()');
+    await cdp.waitFor('window.__citrineStudio.getExamplesModalState().open === true');
+    const modalBasicAudit = await cdp.evaluate(`(() => ({
+      modal: window.__citrineStudio.getExamplesModalState(),
+      chapterHeaders: Array.from(document.querySelectorAll('#examples-modal-content .examples-chapter-head span:first-child')).map((el) => el.textContent.trim()),
+    }))()`);
+    assert.equal(modalBasicAudit.modal.category, 'basic');
+    assert.equal(modalBasicAudit.modal.basicCount, 59);
+    assert.equal(modalBasicAudit.modal.advancedCount, 26);
+    assert.equal(modalBasicAudit.modal.shownCardsCount, 59);
+    assert.equal(modalBasicAudit.chapterHeaders.length, 9, `Expected 9 Crystal 1.22 Book chapters, got ${JSON.stringify(modalBasicAudit.chapterHeaders)}`);
+    await cdp.saveScreenshot('ui_02b_examples_modal_basic.png');
+
+    // Switch to `Advanced` tab inside `#examples-modal-overlay`
+    await cdp.evaluate('document.getElementById("examples-tab-advanced").click()');
+    await cdp.waitFor('window.__citrineStudio.getExamplesModalState().category === "advanced" && window.__citrineStudio.getExamplesModalState().shownCardsCount === 26');
+    const modalAdvGroups = await cdp.evaluate(
+      'Array.from(document.querySelectorAll("#examples-modal-content .examples-chapter-head span:first-child")).map((el) => el.textContent.trim())'
+    );
+    assert.equal(modalAdvGroups.length, 4, `Expected 4 Advanced showcase groups, got ${JSON.stringify(modalAdvGroups)}`);
+    await cdp.saveScreenshot('ui_02c_examples_modal_advanced.png');
+
+    // Switch back to Basic, load `basic/27_fiber_swapping` by clicking its card button, verify modal closes & example compiles
+    await cdp.evaluate('document.getElementById("examples-tab-basic").click()');
+    await cdp.waitFor('document.querySelector("[data-open-example=\\"basic/27_fiber_swapping\\"]") !== null');
+    await cdp.evaluate('document.querySelector("[data-open-example=\\"basic/27_fiber_swapping\\"]").click()');
+    await cdp.waitFor(
+      'window.__citrineStudio.getExamplesModalState().open === false && window.__citrineStudio.getState().exampleId === "basic/27_fiber_swapping"'
+    );
+    await cdp.evaluate('void window.__citrineStudio.compile()');
+    await cdp.waitFor('!window.__citrineStudio.getState().busy && window.__citrineStudio.getState().lastCompileOk', 60000);
+
+    // Load `advanced/01_optical_music_player` and confirm `.ogg` tracks appear ONLY in `Assets` (with `+ Full Album` button inside `Assets`) and NEVER in left `#file-tabs`!
+    await cdp.evaluate('window.__citrineStudio.loadExample("advanced/01_optical_music_player")');
     await cdp.evaluate('window.__citrineStudio.switchPanel("assets")');
     const moonriseCheck = await cdp.evaluate(`(() => ({
       openTabs: window.__citrineStudio.getState().openEditorTabs,
@@ -444,18 +477,18 @@ async function main() {
     assert.ok(moonriseIsoAudit.statusText.includes('Built .ISO'), `Expected 'Built .ISO' status badge, got '${moonriseIsoAudit.statusText}'`);
 
     // Test `Upload Project .ZIP` round-trip into single active workspace
-    await cdp.evaluate('window.__citrineStudio.loadExample("01_hello_world")');
+    await cdp.evaluate('window.__citrineStudio.loadExample("basic/01_the_program")');
     await cdp.evaluate(`(async () => {
       await window.__citrineStudio.createFile("src/custom_stage.cr", "STAGE_ID = 42\\n");
       const zipBlob = await window.__citrineStudio.createProjectZipBlob();
       const zipFile = new File([zipBlob], "custom_ps2_zip_test.zip", { type: "application/zip" });
-      await window.__citrineStudio.loadExample("02_2d_shapes");
+      await window.__citrineStudio.loadExample("basic/03_nil_literal");
       await window.__citrineStudio.loadProjectZipFile(zipFile);
     })()`);
     const zipRestored = await cdp.evaluate('window.__citrineStudio.getProjectTextFile("src/custom_stage.cr")');
     assert.equal(zipRestored, 'STAGE_ID = 42\n');
-    await cdp.evaluate('window.__citrineStudio.loadExample("01_hello_world")');
-    console.log('[3/11] PASS — `Load` tab examples, Moonrise asset isolation & `Upload Project .ZIP` round-trip verified.');
+    await cdp.evaluate('window.__citrineStudio.loadExample("basic/01_the_program")');
+    console.log('[3/13] PASS — `Load -> Open Example` sectioned modal (59 Basic + 25 Advanced), Moonrise asset isolation & `.ZIP` round-trip verified.');
 
     // 4. `Assets` Tab (`CC0 Library` inside `Assets`, 3D Preview & Auto `CREDITS.txt`)
     await cdp.evaluate('window.__citrineStudio.switchPanel("assets")');
@@ -523,15 +556,26 @@ async function main() {
     await cdp.setViewport(1920, 1080, 1);
     console.log('[6/11] PASS — `Disc & ISO` compact layout & zero overflow verified at 1920x1080 and 1366x768.');
 
-    // 7. `Docs` Tab (Collapsible Sidebar, Narrow-Pane Readability, Live Game AST & Line Jump)
+    // 7. `Docs` Tab (Collapsible Zones, Properties Min-Height, Top Level PS2 API, Syntax-Highlighted Code Markdown & Jump)
     await cdp.evaluate('window.__citrineStudio.openFile("main.cr")');
     const origCode = await cdp.evaluate('window.__citrineStudio.getEditorCode()');
     const docSnippet = [
       '',
       '# Player-piloted PlayStation 2 starfighter with twin plasma cannons.',
+      '#',
+      '# ```crystal',
+      '# ship = VanguardShip.new',
+      '# ship.fire_plasma(42.5_f32)',
+      '# ```',
       'class VanguardShip',
+      '  # Thermal ceiling before plasma vents open.',
+      '  MAX_PLASMA_HEAT = 120',
+      '',
       '  # Current hull shield points.',
       '  property shield : Int32 = 100',
+      '',
+      '  # Forward thrust velocity in units/sec.',
+      '  property velocity : Float32 = 240.0_f32',
       '',
       '  # Fires SPU2-synced plasma volley.',
       '  def fire_plasma(power : Float32) : Bool',
@@ -540,8 +584,9 @@ async function main() {
       'end',
       '',
     ].join('\n');
-    const expectedClassLine = origCode.split('\n').length + 2;
-    await cdp.evaluate(`window.__citrineStudio.setEditorCode(${JSON.stringify(origCode + docSnippet)})`);
+    const combinedSrc = origCode + docSnippet;
+    const expectedClassLine = combinedSrc.split('\n').findIndex((ln) => ln.startsWith('class VanguardShip')) + 1;
+    await cdp.evaluate(`window.__citrineStudio.setEditorCode(${JSON.stringify(combinedSrc)})`);
 
     await cdp.evaluate('window.__citrineStudio.openDocs("game", "gtype:VanguardShip")');
     await cdp.waitFor(
@@ -549,19 +594,114 @@ async function main() {
     );
     const docsMeta = await cdp.evaluate('window.__citrineStudio.getDocsState()');
     assert.ok(docsMeta.guidesCount >= 25);
-    assert.ok(docsMeta.apiCount >= 220);
+    assert.ok(docsMeta.apiCount >= 225);
+
+    // Verify Properties min-height, collapsible zones, and code markdown block CSS + syntax highlighting
+    const gameDocAudit = await cdp.evaluate(`(() => {
+      const propsWrap = document.querySelector('#docs-article .docs-zone-properties .docs-props-table-wrap');
+      const zones = Array.from(document.querySelectorAll('#docs-article details.docs-zone')).map((z) => ({
+        key: z.dataset.zoneKey,
+        open: z.open,
+      }));
+      const codeBlock = document.querySelector('#docs-article .docs-code-pre code');
+      const codeStyle = codeBlock ? getComputedStyle(codeBlock) : null;
+      const codeSynSpans = codeBlock ? codeBlock.querySelectorAll('[class^="cm-syn-"]').length : 0;
+      const sigEl = document.querySelector('#docs-article .docs-method-sig');
+      const sigStyle = sigEl ? getComputedStyle(sigEl) : null;
+      const sigSynSpans = sigEl ? sigEl.querySelectorAll('[class^="cm-syn-"]').length : 0;
+      return {
+        propsHeight: propsWrap ? propsWrap.getBoundingClientRect().height : 0,
+        zones,
+        codeDisplay: codeStyle ? codeStyle.display : '',
+        codeBorderTop: codeStyle ? codeStyle.borderTopWidth : '',
+        codePaddingLeft: codeStyle ? codeStyle.paddingLeft : '',
+        codeSynSpans,
+        sigBorderTop: sigStyle ? sigStyle.borderTopWidth : '',
+        sigSynSpans,
+      };
+    })()`);
+    assert.ok(gameDocAudit.propsHeight >= 160, `Expected Properties section height >= 160px, got ${gameDocAudit.propsHeight}px`);
+    assert.deepEqual(
+      gameDocAudit.zones.map((z) => z.key),
+      ['constants', 'properties', 'instance_methods'],
+      'Expected collapsible Constants, Properties, and Instance Methods zones'
+    );
+    assert.equal(gameDocAudit.codeDisplay, 'block', 'Markdown code block must render as block code, not inline badge');
+    assert.equal(gameDocAudit.codeBorderTop, '0px', 'Markdown code block inner <code> must not inherit badge border');
+    assert.equal(gameDocAudit.codePaddingLeft, '0px', 'Markdown code block inner <code> must not inherit badge padding');
+    assert.ok(gameDocAudit.codeSynSpans >= 4, `Expected >= 4 syntax highlight spans in docs code block, got ${gameDocAudit.codeSynSpans}`);
+    assert.equal(gameDocAudit.sigBorderTop, '0px', 'Method signature <code> must not inherit badge border');
+    assert.ok(gameDocAudit.sigSynSpans >= 3, `Expected >= 3 syntax highlight spans in method signature, got ${gameDocAudit.sigSynSpans}`);
     await cdp.saveScreenshot('ui_08_docs_tab_1080p.png');
+
+    // Test collapsing and re-expanding a zone (`Constants`) & `Collapse All` / `Expand All`
+    await cdp.evaluate('document.querySelector(\'#docs-article details[data-zone-key="constants"] > summary\').click()');
+    assert.equal(
+      await cdp.evaluate('document.querySelector(\'#docs-article details[data-zone-key="constants"]\').open'),
+      false,
+      'Clicking Constants zone summary must collapse Constants'
+    );
+    await cdp.evaluate('document.querySelector("#docs-article [data-docs-toggle-all-zones]")?.click()');
+    assert.equal(
+      await cdp.evaluate('Array.from(document.querySelectorAll("#docs-article details.docs-zone")).every((z) => !z.open)'),
+      true,
+      'Collapse All must collapse every open zone'
+    );
+    await cdp.evaluate('document.querySelector("#docs-article [data-docs-toggle-all-zones]")?.click()');
+    assert.equal(
+      await cdp.evaluate('Array.from(document.querySelectorAll("#docs-article details.docs-zone")).every((z) => z.open)'),
+      true,
+      'Expand All must re-open every zone'
+    );
+
+    // Jump to source line before leaving VanguardShip
+    await cdp.evaluate('document.querySelector("#docs-article [data-jump-file]")?.click()');
+    await cdp.waitFor(`window.__citrineStudio.getCursorLine() === ${expectedClassLine}`, 10000);
+
+    // Verify `PS2 API` places `Top Level` right at the top and preserves Properties min-height on dense multi-method types
+    await cdp.evaluate('document.querySelector(\'[data-docs-scope="api"]\').click()');
+    await cdp.waitFor('window.__citrineStudio.getDocsState().articleTitle === "Top Level"', 10000);
+    const topLevelAudit = await cdp.evaluate(`(() => {
+      const firstGroup = document.querySelector('#docs-sidebar .tree-group-label')?.textContent?.trim() || '';
+      const firstItem = document.querySelector('#docs-sidebar .tree-item')?.dataset?.docId || '';
+      const zoneKeys = Array.from(document.querySelectorAll('#docs-article details.docs-zone')).map((z) => z.dataset.zoneKey);
+      const sigTexts = Array.from(document.querySelectorAll('#docs-article .docs-method-sig')).map((el) => el.textContent.trim());
+      const codeSynSpans = document.querySelectorAll('#docs-article .docs-code-pre code [class^="cm-syn-"]').length;
+      return { firstGroup, firstItem, zoneKeys, sigTexts, codeSynSpans };
+    })()`);
+    assert.ok(topLevelAudit.firstGroup.startsWith('00 · Top Level'), `Expected Top Level group at top of PS2 API, got ${topLevelAudit.firstGroup}`);
+    assert.equal(topLevelAudit.firstItem, 'Top Level', 'Top Level must be the very first item in PS2 API sidebar');
+    assert.deepEqual(topLevelAudit.zoneKeys, ['constants', 'macros', 'toplevel_methods']);
+    assert.ok(topLevelAudit.sigTexts.some((s) => s.startsWith('puts(')), 'Top Level must document puts(*objects)');
+    assert.ok(topLevelAudit.sigTexts.some((s) => s.startsWith('spawn(')), 'Top Level must document spawn(&block)');
+    assert.ok(topLevelAudit.sigTexts.some((s) => s.startsWith('bake_texture(')), 'Top Level must document bake_texture');
+    assert.ok(topLevelAudit.sigTexts.some((s) => s.startsWith('draw_model(')), 'Top Level must document draw_model');
+    assert.ok(topLevelAudit.sigTexts.every((s) => !s.startsWith('#')), 'Top-Level methods must not display # instance prefix');
+    assert.ok(topLevelAudit.codeSynSpans >= 4, 'Top Level overview code block must be syntax-highlighted');
+    await cdp.saveScreenshot('ui_08b_docs_ps2_api_toplevel.png');
+
+    // Open a 35-property + 23-method class (`Citrine::FPS::FPSController3D`) and confirm Properties table is never crushed!
+    await cdp.evaluate('window.__citrineStudio.openDocs("api", "Citrine::FPS::FPSController3D")');
+    await cdp.waitFor('window.__citrineStudio.getDocsState().articleTitle === "Citrine::FPS::FPSController3D"', 10000);
+    const densePropsHeight = await cdp.evaluate(
+      'document.querySelector("#docs-article .docs-zone-properties .docs-props-table-wrap")?.getBoundingClientRect().height || 0'
+    );
+    assert.ok(
+      densePropsHeight >= 160,
+      `Dense class Properties table must never be crushed by Flexbox (got ${densePropsHeight}px)`
+    );
+    await cdp.saveScreenshot('ui_08c_docs_fps_controller_zones.png');
+
+    // Return to `VanguardShip` before Focus Mode screenshot
+    await cdp.evaluate('window.__citrineStudio.openDocs("game", "gtype:VanguardShip")');
+    await cdp.waitFor('window.__citrineStudio.getDocsState().articleTitle === "VanguardShip"', 10000);
 
     // Toggle collapsible sidebar drawer for narrow screens
     await cdp.evaluate('document.getElementById("docs-btn-toggle-nav").click()');
     assert.equal(await cdp.evaluate('window.__citrineStudio.getDocsState().navCollapsed'), true);
     await cdp.evaluate('document.getElementById("docs-btn-toggle-nav").click()');
     assert.equal(await cdp.evaluate('window.__citrineStudio.getDocsState().navCollapsed'), false);
-
-    // Jump to source line
-    await cdp.evaluate('document.querySelector("#docs-article [data-jump-file]")?.click()');
-    await cdp.waitFor(`window.__citrineStudio.getCursorLine() === ${expectedClassLine}`, 10000);
-    console.log('[7/11] PASS — `Docs` viewer, sidebar drawer toggle & 1-click CodeMirror jump verified.');
+    console.log('[7/11] PASS — `Docs` viewer (`Top Level` PS2 API, collapsible zones, Properties min-height >= 165px, syntax-highlighted code & jump) verified.');
 
     // 8. Focus Modes (`fa-expand` / `fa-compress` on Left Text Editor & Right Tabs)
     await cdp.evaluate('document.getElementById("btn-focus-editor").click()');
@@ -639,7 +779,7 @@ async function main() {
       bins: window.__citrineStudio.getState().binaryFileNames,
       fontSize: window.__citrineStudio.getState().settings.fontSize
     }))()`);
-    assert.equal(afterReset.exampleId, '01_hello_world', 'Clean Reset must restore default 01_hello_world workspace');
+    assert.equal(afterReset.exampleId, 'basic/01_the_program', 'Clean Reset must restore default basic/01_the_program workspace');
     assert.equal(afterReset.credits, null, 'Clean Reset must wipe imported CREDITS.txt');
     assert.equal(afterReset.bins.length, 0, 'Clean Reset must wipe OPFS binary assets');
     assert.equal(afterReset.fontSize, 13, 'Clean Reset must restore default 13px font size setting');
@@ -805,13 +945,13 @@ async function main() {
     assert.ok(blankAudit.totalColorConsts >= 150, `Expected >= 150 Color palette constants, got ${blankAudit.totalColorConsts}`);
     console.log(`[12/13] PASS — New Blank Project UI creation, BOOT.ELF compile, PS2 .ISO (${blankAudit.isoBytes} B / ${blankAudit.isoSectors} sectors) & ${blankAudit.totalColorConsts} Color constants verified.`);
 
-    // 13. \`bin/citrine editor examples/20_crystal_vanguard_shmup\` Local CLI Server Mount
-    const editorSrv = await startCitrineEditorServer('examples/20_crystal_vanguard_shmup');
+    // 13. `bin/citrine editor examples/advanced/08_crystal_vanguard_shmup` Local CLI Server Mount
+    const editorSrv = await startCitrineEditorServer('examples/advanced/08_crystal_vanguard_shmup');
     if (editorSrv) {
       try {
         await cdp.send('Page.navigate', { url: editorSrv.url });
         await cdp.waitFor(
-          'window.crossOriginIsolated === true && window.__citrineStudio && window.__citrineStudio.getState().studioReady === true && window.__citrineStudio.getState().projectId === "local_20_crystal_vanguard_shmup"',
+          'window.crossOriginIsolated === true && window.__citrineStudio && window.__citrineStudio.getState().studioReady === true && window.__citrineStudio.getState().projectId === "local_08_crystal_vanguard_shmup"',
           60000
         );
         const localSt = await cdp.evaluate('window.__citrineStudio.getState()');

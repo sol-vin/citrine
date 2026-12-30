@@ -334,7 +334,7 @@
       "title": "TV Broadcast Glasses Reflection",
       "category": "video",
       "format": "WebM -> CVF2",
-      "path": "examples/21_gta_streaming_and_fmv/assets/original/Glasses_lying_on_a_laptop_keyboard,_while_a_TV_broadcast_is_reflected_in_the_glasses_and_on_the_laptop_screen.webm",
+      "path": "examples/advanced/09_open_world_zone_streaming/assets/original/Glasses_lying_on_a_laptop_keyboard,_while_a_TV_broadcast_is_reflected_in_the_glasses_and_on_the_laptop_screen.webm",
       "companion_paths": [],
       "target_dir": "assets/videos",
       "size_bytes": 7331179,

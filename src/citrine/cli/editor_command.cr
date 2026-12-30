@@ -60,7 +60,7 @@ module Citrine
         Examples:
           citrine editor
           citrine editor ./my_ps2_game
-          citrine editor examples/20_crystal_vanguard_shmup --port 8080
+          citrine editor examples/advanced/08_crystal_vanguard_shmup --port 8080
         USAGE
       end
 

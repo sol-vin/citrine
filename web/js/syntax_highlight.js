@@ -798,6 +798,379 @@ export function syncSyntaxPalette(palette, resolvedColors = {}, mode = 'auto') {
   return scheme;
 }
 
+// =============================================================================
+// Standalone HTML Code Highlighter for Documentation & Signatures
+// =============================================================================
+// Runs the exact same Crystal + Citrine PS2 DSL, YAML, JSON, CNF, Bash, and C
+// stream tokenizers against raw code snippets and emits `.cm-syn-*` spans bound
+// to the live 102-palette `--syn-*` CSS variables.
+
+class SimpleStringStream {
+  constructor(line, tabSize = 2) {
+    this.string = line;
+    this.pos = 0;
+    this.start = 0;
+    this.tabSize = tabSize;
+    this.lineStart = 0;
+  }
+
+  eol() {
+    return this.pos >= this.string.length;
+  }
+
+  sol() {
+    return this.pos === this.lineStart;
+  }
+
+  peek() {
+    return this.pos < this.string.length ? this.string.charAt(this.pos) : undefined;
+  }
+
+  next() {
+    if (this.pos < this.string.length) {
+      return this.string.charAt(this.pos++);
+    }
+    return undefined;
+  }
+
+  eat(match) {
+    if (this.pos >= this.string.length) return undefined;
+    const ch = this.string.charAt(this.pos);
+    let ok = false;
+    if (typeof match === 'string') ok = ch === match;
+    else if (match instanceof RegExp) ok = match.test(ch);
+    else if (typeof match === 'function') ok = Boolean(match(ch));
+    if (ok) {
+      ++this.pos;
+      return ch;
+    }
+    return undefined;
+  }
+
+  eatWhile(match) {
+    const start = this.pos;
+    while (this.eat(match) !== undefined) {}
+    return this.pos > start;
+  }
+
+  eatSpace() {
+    const start = this.pos;
+    while (this.pos < this.string.length && /[\s\u00a0]/.test(this.string.charAt(this.pos))) {
+      ++this.pos;
+    }
+    return this.pos > start;
+  }
+
+  skipToEnd() {
+    this.pos = this.string.length;
+  }
+
+  skipTo(ch) {
+    const found = this.string.indexOf(ch, this.pos);
+    if (found > -1) {
+      this.pos = found;
+      return true;
+    }
+    return undefined;
+  }
+
+  backUp(n) {
+    this.pos = Math.max(this.start, this.pos - n);
+  }
+
+  column() {
+    let col = 0;
+    for (let i = 0; i < this.start; i++) {
+      col += this.string.charAt(i) === '\t' ? this.tabSize - (col % this.tabSize) : 1;
+    }
+    return col;
+  }
+
+  indentation() {
+    let col = 0;
+    for (let i = 0; i < this.string.length; i++) {
+      const ch = this.string.charAt(i);
+      if (ch === ' ') col += 1;
+      else if (ch === '\t') col += this.tabSize - (col % this.tabSize);
+      else break;
+    }
+    return col;
+  }
+
+  match(pattern, consume = true, caseFold = false) {
+    if (typeof pattern === 'string') {
+      const sub = this.string.slice(this.pos, this.pos + pattern.length);
+      const eq = caseFold ? sub.toLowerCase() === pattern.toLowerCase() : sub === pattern;
+      if (eq) {
+        if (consume !== false) this.pos += pattern.length;
+        return true;
+      }
+      return null;
+    }
+    const m = this.string.slice(this.pos).match(pattern);
+    if (m && m.index > 0) return null;
+    if (m && consume !== false) this.pos += m[0].length;
+    return m;
+  }
+
+  current() {
+    return this.string.slice(this.start, this.pos);
+  }
+}
+
+const SHELL_KEYWORDS = new Set([
+  'if', 'then', 'else', 'elif', 'fi', 'for', 'in', 'do', 'done', 'while', 'case', 'esac',
+  'function', 'export', 'local', 'return', 'exit', 'set', 'unset', 'cd', 'echo',
+]);
+
+const SHELL_BUILTINS = new Set([
+  'citrine', 'crystal', 'shards', 'git', 'node', 'npm', 'emcc', 'cmake', 'ninja',
+  'pcsx2', 'pcsx2-qt', 'curl', 'mkdir', 'cp', 'mv', 'rm',
+]);
+
+const shellParser = {
+  name: 'bash',
+  startState() {
+    return { quote: null };
+  },
+  token(stream, st) {
+    if (!st.quote && stream.eatSpace()) return null;
+    if (st.quote) {
+      while (!stream.eol()) {
+        const ch = stream.next();
+        if (ch === '\\' && st.quote === '"') {
+          stream.next();
+        } else if (ch === st.quote) {
+          st.quote = null;
+          break;
+        }
+      }
+      return 'string';
+    }
+    if (stream.match(/^#.*/)) return 'comment';
+    const ch = stream.peek();
+    if (ch === '"' || ch === "'") {
+      st.quote = ch;
+      stream.next();
+      return this.token(stream, st);
+    }
+    if (stream.match(/^\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*|[0-9@*#?$!])/)) {
+      return 'variable-2';
+    }
+    if (stream.match(/^--?[A-Za-z0-9][A-Za-z0-9_-]*/)) return 'attribute';
+    if (stream.match(/^(?:0x[0-9a-fA-F]+|\d+(?:\.\d+)?)\b/)) return 'number';
+    if (stream.match(/^(?:\|\||&&|[|><;=])/)) return 'operator';
+    if (stream.match(/^[A-Za-z_][A-Za-z0-9_.-]*/)) {
+      const w = stream.current();
+      if (SHELL_KEYWORDS.has(w)) return 'keyword';
+      if (SHELL_BUILTINS.has(w)) return 'builtin';
+      return null;
+    }
+    stream.next();
+    return null;
+  },
+};
+
+const C_KEYWORDS = new Set([
+  'if', 'else', 'for', 'while', 'do', 'switch', 'case', 'default', 'break', 'continue',
+  'return', 'struct', 'union', 'enum', 'typedef', 'static', 'inline', 'const', 'volatile',
+  'extern', 'sizeof', 'goto', 'unsigned', 'signed',
+]);
+
+const C_TYPES = new Set([
+  'void', 'int', 'char', 'short', 'long', 'float', 'double', 'bool', 'size_t', 'ssize_t',
+  'uint8_t', 'uint16_t', 'uint32_t', 'uint64_t', 'int8_t', 'int16_t', 'int32_t', 'int64_t',
+  'u8', 'u16', 'u32', 'u64', 'u128', 's8', 's16', 's32', 's64', 'uintptr_t',
+]);
+
+const cLikeParser = {
+  name: 'c',
+  startState() {
+    return { inBlockComment: false };
+  },
+  token(stream, st) {
+    if (st.inBlockComment) {
+      if (stream.skipTo('*/')) {
+        stream.pos += 2;
+        st.inBlockComment = false;
+      } else {
+        stream.skipToEnd();
+      }
+      return 'comment';
+    }
+    if (stream.eatSpace()) return null;
+    if (stream.sol() && stream.match(/^\s*#\s*[A-Za-z_]+.*/)) return 'meta';
+    if (stream.match(/^\/\/.*/)) return 'comment';
+    if (stream.match(/^\/\*/)) {
+      st.inBlockComment = true;
+      return this.token(stream, st);
+    }
+    if (stream.match(/^"(?:[^"\\]|\\.)*"/)) return 'string';
+    if (stream.match(/^'(?:[^'\\]|\\.)*'/)) return 'string';
+    if (stream.match(/^(?:0x[0-9a-fA-F]+[uUlL]*|\d+(?:\.\d+)?[fFuUlL]*)\b/)) return 'number';
+    if (stream.match(/^(?:true|false|NULL|nullptr)\b/)) return 'atom';
+    if (stream.match(/^[A-Za-z_][A-Za-z0-9_]*/)) {
+      const w = stream.current();
+      if (C_KEYWORDS.has(w)) return 'keyword';
+      if (C_TYPES.has(w) || /^[A-Z][A-Za-z0-9_]*_t$/.test(w)) return 'tag';
+      if (/^[A-Z][A-Z0-9_]{2,}$/.test(w)) return 'qualifier';
+      if (stream.peek() === '(') return 'def';
+      return null;
+    }
+    if (stream.match(/^(?:->|==|!=|<=|>=|&&|\|\||<<|>>|[+\-*/%&|^~!=<>?:])/)) return 'operator';
+    if (stream.match(/^[{}()\[\];,.]/)) return 'punctuation';
+    stream.next();
+    return null;
+  },
+};
+
+const mipsAsmParser = {
+  name: 'mips',
+  startState() {
+    return {};
+  },
+  token(stream) {
+    if (stream.eatSpace()) return null;
+    if (stream.match(/^(?:#|;|\/\/).*/)) return 'comment';
+    if (stream.match(/^"(?:[^"\\]|\\.)*"/)) return 'string';
+    if (stream.match(/^\.[A-Za-z_][A-Za-z0-9_.]*/)) return 'meta';
+    if (stream.match(/^[A-Za-z_][A-Za-z0-9_.]*:/)) return 'def';
+    if (stream.match(/^\$(?:zero|at|v[01]|a[0-3]|t[0-9]|s[0-7]|k[01]|gp|sp|fp|ra|f\d+|vi\d+|vf\d+|\d+)\b/)) {
+      return 'variable-2';
+    }
+    if (stream.match(/^(?:-?0x[0-9a-fA-F]+|-?\d+)\b/)) return 'number';
+    if (stream.match(/^[A-Za-z_][A-Za-z0-9_.]*/)) return 'keyword';
+    if (stream.match(/^[,()]/)) return 'punctuation';
+    stream.next();
+    return null;
+  },
+};
+
+const STREAM_TOKEN_TO_CLASS = {
+  keyword: 'cm-syn-keyword',
+  tag: 'cm-syn-type',
+  type: 'cm-syn-type',
+  qualifier: 'cm-syn-const',
+  def: 'cm-syn-def',
+  property: 'cm-syn-func',
+  'variable-3': 'cm-syn-func',
+  builtin: 'cm-syn-builtin',
+  'variable-2': 'cm-syn-ivar',
+  attribute: 'cm-syn-attr',
+  string: 'cm-syn-string',
+  'string-2': 'cm-syn-regex',
+  number: 'cm-syn-number',
+  atom: 'cm-syn-atom',
+  meta: 'cm-syn-macro',
+  annotation: 'cm-syn-macro',
+  operator: 'cm-syn-operator',
+  punctuation: 'cm-syn-punct',
+  bracket: 'cm-syn-punct',
+  header: 'cm-syn-heading',
+  comment: 'cm-syn-comment',
+};
+
+function escCodeHtml(str) {
+  return String(str == null ? '' : str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function selectDocStreamParser(lang) {
+  const norm = String(lang || 'crystal').trim().toLowerCase();
+  if (norm === 'text' || norm === 'txt' || norm === 'plain' || norm === 'ascii' || norm === 'none') {
+    return null;
+  }
+  if (norm === 'bash' || norm === 'sh' || norm === 'shell' || norm === 'zsh' || norm === 'console' || norm === 'ps1' || norm === 'powershell') {
+    return shellParser;
+  }
+  if (norm === 'c' || norm === 'cpp' || norm === 'c++' || norm === 'h' || norm === 'hpp') {
+    return cLikeParser;
+  }
+  if (norm === 'mips' || norm === 'asm' || norm === 'r5900' || norm === 's') {
+    return mipsAsmParser;
+  }
+  if (norm === 'yaml' || norm === 'yml') {
+    return yaml;
+  }
+  if (norm === 'json' || norm === 'jsonc') {
+    return jsonParser;
+  }
+  if (norm === 'cnf' || norm === 'ini' || norm === 'toml' || norm === 'cfg') {
+    return cnfParser;
+  }
+  return citrineCrystalParser;
+}
+
+export function highlightCodeToHtml(code, lang = 'crystal') {
+  const src = String(code == null ? '' : code).replace(/\r\n/g, '\n');
+  if (!src) return '';
+  const parser = selectDocStreamParser(lang);
+  if (!parser) return escCodeHtml(src);
+
+  const state = parser.startState ? parser.startState(2) : {};
+  const lines = src.split('\n');
+  const renderedLines = [];
+
+  for (let li = 0; li < lines.length; li++) {
+    const line = lines[li];
+    if (line.length === 0) {
+      if (parser.blankLine) {
+        try { parser.blankLine(state, 2); } catch (_) {}
+      }
+      renderedLines.push('');
+      continue;
+    }
+
+    const stream = new SimpleStringStream(line, 2);
+    let lineHtml = '';
+    let pendingClass = null;
+    let pendingText = '';
+
+    const flush = () => {
+      if (!pendingText) return;
+      const escaped = escCodeHtml(pendingText);
+      lineHtml += pendingClass ? `<span class="${pendingClass}">${escaped}</span>` : escaped;
+      pendingText = '';
+    };
+
+    let guard = 0;
+    const maxSteps = line.length * 4 + 32;
+    while (!stream.eol() && guard++ < maxSteps) {
+      stream.start = stream.pos;
+      let rawTok = null;
+      try {
+        rawTok = parser.token(stream, state);
+      } catch (_) {
+        stream.skipToEnd();
+        rawTok = null;
+      }
+      if (stream.pos <= stream.start) {
+        stream.pos = stream.start + 1;
+      }
+      const chunk = stream.current();
+      const firstTok = rawTok ? String(rawTok).split(/\s+/)[0] : '';
+      const cls = firstTok ? STREAM_TOKEN_TO_CLASS[firstTok] || null : null;
+      if (cls !== pendingClass) {
+        flush();
+        pendingClass = cls;
+      }
+      pendingText += chunk;
+    }
+    if (!stream.eol()) {
+      flush();
+      pendingClass = null;
+      pendingText = line.slice(stream.pos);
+    }
+    flush();
+    renderedLines.push(lineHtml);
+  }
+
+  return renderedLines.join('\n');
+}
+
 export function getActiveSyntaxScheme() {
   return lastActiveSyntaxScheme;
 }

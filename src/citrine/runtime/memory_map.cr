@@ -128,6 +128,20 @@ module Citrine
       SPRAM_TARGET_VBLANKS    = 0x0150 # V-Blank cadence divider (1 = 60 FPS, 2 = 30 FPS, 3 = 20 FPS)
       SPRAM_VIDEO_MODE        = 0x0154 # Active GS CRT mode (0 = EDTV 480p, 1 = NTSC 480i, 2 = PAL 576i)
       SPRAM_WORK_PRE_CYCLES   = 0x0158 # Pre-VSync EE COP0 cycle snapshot for work_us accumulation
+      SPRAM_VP_ACTIVE         = 0x0160 # 0 = full-screen default (0,0,640,448), 1 = active sub-viewport & GS scissor
+      SPRAM_VP_X              = 0x0164 # Active viewport left pixel X (0..639)
+      SPRAM_VP_Y              = 0x0168 # Active viewport top pixel Y (0..511)
+      SPRAM_VP_W              = 0x016C # Active viewport pixel width (1..640)
+      SPRAM_VP_H              = 0x0170 # Active viewport pixel height (1..512)
+      SPRAM_VP_CX             = 0x0174 # Active 3D projection center X (default 320)
+      SPRAM_VP_CY             = 0x0178 # Active 3D projection center Y (default 224)
+      SPRAM_VP_FOCAL_SCALE    = 0x017C # IEEE-754 Float32 viewport focal scale (default 1.0f = 0x3F800000)
+      SPRAM_PAD3_BUTTONS      = 0x0180 # Port 2 active button bitmask (+4 prev, +8 pressed, +12 released)
+      SPRAM_PAD3_ANALOG       = 0x0190 # Port 2 packed sticks (0x80808080 neutral)
+      SPRAM_PAD4_BUTTONS      = 0x0194 # Port 3 active button bitmask (+4 prev, +8 pressed, +12 released)
+      SPRAM_PAD4_ANALOG       = 0x01A4 # Port 3 packed sticks (0x80808080 neutral)
+      SPRAM_RUMBLE_P2         = 0x01A8 # Port 2 DualShock 2 actuator state
+      SPRAM_RUMBLE_P3         = 0x01AC # Port 3 DualShock 2 actuator state
       SPRAM_MAIN_SAVED_CTX    = 0x03C0 # Saved main scheduler context (RA, SP, S0..S7, FP: 0x03C0..0x03FF)
 
       SPRAM_REG_WINDOW_BASE  = 0x0400

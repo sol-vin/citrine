@@ -234,7 +234,7 @@ module Citrine
                 if kind == "property" || kind == "getter"
                   getter_name = "#{cls_info.name}##{prop_name}"
                   getter_def = Crystal::Def.new(getter_name, [Crystal::Arg.new("self")], Crystal::InstanceVar.new("@#{prop_name}"))
-                  @program_defs[getter_name] = getter_def
+                  register_overloaded_def(getter_name, [] of Crystal::Arg, getter_def)
                   cls_info.methods[prop_name] = getter_def
                 end
               end

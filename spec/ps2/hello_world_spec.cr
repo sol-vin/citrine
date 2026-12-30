@@ -3,10 +3,10 @@ require "../../src/citrine/spec/ps2_spec"
 require "../../src/citrine/iso/program_profile"
 require "../../src/citrine/iso/elf_builder"
 
-describe "Citrine PS2 Example 01: Hello World & Live Telemetry" do
-  it "compiles 01_hello_world directly to native R5900 code and .rodata string constants without host pre-baking" do
-    tc = Citrine::Spec::Ps2TestCase.new("01_hello_world_codegen_spec")
-    tc.target("examples/01_hello_world/main.cr")
+describe "Citrine PS2 Basic 01 & Native R5900 Codegen Verification" do
+  it "compiles 07_immediate_mode_console_ui directly to native R5900 code and .rodata string constants without host pre-baking" do
+    tc = Citrine::Spec::Ps2TestCase.new("native_r5900_codegen_spec")
+    tc.target("examples/advanced/07_immediate_mode_console_ui/main.cr")
     bytes, _ = tc.compile
 
     profile = Citrine::ISO::ProgramProfile.from_cbc(bytes)
@@ -23,14 +23,15 @@ describe "Citrine PS2 Example 01: Hello World & Live Telemetry" do
     emitter.labels.has_key?("Citrine_DrawText").should be_true
   end
 
-  it "boots 01_hello_world on PCSX2, enters fn___main__, and preserves SPRAM" do
-    tc = Citrine::Spec::Ps2TestCase.new("01_hello_world_hw_spec")
-    tc.target("examples/01_hello_world/main.cr")
+  it "boots basic/01_the_program on PCSX2, enters fn___main__, prints debug output, and preserves SPRAM" do
+    tc = Citrine::Spec::Ps2TestCase.new("01_the_program_hw_spec")
+    tc.target("examples/basic/01_the_program/main.cr")
 
-    result = tc.boot_pcsx2(timeout: 8.0.seconds)
+    result = tc.boot_pcsx2(timeout: 5.0.seconds)
     result.should_boot_cleanly
     result.should_preserve_spram
     result.should_have_output("[CITRINE] PS2 EE Engine Initialized")
     result.should_have_output("[CITRINE] Entering __main__")
+    result.should_have_output("[01_the_program] Booting Crystal on Sony PlayStation 2")
   end
 end

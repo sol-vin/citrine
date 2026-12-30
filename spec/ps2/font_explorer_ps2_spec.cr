@@ -5,7 +5,7 @@ require "../../src/citrine/importers/font_importer"
 describe "PS2 24_font_explorer Multi-Format Vector, Bitmap & Pan-Unicode Disc Explorer" do
   it "packs JSON, OTF-CFF, WOFF, TTF, FNT, BDF, PNG-grid, and CJK Unicode fonts onto disc, streams fonts on demand, and cycles all 4 inspector views cleanly on PS2" do
     tc = Citrine::Spec::Ps2TestCase.new("font_explorer_interactive_showcase")
-    tc.target("examples/24_font_explorer/main.cr")
+    tc.target("examples/advanced/04_pan_unicode_font_explorer/main.cr")
     tc.boot_screen = false
 
     # Exercise DualShock 2 controls across formats and all 4 inspector tabs:
@@ -43,12 +43,12 @@ describe "PS2 24_font_explorer Multi-Format Vector, Bitmap & Pan-Unicode Disc Ex
     tc.auto_test_harness = true
 
     json_fnt = Citrine::Importers::FontImporter.import_font_file(
-      "examples/24_font_explorer/fonts_src/monogram-bitfontmaker.json",
+      "examples/advanced/04_pan_unicode_font_explorer/fonts_src/monogram-bitfontmaker.json",
       unicode: true,
       presets: [:ascii, :latin_ext, :cyrillic, :symbols]
     )
     otf_fnt = Citrine::Importers::FontImporter.import_font_file(
-      "examples/24_font_explorer/fonts_src/AvenuePixel-Regular.otf",
+      "examples/advanced/04_pan_unicode_font_explorer/fonts_src/AvenuePixel-Regular.otf",
       unicode: true,
       presets: [:ascii, :latin_ext]
     )

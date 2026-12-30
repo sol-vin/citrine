@@ -291,7 +291,7 @@ describe "PS2 Hardware Execution: Deep Crystal Syntax Matrix, GC Context-Waterma
 
     begin
       tc = Citrine::Spec::Ps2TestCase.new("ex19_memcard_interactive")
-      tc.target("examples/19_memory_card_save_manager/main.cr")
+      tc.target("examples/advanced/06_memory_card_save_manager/main.cr")
       tc.boot_screen = false
       tc.with_memcard(mc_path)
 
@@ -336,7 +336,7 @@ describe "PS2 Hardware Execution: Deep Crystal Syntax Matrix, GC Context-Waterma
 
   it "boots 20_crystal_vanguard_shmup, fires SPU2 VAG twin plasma cannons, spawns Fiber waves, and detonates Nova Bomb on PS2" do
     tc = Citrine::Spec::Ps2TestCase.new("ex20_crystal_vanguard_interactive")
-    tc.target("examples/20_crystal_vanguard_shmup/main.cr")
+    tc.target("examples/advanced/08_crystal_vanguard_shmup/main.cr")
     tc.boot_screen = false
 
     tc.inject_input(15, Citrine::PadButton::Right, duration: 12)

@@ -47,10 +47,10 @@ module Citrine
           puts ""
           puts "Examples:"
           puts "  citrine run"
-          puts "  citrine run examples/01_hello_world/main.cr"
-          puts "  citrine run examples/05_rng_logo_stress/main.cr --batch"
-          puts "  citrine run examples/08_controller_tester/main.cr"
-          puts "  citrine run examples/10_cd_player/main.cr"
+          puts "  citrine run examples/basic/01_the_program/main.cr --batch"
+          puts "  citrine run examples/advanced/05_dualshock2_diagnostic_suite/main.cr"
+          puts "  citrine run examples/advanced/08_crystal_vanguard_shmup/main.cr"
+          puts "  citrine run examples/advanced/01_optical_music_player/main.cr"
           exit(1)
         end
 
@@ -66,10 +66,10 @@ module Citrine
           puts ""
           puts "Examples:"
           puts "  citrine run"
-          puts "  citrine run examples/01_hello_world/main.cr"
-          puts "  citrine run examples/05_rng_logo_stress/main.cr --batch"
-          puts "  citrine run examples/08_controller_tester/main.cr"
-          puts "  citrine run examples/10_cd_player/main.cr"
+          puts "  citrine run examples/basic/01_the_program/main.cr --batch"
+          puts "  citrine run examples/advanced/05_dualshock2_diagnostic_suite/main.cr"
+          puts "  citrine run examples/advanced/08_crystal_vanguard_shmup/main.cr"
+          puts "  citrine run examples/advanced/01_optical_music_player/main.cr"
           exit(1)
         end
 

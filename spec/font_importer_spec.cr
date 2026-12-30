@@ -199,7 +199,7 @@ describe Citrine::Importers::FontImporter do
   end
 
   it "detects native pixel-font point sizes, applies per-face FallbackFontSpec chains, normalizes NFC & Shift-JIS wave-dash aliases, and trims dead top rows" do
-    fonts_dir = "examples/10_cd_player/assets/fonts"
+    fonts_dir = "examples/advanced/01_optical_music_player/assets/fonts"
     m3x6_path = File.join(fonts_dir, "m3x6.ttf")
     boutique_path = File.join(fonts_dir, "BoutiqueBitmap9x9.ttf")
     ark_path = File.join(fonts_dir, "ark-pixel-10px-monospaced-latin.ttf")

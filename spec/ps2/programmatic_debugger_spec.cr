@@ -6,7 +6,7 @@ require "../../src/citrine/iso/elf_builder"
 describe "Citrine PS2 Programmatic Debugger & Live Emulator Inspection Suite" do
   it "audits compiled PS2 ELF symbols and branch delay slots using radare2" do
     tc = Citrine::Spec::Ps2TestCase.new("r2_elf_audit_spec")
-    tc.target("examples/01_hello_world/main.cr")
+    tc.target("examples/basic/01_the_program/main.cr")
     bytes, sm = tc.compile
     bytes.size.should be > 18
 
@@ -47,7 +47,7 @@ describe "Citrine PS2 Programmatic Debugger & Live Emulator Inspection Suite" do
 
   it "validates Example 01: Hello World live SPRAM state and 60 FPS frame progress via GDB" do
     tc = Citrine::Spec::Ps2TestCase.new("gdb_hello_world_spec")
-    tc.target("examples/01_hello_world/main.cr")
+    tc.target("examples/basic/01_the_program/main.cr")
 
     # Inquire SPRAM memory:
     # 0x70000000: Canary (0xDEADBEEF)
@@ -71,7 +71,7 @@ describe "Citrine PS2 Programmatic Debugger & Live Emulator Inspection Suite" do
 
   it "injects programmatic controller actions and validates hardware state via live GDB memory inspection" do
     tc = Citrine::Spec::Ps2TestCase.new("gdb_live_action_spec")
-    tc.target("examples/10_cd_player/main.cr")
+    tc.target("examples/advanced/01_optical_music_player/main.cr")
 
     # Inject controller actions at discrete frame intervals:
     # Frame 25: DPAD Right (Switch from Track 0 to Track 1)

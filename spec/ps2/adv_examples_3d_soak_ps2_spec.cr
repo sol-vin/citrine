@@ -145,7 +145,7 @@ describe "Citrine PS2 Advanced 3D Examples Soak & 32 MB Memory Audit Suite" do
     end
     run = run_adv_example_soak(
       "cloth_3d_soak",
-      "adv_examples/02_3d_verlet_cloth_and_spheres/main.cr",
+      "examples/advanced/16_3d_verlet_cloth_and_spheres/main.cr",
       "[SOAK] INIT VerletCloth3D"
     )
     last = run.heartbeats.last
@@ -159,7 +159,7 @@ describe "Citrine PS2 Advanced 3D Examples Soak & 32 MB Memory Audit Suite" do
     end
     run = run_adv_example_soak(
       "particle_nova_soak",
-      "adv_examples/03_vu0_particle_nova/main.cr",
+      "examples/advanced/17_vu0_particle_nova/main.cr",
       "[SOAK] INIT ParticleNova3D"
     )
     drawn_vals = run.heartbeats.compact_map { |h| h.match(/DRAWN=(\d+)/).try { |m| m[1].to_i } }
@@ -172,7 +172,7 @@ describe "Citrine PS2 Advanced 3D Examples Soak & 32 MB Memory Audit Suite" do
     end
     run = run_adv_example_soak(
       "win95_pipes_soak",
-      "adv_examples/04_win95_3d_pipes/main.cr",
+      "examples/advanced/18_win95_3d_pipes/main.cr",
       "[SOAK] INIT Win95Pipes3D"
     )
     last = run.heartbeats.last

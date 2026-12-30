@@ -49,7 +49,8 @@ module Citrine
       # ### Related Guides & Source References
       # - src/citrine/compiler/macro_expander.cr
       # - src/citrine/parser/dsl_parser.cr
-      # - examples/11_macro_ecs_showcase/main.cr
+      # - examples/basic/53_macros/main.cr
+      # - examples/basic/54_macro_hooks_and_hygiene/main.cr
       #
       module METAPROGRAMMING
         # **Custom Crystal Macros**: Inlining math, coordinate clamping, and custom code generation.

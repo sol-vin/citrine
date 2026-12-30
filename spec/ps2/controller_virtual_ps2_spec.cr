@@ -54,7 +54,7 @@ describe "Citrine PS2 Virtual Controller & Button Testing Suite" do
 
   it "boots Example 08: Controller Tester and verifies virtual Cross button injection" do
     tc = Citrine::Spec::Ps2TestCase.new("08_controller_virtual_input")
-    tc.target("examples/08_controller_tester/main.cr")
+    tc.target("examples/advanced/05_dualshock2_diagnostic_suite/main.cr")
 
     # Inject Cross button at frames 10-15
     tc.inject_input(frame: 10, button: Citrine::PadButton::Cross, duration: 5)

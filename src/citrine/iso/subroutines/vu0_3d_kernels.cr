@@ -646,7 +646,15 @@ module Citrine
         emitter.mul_s(F7, F2, F20); emitter.add_s(F6, F6, F7)
         emitter.mul_s(F7, F3, F21); emitter.add_s(F6, F6, F7)
         emitter.mul_s(F6, F6, F5); emitter.cvt_w_s(F6, F6); emitter.mfc1(T2, F6)
-        emitter.addiu(T2, T2, 320)
+        emitter.ori(T4, ZERO, 320)
+        emitter.ori(T5, ZERO, 224)
+        emitter.lw(T6, MM::SPRAM_VP_ACTIVE, T0)
+        emitter.beqz(T6, "gfp_vpc_ok")
+        emitter.nop
+        emitter.lw(T4, MM::SPRAM_VP_CX, T0)
+        emitter.lw(T5, MM::SPRAM_VP_CY, T0)
+        emitter.label("gfp_vpc_ok")
+        emitter.addu(T2, T2, T4)
         emitter.sltiu(T1, T2, 632); emitter.beqz(T1, "gfp_next"); emitter.nop
         emitter.sltiu(T1, T2, 8); emitter.bnez(T1, "gfp_next"); emitter.nop
 
@@ -655,7 +663,7 @@ module Citrine
         emitter.mul_s(F7, F2, F23); emitter.add_s(F6, F6, F7)
         emitter.mul_s(F7, F3, F24); emitter.add_s(F6, F6, F7)
         emitter.mul_s(F6, F6, F5); emitter.cvt_w_s(F6, F6); emitter.mfc1(T3, F6)
-        emitter.ori(T4, ZERO, 224); emitter.subu(T3, T4, T3)
+        emitter.subu(T3, T5, T3)
         emitter.sltiu(T1, T3, 440); emitter.beqz(T1, "gfp_next"); emitter.nop
         emitter.sltiu(T1, T3, 8); emitter.bnez(T1, "gfp_next"); emitter.nop
 

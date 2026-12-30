@@ -421,6 +421,7 @@ module Citrine
         dt : Float32,
         step_height : Float32 = 0.457_f32,
         mask : UInt16 = LAYER_WORLD,
+        ignore_collider_index : Int32 = -1,
       ) : MoveResult
         return MoveResult.new(pos, vel) if !@allocated || dt <= 0.0_f32
 
@@ -444,53 +445,55 @@ module Citrine
         while pass < 3
           ci = 0
           while ci < @collider_count
-            ib = ci * COL_I32_STRIDE
-            flags = @col_i32[ib + 1]
-            if (flags & FLAG_ENABLED) != 0 && (flags & FLAG_TRIGGER) == 0
-              c_layer = @col_i32[ib + 3] & 0xFFFF
-              if (c_layer & mask_i) != 0
-                fb = ci * COL_F32_STRIDE
-                dep = depenetrate_box_vs_collider(
-                  px, py, pz, half_extents.x, half_extents.y, half_extents.z,
-                  @col_i32[ib + 0], fb
-                )
-                if dep.hit
-                  # Check stair step-up on steep horizontal walls when moving horizontally
-                  stepped = false
-                  if step_height > 0.01_f32 && dep.ny < 0.35_f32 && pass == 0
-                    # If obstacle top is within `step_height` above feet (`py - half_extents.y`), step onto it!
-                    obs_top = collider_top_y(@col_i32[ib + 0], fb)
-                    feet_y = pos.y - half_extents.y
-                    climb = obs_top - feet_y
-                    if climb > 0.005_f32 && climb <= step_height
-                      py = obs_top + half_extents.y + 0.002_f32
-                      if vy < 0.0_f32
-                        vy = 0.0_f32
+            if ci != ignore_collider_index
+              ib = ci * COL_I32_STRIDE
+              flags = @col_i32[ib + 1]
+              if (flags & FLAG_ENABLED) != 0 && (flags & FLAG_TRIGGER) == 0
+                c_layer = @col_i32[ib + 3] & 0xFFFF
+                if (c_layer & mask_i) != 0
+                  fb = ci * COL_F32_STRIDE
+                  dep = depenetrate_box_vs_collider(
+                    px, py, pz, half_extents.x, half_extents.y, half_extents.z,
+                    @col_i32[ib + 0], fb
+                  )
+                  if dep.hit
+                    # Check stair step-up on steep horizontal walls when moving horizontally
+                    stepped = false
+                    if step_height > 0.01_f32 && dep.ny < 0.35_f32 && pass == 0
+                      # If obstacle top is within `step_height` above feet (`py - half_extents.y`), step onto it!
+                      obs_top = collider_top_y(@col_i32[ib + 0], fb)
+                      feet_y = pos.y - half_extents.y
+                      climb = obs_top - feet_y
+                      if climb > 0.005_f32 && climb <= step_height
+                        py = obs_top + half_extents.y + 0.002_f32
+                        if vy < 0.0_f32
+                          vy = 0.0_f32
+                        end
+                        on_floor = true
+                        stepped = true
                       end
-                      on_floor = true
-                      stepped = true
-                    end
-                  end
-
-                  if !stepped
-                    px += dep.push_x
-                    py += dep.push_y
-                    pz += dep.push_z
-
-                    vn = vx * dep.nx + vy * dep.ny + vz * dep.nz
-                    if vn < 0.0_f32
-                      vx -= dep.nx * vn
-                      vy -= dep.ny * vn
-                      vz -= dep.nz * vn
                     end
 
-                    if dep.ny >= 0.68_f32
-                      on_floor = true
-                    elsif dep.ny > -0.68_f32
-                      hit_wall = true
-                      wnx = dep.nx
-                      wny = dep.ny
-                      wnz = dep.nz
+                    if !stepped
+                      px += dep.push_x
+                      py += dep.push_y
+                      pz += dep.push_z
+
+                      vn = vx * dep.nx + vy * dep.ny + vz * dep.nz
+                      if vn < 0.0_f32
+                        vx -= dep.nx * vn
+                        vy -= dep.ny * vn
+                        vz -= dep.nz * vn
+                      end
+
+                      if dep.ny >= 0.68_f32
+                        on_floor = true
+                      elsif dep.ny > -0.68_f32
+                        hit_wall = true
+                        wnx = dep.nx
+                        wny = dep.ny
+                        wnz = dep.nz
+                      end
                     end
                   end
                 end
@@ -545,19 +548,18 @@ module Citrine
         )
       end
 
-      # Evaluates all enabled `FLAG_TRIGGER` volumes against `pos` + `half_extents`,
-      # updating internal bitsets so `trigger_just_entered?(idx)` and `trigger_just_exited?(idx)` can be polled.
-      def step_triggers(pos : Vector3, half_extents : Vector3, mask : UInt16 = 0xFFFF_u16) : Nil
-        return unless @allocated
-        4.times do |w_i|
-          @prev_trig_bits[w_i] = @curr_trig_bits[w_i]
-          @curr_trig_bits[w_i] = 0_u32
-        end
-
+      # Evaluates a single 32-collider slice (`word_idx` in `0..3` -> colliders `word_idx*32 .. word_idx*32 + 31`)
+      # of `FLAG_TRIGGER` volumes against `pos` + `half_extents` without mutating world-global trigger state,
+      # allowing multiple split-screen `FPSController3D` instances to track independent trigger bitsets with 0 allocations.
+      def evaluate_triggers_word(word_idx : Int32, pos : Vector3, half_extents : Vector3, mask : UInt16 = 0xFFFF_u16) : UInt32
+        return 0_u32 if !@allocated || word_idx < 0 || word_idx >= 4
+        start_ci = word_idx << 5
+        return 0_u32 if start_ci >= @collider_count
+        end_ci = Math.min(start_ci + 32, Math.min(@collider_count, 128))
         mask_i = mask.to_i32
-        limit = Math.min(@collider_count, 128)
-        ci = 0
-        while ci < limit
+        bits = 0_u32
+        ci = start_ci
+        while ci < end_ci
           ib = ci * COL_I32_STRIDE
           flags = @col_i32[ib + 1]
           if (flags & FLAG_ENABLED) != 0 && (flags & FLAG_TRIGGER) != 0
@@ -569,13 +571,52 @@ module Citrine
                 @col_i32[ib + 0], fb
               )
               if dep.hit
-                word = ci >> 5
-                bit = 1_u32 << (ci & 31)
-                @curr_trig_bits[word] = @curr_trig_bits[word] | bit
+                bits = bits | (1_u32 << (ci & 31))
               end
             end
           end
           ci += 1
+        end
+        bits
+      end
+
+      # Checks whether a solid obstruction blocks `pos` + `half_extents` (e.g. ceiling clearance before standing up from crouch).
+      def overlaps_solid_box?(
+        pos : Vector3,
+        half_extents : Vector3,
+        mask : UInt16 = LAYER_WORLD,
+        ignore_collider_index : Int32 = -1,
+      ) : Bool
+        return false unless @allocated
+        mask_i = mask.to_i32
+        ci = 0
+        while ci < @collider_count
+          if ci != ignore_collider_index
+            ib = ci * COL_I32_STRIDE
+            flags = @col_i32[ib + 1]
+            if (flags & FLAG_ENABLED) != 0 && (flags & FLAG_TRIGGER) == 0
+              c_layer = @col_i32[ib + 3] & 0xFFFF
+              if (c_layer & mask_i) != 0
+                dep = depenetrate_box_vs_collider(
+                  pos.x, pos.y, pos.z, half_extents.x, half_extents.y, half_extents.z,
+                  @col_i32[ib + 0], ci * COL_F32_STRIDE
+                )
+                return true if dep.hit
+              end
+            end
+          end
+          ci += 1
+        end
+        false
+      end
+
+      # Evaluates all enabled `FLAG_TRIGGER` volumes against `pos` + `half_extents`,
+      # updating internal bitsets so `trigger_just_entered?(idx)` and `trigger_just_exited?(idx)` can be polled.
+      def step_triggers(pos : Vector3, half_extents : Vector3, mask : UInt16 = 0xFFFF_u16) : Nil
+        return unless @allocated
+        4.times do |w_i|
+          @prev_trig_bits[w_i] = @curr_trig_bits[w_i]
+          @curr_trig_bits[w_i] = evaluate_triggers_word(w_i, pos, half_extents, mask)
         end
         nil
       end
@@ -664,6 +705,7 @@ module Citrine
         max_dist : Float32 = 2.1_f32,
         mask : UInt16 = LAYER_INTERACT,
         include_triggers : Bool = true,
+        ignore_collider_index : Int32 = -1,
       ) : CastHit
         return CastHit.new if !@allocated || max_dist <= 0.0_f32
 
@@ -679,27 +721,29 @@ module Citrine
 
         ci = 0
         while ci < @collider_count
-          ib = ci * COL_I32_STRIDE
-          flags = @col_i32[ib + 1]
-          if (flags & FLAG_ENABLED) != 0 && (include_triggers || (flags & FLAG_TRIGGER) == 0)
-            c_layer = @col_i32[ib + 3] & 0xFFFF
-            if (c_layer & mask_i) != 0
-              fb = ci * COL_F32_STRIDE
-              kind = @col_i32[ib + 0]
-              hit_t = cast_ray_expanded_collider(origin.x, origin.y, origin.z, dx, dy, dz, rad, max_dist, kind, fb)
-              if hit_t >= 0.0_f32 && hit_t < best.distance
-                hx = origin.x + dx * hit_t
-                hy = origin.y + dy * hit_t
-                hz = origin.z + dz * hit_t
-                best = CastHit.new(
-                  hit: true,
-                  distance: hit_t,
-                  point: Vector3.new(hx, hy, hz),
-                  normal: Vector3.new(-dx, -dy, -dz),
-                  user_id: @col_i32[ib + 2],
-                  tag_hash: @col_i32[ib + 4].to_u32,
-                  collider_index: ci
-                )
+          if ci != ignore_collider_index
+            ib = ci * COL_I32_STRIDE
+            flags = @col_i32[ib + 1]
+            if (flags & FLAG_ENABLED) != 0 && (include_triggers || (flags & FLAG_TRIGGER) == 0)
+              c_layer = @col_i32[ib + 3] & 0xFFFF
+              if (c_layer & mask_i) != 0
+                fb = ci * COL_F32_STRIDE
+                kind = @col_i32[ib + 0]
+                hit_t = cast_ray_expanded_collider(origin.x, origin.y, origin.z, dx, dy, dz, rad, max_dist, kind, fb)
+                if hit_t >= 0.0_f32 && hit_t < best.distance
+                  hx = origin.x + dx * hit_t
+                  hy = origin.y + dy * hit_t
+                  hz = origin.z + dz * hit_t
+                  best = CastHit.new(
+                    hit: true,
+                    distance: hit_t,
+                    point: Vector3.new(hx, hy, hz),
+                    normal: Vector3.new(-dx, -dy, -dz),
+                    user_id: @col_i32[ib + 2],
+                    tag_hash: @col_i32[ib + 4].to_u32,
+                    collider_index: ci
+                  )
+                end
               end
             end
           end

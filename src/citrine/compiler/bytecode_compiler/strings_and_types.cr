@@ -606,7 +606,11 @@ module Citrine
       when Crystal::BoolLiteral
         ConstValue.new(ConstType::Bool, int_val: ast_node.value ? 1 : 0)
       when Crystal::Path
-        resolve_constant_path(ast_node)
+        begin
+          resolve_constant_path(ast_node)
+        rescue CompileError
+          nil
+        end
       when Crystal::Expressions
         return eval_constant_ast(ast_node.expressions.first, depth + 1) if ast_node.expressions.size == 1
         nil
@@ -638,6 +642,22 @@ module Citrine
             )
           end
         end
+
+        if (ast_node.obj.to_s == "Math" || ast_node.obj.to_s == "Citrine::Math") && ast_node.args.size == 1
+          if (arg_cv = eval_constant_ast(ast_node.args[0], depth + 1)) && (arg_cv.type == ConstType::Float32 || arg_cv.type == ConstType::Int32)
+            af = arg_cv.type == ConstType::Float32 ? arg_cv.float_val : arg_cv.int_val.to_f32
+            case ast_node.name
+            when "cos"  then return ConstValue.new(ConstType::Float32, float_val: ::Math.cos(af).to_f32)
+            when "sin"  then return ConstValue.new(ConstType::Float32, float_val: ::Math.sin(af).to_f32)
+            when "tan"  then return ConstValue.new(ConstType::Float32, float_val: ::Math.tan(af).to_f32)
+            when "sqrt" then return ConstValue.new(ConstType::Float32, float_val: af >= 0.0_f32 ? ::Math.sqrt(af).to_f32 : 0.0_f32)
+            when "abs"  then return ConstValue.new(ConstType::Float32, float_val: af.abs)
+            end
+          end
+          return nil
+        end
+
+        return nil unless ["-", "+", "~", "to_f32", "to_f", "to_i32", "to_i", "*", "/", "//", "%", "<<", ">>", "&", "|", "^"].includes?(ast_node.name)
 
         obj = ast_node.obj
         return nil unless obj

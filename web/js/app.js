@@ -159,6 +159,7 @@ const state = {
   filesInlinePrompt: null, // null | { mode: 'new-file' | 'new-folder' | 'rename', targetPath?: string, defaultVal: string }
   loadNewBlankOpen: false,
   lastIsoResult: null,
+  examplesCategory: 'basic',
   examplesTier: 'ALL',
   examplesQuery: '',
   cc0Category: 'ALL',
@@ -256,6 +257,17 @@ const el = {
   cc0CatBar: document.getElementById('cc0-cat-bar'),
   cc0Search: document.getElementById('cc0-search-input'),
   cc0Grid: document.getElementById('cc0-catalog-grid'),
+
+  examplesModal: document.getElementById('examples-modal-overlay'),
+  examplesClose: document.getElementById('examples-modal-close'),
+  examplesTabBasic: document.getElementById('examples-tab-basic'),
+  examplesTabAdvanced: document.getElementById('examples-tab-advanced'),
+  examplesCntBasic: document.getElementById('examples-cnt-basic'),
+  examplesCntAdvanced: document.getElementById('examples-cnt-advanced'),
+  examplesSearch: document.getElementById('examples-search-input'),
+  examplesResultSummary: document.getElementById('examples-result-summary'),
+  examplesGroupBar: document.getElementById('examples-group-bar'),
+  examplesContent: document.getElementById('examples-modal-content'),
 };
 
 function escHtml(s) {
@@ -876,7 +888,7 @@ function getOptionalExtrasInfo() {
   if (!ex || !Array.isArray(ex.optionalAssets) || ex.optionalAssets.length === 0) return null;
   const extraBytes = ex.optionalAssets.reduce((acc, a) => acc + (a.size || 0), 0);
   const label =
-    ex.id === '10_cd_player'
+    ex.id === 'advanced/01_optical_music_player'
       ? `+ Full Album (${formatBytes(extraBytes)})`
       : `+ ${ex.optionalAssets.length} Extra Assets (${formatBytes(extraBytes)})`;
   return {
@@ -1330,31 +1342,250 @@ async function renameSourceFile(oldPath, newPath) {
 }
 
 // -----------------------------------------------------------------------------
-// 8. Tab 6 (`Load`): Examples Browser, GitHub Repo Pull, Upload .ZIP & Blank
+// 8. Tab 6 (`Load`) & Sectioned `Open Example` Modal (`Basic` vs `Advanced`)
 // -----------------------------------------------------------------------------
+function getBasicExamplesCount() {
+  return CITRINE_EXAMPLES.filter((e) => e.category === 'basic').length;
+}
+
+function getAdvancedExamplesCount() {
+  return CITRINE_EXAMPLES.filter((e) => e.category === 'advanced').length;
+}
+
+function openExamplesModal(initialCategory = null) {
+  if (!el.examplesModal) return;
+  if (initialCategory === 'basic' || initialCategory === 'advanced') {
+    if (state.examplesCategory !== initialCategory) {
+      state.examplesCategory = initialCategory;
+      state.examplesTier = 'ALL';
+    }
+  } else if (state.project && state.project.exampleId) {
+    const curEx = CITRINE_EXAMPLES.find((e) => e.id === state.project.exampleId);
+    if (curEx && (curEx.category === 'basic' || curEx.category === 'advanced') && !state.examplesQuery) {
+      if (state.examplesCategory !== curEx.category) {
+        state.examplesCategory = curEx.category;
+        state.examplesTier = 'ALL';
+      }
+    }
+  }
+  if (el.examplesSearch && el.examplesSearch.value !== state.examplesQuery) {
+    el.examplesSearch.value = state.examplesQuery;
+  }
+  renderExamplesModal();
+  el.examplesModal.classList.remove('hidden');
+  if (el.examplesSearch) {
+    setTimeout(() => el.examplesSearch.focus(), 10);
+  }
+}
+
+function closeExamplesModal() {
+  if (el.examplesModal) {
+    el.examplesModal.classList.add('hidden');
+  }
+}
+
+function matchesExampleSearch(ex, queryLower) {
+  if (!queryLower) return true;
+  return (
+    ex.id.toLowerCase().includes(queryLower) ||
+    ex.title.toLowerCase().includes(queryLower) ||
+    ex.summary.toLowerCase().includes(queryLower) ||
+    ex.tier.toLowerCase().includes(queryLower) ||
+    (ex.badge && ex.badge.toLowerCase().includes(queryLower))
+  );
+}
+
+function renderExamplesModal() {
+  if (!el.examplesModal || !el.examplesContent || !el.examplesGroupBar) return;
+
+  const q = (state.examplesQuery || '').trim().toLowerCase();
+  const basicAll = CITRINE_EXAMPLES.filter((e) => e.category === 'basic');
+  const advAll = CITRINE_EXAMPLES.filter((e) => e.category === 'advanced');
+  const basicMatches = basicAll.filter((e) => matchesExampleSearch(e, q));
+  const advMatches = advAll.filter((e) => matchesExampleSearch(e, q));
+
+  if (el.examplesCntBasic) el.examplesCntBasic.textContent = String(basicMatches.length);
+  if (el.examplesCntAdvanced) el.examplesCntAdvanced.textContent = String(advMatches.length);
+
+  if (el.examplesTabBasic) {
+    const isB = state.examplesCategory === 'basic';
+    el.examplesTabBasic.classList.toggle('active', isB);
+    el.examplesTabBasic.setAttribute('aria-selected', isB ? 'true' : 'false');
+  }
+  if (el.examplesTabAdvanced) {
+    const isA = state.examplesCategory === 'advanced';
+    el.examplesTabAdvanced.classList.toggle('active', isA);
+    el.examplesTabAdvanced.setAttribute('aria-selected', isA ? 'true' : 'false');
+  }
+
+  const activeCategoryPool = state.examplesCategory === 'advanced' ? advAll : basicAll;
+  const categoryTiers = ['ALL', ...Array.from(new Set(activeCategoryPool.map((e) => e.tier)))];
+  if (!categoryTiers.includes(state.examplesTier)) {
+    state.examplesTier = 'ALL';
+  }
+
+  const allLabel =
+    state.examplesCategory === 'basic'
+      ? `All Chapters (${basicMatches.length})`
+      : `All Showcases (${advMatches.length})`;
+
+  el.examplesGroupBar.innerHTML = categoryTiers
+    .map((t) => {
+      const cnt =
+        t === 'ALL'
+          ? (state.examplesCategory === 'advanced' ? advMatches.length : basicMatches.length)
+          : activeCategoryPool.filter((e) => e.tier === t && matchesExampleSearch(e, q)).length;
+      const lbl = t === 'ALL' ? allLabel : `${t} (${cnt})`;
+      return `<button type="button" class="export-btn mini-btn ${state.examplesTier === t ? 'active' : ''}" data-ex-modal-tier="${escHtml(t)}">${escHtml(lbl)}</button>`;
+    })
+    .join('');
+
+  el.examplesGroupBar.querySelectorAll('[data-ex-modal-tier]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.examplesTier = btn.dataset.exModalTier;
+      renderExamplesModal();
+    });
+  });
+
+  const filtered = activeCategoryPool.filter((ex) => {
+    if (state.examplesTier !== 'ALL' && ex.tier !== state.examplesTier) return false;
+    return matchesExampleSearch(ex, q);
+  });
+
+  if (el.examplesResultSummary) {
+    const secName =
+      state.examplesCategory === 'basic'
+        ? 'Crystal 1.22 Book Order • Debug Terminal Output'
+        : 'PS2 Functional Apps, Games & Hardware Showcases';
+    el.examplesResultSummary.textContent = `${filtered.length} shown • ${secName}`;
+  }
+
+  if (filtered.length === 0) {
+    const otherCat = state.examplesCategory === 'basic' ? 'advanced' : 'basic';
+    const otherCnt = otherCat === 'basic' ? basicMatches.length : advMatches.length;
+    el.examplesContent.innerHTML = `
+      <div class="wb-loading">
+        No matching ${escHtml(state.examplesCategory)} examples for <code>${escHtml(state.examplesQuery)}</code>.
+        ${
+          otherCnt > 0
+            ? ` Found <strong>${otherCnt}</strong> match(es) in <button type="button" class="export-btn mini-btn mini-btn-accent" id="btn-switch-other-cat">${otherCat === 'basic' ? 'Basic Examples' : 'Advanced Examples'}</button>.`
+            : ''
+        }
+      </div>
+    `;
+    const swBtn = el.examplesContent.querySelector('#btn-switch-other-cat');
+    if (swBtn) {
+      swBtn.addEventListener('click', () => {
+        state.examplesCategory = otherCat;
+        state.examplesTier = 'ALL';
+        renderExamplesModal();
+      });
+    }
+    return;
+  }
+
+  // Group filtered cards cleanly under their chapter / subsystem tier headings
+  const grouped = new Map();
+  for (const ex of filtered) {
+    if (!grouped.has(ex.tier)) grouped.set(ex.tier, []);
+    grouped.get(ex.tier).push(ex);
+  }
+
+  const sectionsHtml = [];
+  for (const [tierTitle, items] of grouped.entries()) {
+    const cardsHtml = items
+      .map((ex) => {
+        const binBytes = (ex.binaryAssets || []).reduce((s, a) => s + (a.size || 0), 0);
+        const isCurrent = Boolean(state.project && state.project.exampleId === ex.id);
+        const srcFilesCount = Object.keys(ex.files).length;
+        const zeroBinTag = ex.category === 'basic' ? 'Debug puts' : 'GS 60 FPS';
+        const metaText = `${srcFilesCount} .cr • ${binBytes > 0 ? formatBytes(binBytes) : zeroBinTag}${ex.usesMacroTools ? ' • Packer' : ''}`;
+        return `
+          <div class="example-card ${isCurrent ? 'is-active' : ''}" data-example-card="${escHtml(ex.id)}">
+            <div>
+              <div class="example-card-top">
+                <span>${escHtml(ex.title)}</span>
+                <span class="wb-badge" title="${escHtml(ex.tier)}">${escHtml(ex.badge || ex.tier)}</span>
+              </div>
+              <p class="example-card-desc" style="margin-top:0.25rem">${escHtml(ex.summary)}</p>
+            </div>
+            <div class="example-card-foot">
+              <span title="${escHtml(metaText)}">${escHtml(metaText)}</span>
+              <button type="button" class="export-btn mini-btn ${isCurrent ? '' : 'mini-btn-accent'} icon-btn" data-open-example="${escHtml(ex.id)}" title="${isCurrent ? 'Reset & reload fresh copy of this example' : `Load ${escHtml(ex.title)} into workspace`}">
+                <i class="fa-solid ${isCurrent ? 'fa-rotate-right' : 'fa-folder-open'}"></i>
+                <span>${isCurrent ? 'Reload' : 'Load Example'}</span>
+              </button>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    sectionsHtml.push(`
+      <section class="examples-chapter-section">
+        <div class="examples-chapter-head">
+          <span>${escHtml(tierTitle)}</span>
+          <span class="wb-badge">${items.length} example${items.length === 1 ? '' : 's'}</span>
+        </div>
+        <div class="examples-modal-grid">${cardsHtml}</div>
+      </section>
+    `);
+  }
+
+  el.examplesContent.innerHTML = sectionsHtml.join('');
+
+  el.examplesContent.querySelectorAll('[data-open-example]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const ok = await loadExampleIntoWorkspace(btn.dataset.openExample);
+      if (ok) {
+        closeExamplesModal();
+      }
+    });
+  });
+}
+
 function renderLoadTabShell() {
   if (!el.panelLoad) return;
   const focusIcon = getRightFocusIconClass();
   const savedPat = getSavedGitHubToken();
+  const basicCnt = getBasicExamplesCount();
+  const advCnt = getAdvancedExamplesCount();
+  const totalCnt = CITRINE_EXAMPLES.length;
+
   el.panelLoad.innerHTML = `
     <div class="load-shell">
       <div class="subtab-bar">
-        <div id="load-tier-bar" class="subtab-bar-group" role="tablist"></div>
         <div class="subtab-bar-group">
-          <input id="load-search-input" type="text" class="compact-search" placeholder="Search 24 examples…" autocomplete="off" />
+          <span class="wb-meta"><i class="fa-solid fa-folder-tree"></i> Workspace Source &amp; Project Loader</span>
+        </div>
+        <div class="subtab-bar-group">
           <button type="button" class="export-btn mini-btn icon-btn" data-focus-tab="load" title="Toggle Load Tab Focus Mode (Esc to exit)">
             <i class="${escHtml(focusIcon)}"></i>
           </button>
         </div>
       </div>
 
+      <div id="load-current-workspace-card" class="load-current-card"></div>
+      <div id="load-github-active-bar" class="load-github-active-bar hidden"></div>
+
       <div class="load-actions-strip">
+        <div class="load-action-card load-action-featured">
+          <div class="load-action-text">
+            <strong>Open Example</strong>
+            <span title="Browse ${basicCnt} Basic Crystal 1.22 language examples and ${advCnt} Advanced PS2 apps &amp; 3D showcases">${totalCnt} Basic &amp; Advanced PS2 examples</span>
+          </div>
+          <button type="button" id="btn-load-open-example-modal" class="export-btn mini-btn export-btn-primary icon-btn" title="Open the sectioned Basic &amp; Advanced Examples Catalog modal">
+            <i class="fa-solid fa-book-open"></i>
+            <span>Open Example</span>
+          </button>
+        </div>
+
         <div class="load-action-card">
           <div class="load-action-text">
             <strong>Pull from GitHub</strong>
             <span title="Pull any public or private Citrine PS2 repository directly from GitHub">Load <code>owner/repo</code> or URL</span>
           </div>
-          <button type="button" id="btn-load-github-toggle" class="export-btn mini-btn export-btn-primary icon-btn" title="Point Citrine Studio at a GitHub repository and pull its source &amp; assets">
+          <button type="button" id="btn-load-github-toggle" class="export-btn mini-btn icon-btn" title="Point Citrine Studio at a GitHub repository and pull its source &amp; assets">
             <i class="fa-brands fa-github"></i>
             <span>GitHub Repo</span>
           </button>
@@ -1433,8 +1664,6 @@ function renderLoadTabShell() {
         <div id="load-github-error" class="load-github-error hidden" role="alert"></div>
       </form>
 
-      <div id="load-github-active-bar" class="load-github-active-bar hidden"></div>
-
       <form id="load-blank-form" class="subtab-bar hidden" style="border-bottom-style:dashed">
         <span class="wb-meta">Project Title:</span>
         <input id="load-blank-name-input" type="text" class="compact-search" style="flex:1" value="My PlayStation 2 Game" autocomplete="off" />
@@ -1442,11 +1671,51 @@ function renderLoadTabShell() {
         <button type="button" id="load-blank-cancel" class="export-btn mini-btn">Cancel</button>
       </form>
 
-      <div class="load-examples-scroll">
-        <div id="load-examples-grid" class="load-grid"></div>
+      <div class="load-catalog-glance">
+        <div class="load-glance-box">
+          <div>
+            <div class="load-glance-head">
+              <span><i class="fa-solid fa-gem"></i> Basic Examples</span>
+              <span class="wb-badge">${basicCnt} Chapters 1–9</span>
+            </div>
+            <p class="load-glance-desc" style="margin-top:0.22rem">One Crystal 1.22 language feature per example in official book order with debug terminal <code>puts</code> output.</p>
+          </div>
+          <div>
+            <button type="button" id="btn-load-browse-basic" class="export-btn mini-btn mini-btn-accent icon-btn">
+              <i class="fa-solid fa-list-ol"></i>
+              <span>Browse Basic (${basicCnt})</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="load-glance-box">
+          <div>
+            <div class="load-glance-head">
+              <span><i class="fa-solid fa-gamepad"></i> Advanced Examples</span>
+              <span class="wb-badge">${advCnt} PS2 Showcases</span>
+            </div>
+            <p class="load-glance-desc" style="margin-top:0.22rem">Optical Music &amp; DVD Video players, 3D Model &amp; Font Explorers, Arcade Shmup, VU0 physics &amp; <code>COV1</code> overlays.</p>
+          </div>
+          <div>
+            <button type="button" id="btn-load-browse-advanced" class="export-btn mini-btn mini-btn-accent icon-btn">
+              <i class="fa-solid fa-rocket"></i>
+              <span>Browse Advanced (${advCnt})</span>
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   `;
+
+  el.panelLoad.querySelector('#btn-load-open-example-modal').addEventListener('click', () => {
+    openExamplesModal(null);
+  });
+  el.panelLoad.querySelector('#btn-load-browse-basic').addEventListener('click', () => {
+    openExamplesModal('basic');
+  });
+  el.panelLoad.querySelector('#btn-load-browse-advanced').addEventListener('click', () => {
+    openExamplesModal('advanced');
+  });
 
   el.panelLoad.querySelector('#btn-load-upload-zip').addEventListener('click', () => {
     el.inpUploadZip.click();
@@ -1534,21 +1803,53 @@ function renderLoadTabShell() {
     await loadNewBlankWorkspace(title);
   });
 
-  const searchInput = el.panelLoad.querySelector('#load-search-input');
-  searchInput.addEventListener('input', () => {
-    state.examplesQuery = searchInput.value;
-    renderLoadTabExamples();
-  });
-
   renderLoadTabExamples();
 }
 
 function renderLoadTabExamples() {
   if (!el.panelLoad) return;
-  const tierBar = el.panelLoad.querySelector('#load-tier-bar');
-  const grid = el.panelLoad.querySelector('#load-examples-grid');
   const activeGhBar = el.panelLoad.querySelector('#load-github-active-bar');
-  if (!tierBar || !grid) return;
+  const currentCard = el.panelLoad.querySelector('#load-current-workspace-card');
+
+  if (currentCard) {
+    const proj = state.project;
+    if (proj) {
+      const activeEx = proj.exampleId ? CITRINE_EXAMPLES.find((e) => e.id === proj.exampleId) : null;
+      const srcCnt = Object.keys(proj.textFiles || {}).length;
+      const binCnt = Object.keys(proj.binaryFiles || {}).length;
+      const catBadge = activeEx
+        ? `${activeEx.category === 'basic' ? 'Basic' : 'Advanced'} • ${activeEx.tier}`
+        : proj.githubSource
+          ? 'GitHub Repository'
+          : proj.localDiskMounted
+            ? 'Local Disk Workspace'
+            : 'Custom Workspace';
+      currentCard.innerHTML = `
+        <div class="load-current-meta">
+          <div class="load-current-title-row">
+            <strong>Active: ${escHtml(proj.name)}</strong>
+            <span class="wb-badge">${escHtml(catBadge)}</span>
+          </div>
+          <span class="wb-meta">${srcCnt} source/text file(s) • ${binCnt} binary asset(s) • Entry: <code>${escHtml(proj.entry || 'main.cr')}</code></span>
+        </div>
+        <div class="subtab-bar-group">
+          ${
+            activeEx
+              ? `<button type="button" id="btn-load-reload-active-ex" class="export-btn mini-btn icon-btn" title="Reset &amp; reload a clean copy of ${escHtml(activeEx.title)}"><i class="fa-solid fa-rotate-right"></i><span>Reset Example</span></button>`
+              : ''
+          }
+        </div>
+      `;
+      const relBtn = currentCard.querySelector('#btn-load-reload-active-ex');
+      if (relBtn && activeEx) {
+        relBtn.addEventListener('click', async () => {
+          await loadExampleIntoWorkspace(activeEx.id);
+        });
+      }
+    } else {
+      currentCard.innerHTML = '<span class="wb-meta">Initializing workspace…</span>';
+    }
+  }
 
   if (activeGhBar) {
     const gh = state.project && state.project.githubSource;
@@ -1596,63 +1897,9 @@ function renderLoadTabExamples() {
     }
   }
 
-  const tiers = ['ALL', ...Array.from(new Set(CITRINE_EXAMPLES.map((e) => e.tier)))];
-  tierBar.innerHTML = tiers
-    .map(
-      (t) =>
-        `<button type="button" class="export-btn mini-btn ${state.examplesTier === t ? 'active' : ''}" data-ex-tier="${escHtml(t)}">${escHtml(t === 'ALL' ? 'All (24)' : t)}</button>`
-    )
-    .join('');
-  tierBar.querySelectorAll('[data-ex-tier]').forEach((b) => {
-    b.addEventListener('click', () => {
-      state.examplesTier = b.dataset.exTier;
-      renderLoadTabExamples();
-    });
-  });
-
-  const q = state.examplesQuery.trim().toLowerCase();
-  const filtered = CITRINE_EXAMPLES.filter((e) => {
-    if (state.examplesTier !== 'ALL' && e.tier !== state.examplesTier) return false;
-    if (!q) return true;
-    return (
-      e.id.toLowerCase().includes(q) ||
-      e.title.toLowerCase().includes(q) ||
-      e.summary.toLowerCase().includes(q) ||
-      e.tier.toLowerCase().includes(q)
-    );
-  });
-
-  grid.innerHTML = filtered
-    .map((ex) => {
-      const binBytes = (ex.binaryAssets || []).reduce((s, a) => s + (a.size || 0), 0);
-      const isCurrent = Boolean(state.project && state.project.exampleId === ex.id);
-      const metaText = `${Object.keys(ex.files).length} .cr${binBytes > 0 ? ` • ${formatBytes(binBytes)}` : ' • Instant'}${ex.usesMacroTools ? ' • Asset Packer' : ''}`;
-      return `
-        <div class="example-card ${isCurrent ? 'is-active' : ''}">
-          <div>
-            <div class="example-card-top">
-              <span>${escHtml(ex.title)}</span>
-              <span class="wb-badge">${escHtml(ex.tier)}</span>
-            </div>
-            <p class="example-card-desc" style="margin-top:0.25rem">${escHtml(ex.summary)}</p>
-          </div>
-          <div class="example-card-foot">
-            <span title="${escHtml(metaText)}">${escHtml(metaText)}</span>
-            <button type="button" class="export-btn mini-btn ${isCurrent ? '' : 'mini-btn-accent'} icon-btn" data-open-example="${escHtml(ex.id)}" title="${isCurrent ? 'Reset & reload fresh copy of this example' : `Load ${escHtml(ex.title)} into workspace`}">
-              <i class="fa-solid ${isCurrent ? 'fa-rotate-right' : 'fa-folder-open'}"></i>
-              <span>${isCurrent ? 'Reload' : 'Load'}</span>
-            </button>
-          </div>
-        </div>
-      `;
-    })
-    .join('');
-
-  grid.querySelectorAll('[data-open-example]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      await loadExampleIntoWorkspace(btn.dataset.openExample);
-    });
-  });
+  if (el.examplesModal && !el.examplesModal.classList.contains('hidden')) {
+    renderExamplesModal();
+  }
 }
 
 // -----------------------------------------------------------------------------
@@ -1950,7 +2197,7 @@ async function mountOptionalExampleAssets() {
     proj.binaryFiles[asset.path] = { size: asset.size, url: asset.url, sha: asset.sha };
   }
 
-  if (ex.id === '23_model_viewer' && proj.textFiles['main.cr']) {
+  if (ex.id === 'advanced/03_multi_format_model_viewer' && proj.textFiles['main.cr']) {
     const extraLines = [
       'add_model "models_src/obj/sword_shield_gold.obj", "Royal Sword & Shield", "Weapons & Gear", "KayKit • CC0"',
       'add_model "models_src/fbx/barrel_large_decorated.fbx", "Ironbound Oak Barrel", "Dungeon Props", "KayKit • CC0"',
@@ -1962,7 +2209,7 @@ async function mountOptionalExampleAssets() {
       `${extraLines}\nbuild_model_disc!`
     );
     if (state.activeFile === 'main.cr') setEditorDocument('main.cr', proj.textFiles['main.cr']);
-  } else if (ex.id === '24_font_explorer' && proj.textFiles['main.cr']) {
+  } else if (ex.id === 'advanced/04_pan_unicode_font_explorer' && proj.textFiles['main.cr']) {
     const extraFonts = [
       'add_font "fonts_src/AvenuePixel-Regular.otf", "Avenue Pixel", "PostScript CFF (.otf)", "OFL-1.1"',
       'add_font "fonts_src/Abstractus.woff", "Abstractus", "WOFF 1.0 WebFonts", "OFL-1.1"',
@@ -2720,6 +2967,34 @@ function wireUiEvents() {
     renderCc0Modal();
   });
 
+  // Sectioned Examples Catalog Modal (`Load -> Open Example`)
+  if (el.examplesModal) {
+    el.examplesClose.addEventListener('click', () => closeExamplesModal());
+    el.examplesModal.addEventListener('click', (e) => {
+      if (e.target === el.examplesModal) closeExamplesModal();
+    });
+    if (el.examplesTabBasic) {
+      el.examplesTabBasic.addEventListener('click', () => {
+        state.examplesCategory = 'basic';
+        state.examplesTier = 'ALL';
+        renderExamplesModal();
+      });
+    }
+    if (el.examplesTabAdvanced) {
+      el.examplesTabAdvanced.addEventListener('click', () => {
+        state.examplesCategory = 'advanced';
+        state.examplesTier = 'ALL';
+        renderExamplesModal();
+      });
+    }
+    if (el.examplesSearch) {
+      el.examplesSearch.addEventListener('input', () => {
+        state.examplesQuery = el.examplesSearch.value;
+        renderExamplesModal();
+      });
+    }
+  }
+
   // Split Gutter Drag Resizer (double-click resets 48fr/52fr)
   let gutterDragging = false;
   el.splitGutter.addEventListener('pointerdown', (e) => {
@@ -2845,11 +3120,13 @@ function wireUiEvents() {
       const anyModalOpen =
         !el.compilerLogModal.classList.contains('hidden') ||
         !el.settingsModal.classList.contains('hidden') ||
-        !el.cc0Modal.classList.contains('hidden');
+        !el.cc0Modal.classList.contains('hidden') ||
+        (el.examplesModal && !el.examplesModal.classList.contains('hidden'));
       if (anyModalOpen) {
         el.compilerLogModal.classList.add('hidden');
         el.settingsModal.classList.add('hidden');
         el.cc0Modal.classList.add('hidden');
+        closeExamplesModal();
         disarmCleanResetButton();
       } else if (state.focusMode !== 'none') {
         setFocusMode('none');
@@ -2920,7 +3197,7 @@ async function bootStudioUi() {
       }
     } catch (_) {}
 
-    // 4. Default to `01_hello_world`
+    // 4. Default to `basic/01_the_program` (CITRINE_EXAMPLES[0])
     await activateProject(createProjectFromExample(CITRINE_EXAMPLES[0]));
   } finally {
     state.uiBooted = true;
@@ -3010,7 +3287,22 @@ window.__citrineStudio = {
       sampleTokens: tokenSpans.slice(0, 24),
     };
   },
-  loadExample: (id) => loadExampleIntoWorkspace(id),
+  loadExample: (id) => {
+    const found =
+      CITRINE_EXAMPLES.find((e) => e.id === id || e.slug === id) || null;
+    return loadExampleIntoWorkspace(found ? found.id : id);
+  },
+  openExamplesModal: (cat = null) => openExamplesModal(cat),
+  closeExamplesModal: () => closeExamplesModal(),
+  getExamplesModalState: () => ({
+    open: Boolean(el.examplesModal && !el.examplesModal.classList.contains('hidden')),
+    category: state.examplesCategory,
+    tier: state.examplesTier,
+    query: state.examplesQuery,
+    basicCount: getBasicExamplesCount(),
+    advancedCount: getAdvancedExamplesCount(),
+    shownCardsCount: el.examplesContent ? el.examplesContent.querySelectorAll('[data-open-example]').length : 0,
+  }),
   loadGitHubRepo: (spec, opts = {}) => loadProjectFromGitHub(spec, opts),
   createProjectZipBlob: async () => {
     const allFiles = await materializeFullWorkspaceMap();
@@ -3030,6 +3322,7 @@ window.__citrineStudio = {
     scope: docsCtrl.scope,
     selectedId: docsCtrl.selectedId,
     navCollapsed: docsCtrl.navCollapsed,
+    collapsedZones: Array.from(docsCtrl.collapsedZones || []),
     gameTypesCount: docsCtrl.gameDocs && docsCtrl.gameDocs.types ? docsCtrl.gameDocs.types.length : 0,
     gameTypeNames: docsCtrl.gameDocs && docsCtrl.gameDocs.types ? docsCtrl.gameDocs.types.map((t) => t.full_name) : [],
     gamePagesCount: docsCtrl.gameDocs && docsCtrl.gameDocs.pages ? docsCtrl.gameDocs.pages.length : 0,

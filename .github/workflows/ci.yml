@@ -204,7 +204,7 @@ jobs:
       - name: Verify All Examples Bytecode Compilation (.cbc)
         shell: bash
         run: |
-          for example in examples/*/main.cr; do
+          for example in examples/basic/*/main.cr examples/advanced/*/main.cr; do
             echo "Compiling $example..."
             dir=$(dirname "$example")
             ./bin/citrine compile "$example" -o "$dir/game.cbc"
@@ -213,17 +213,17 @@ jobs:
       - name: Verify PlayStation 2 ISO9660 Disc Generation
         shell: bash
         run: |
-          ./bin/citrine iso examples/01_hello_world/game.cbc -o examples/01_hello_world/game.iso
-          ./bin/citrine iso examples/02_shapes_and_text/game.cbc -o examples/02_shapes_and_text/game.iso
-          ./bin/citrine iso examples/05_rng_logo_stress/game.cbc -o examples/05_rng_logo_stress/game.iso
-          ./bin/citrine iso examples/08_controller_tester/game.cbc -o examples/08_controller_tester/game.iso
-          ./bin/citrine iso examples/13_physics_and_particles/game.cbc -o examples/13_physics_and_particles/game.iso
+          ./bin/citrine iso examples/basic/01_the_program/game.cbc -o examples/basic/01_the_program/game.iso
+          ./bin/citrine iso examples/advanced/05_dualshock2_diagnostic_suite/game.cbc -o examples/advanced/05_dualshock2_diagnostic_suite/game.iso
+          ./bin/citrine iso examples/advanced/07_immediate_mode_console_ui/game.cbc -o examples/advanced/07_immediate_mode_console_ui/game.iso
+          ./bin/citrine iso examples/advanced/10_box2d_rigid_body_physics/game.cbc -o examples/advanced/10_box2d_rigid_body_physics/game.iso
+          ./bin/citrine iso examples/advanced/12_draw2d_affine_creative_coding/game.cbc -o examples/advanced/12_draw2d_affine_creative_coding/game.iso
 
       - name: Verify Disassembly of Examples
         shell: bash
         run: |
-          ./bin/citrine disasm examples/01_hello_world/game.cbc
-          ./bin/citrine disasm examples/05_rng_logo_stress/game.cbc
+          ./bin/citrine disasm examples/basic/01_the_program/game.cbc
+          ./bin/citrine disasm examples/advanced/05_dualshock2_diagnostic_suite/game.cbc
 
       - name: Verify C99 Runtime Syntax
         if: runner.os != 'Windows'

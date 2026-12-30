@@ -294,6 +294,7 @@ module Citrine
     LoadPalette              = 241
     SetPalette               = 242
     RtcSeed                  = 243
+    SetViewport              = 244
     CpuCycleCount            = 245
     CdvdSeekEntropy          = 246
     NetMacString             = 247

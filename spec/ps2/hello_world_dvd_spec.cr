@@ -3,9 +3,35 @@ require "../../src/citrine/spec/ps2_spec"
 require "../../src/citrine/subsystems/controller"
 
 describe "Citrine PS2 Example 05: Hardware Entropy RNG Multi-Logo Stress" do
-  it "boots 05_rng_logo_stress on PCSX2, injects Cross and R1 to spawn logos, and Triangle to reset" do
-    tc = Citrine::Spec::Ps2TestCase.new("05_rng_logo_stress_dvd_bounce")
-    tc.target("examples/05_rng_logo_stress/main.cr")
+  it "boots multi-sprite RNG bounce fixture on PCSX2, injects Cross and R1 to spawn sprites, and Triangle to reset" do
+    tc = Citrine::Spec::Ps2TestCase.new("rng_multi_sprite_stress_spec")
+    tc.source <<-CRYSTAL
+      require "citrine"
+      require "citrine/rng"
+      Citrine.init_window(640, 448, "RNG Sprite Stress")
+      Citrine.set_target_fps(60)
+      count = 1
+      Citrine.main_loop do
+        pad = Citrine.player(0)
+        if pad.button_pressed?(Button::Cross)
+          count += 1
+          puts "[CITRINE] Button Cross (X) pressed!"
+        end
+        if pad.button_pressed?(Button::R1)
+          count += 10
+          puts "[CITRINE] Button R1 pressed!"
+        end
+        if pad.button_pressed?(Button::Triangle)
+          count = 1
+          puts "[CITRINE] Button Triangle pressed!"
+        end
+        Citrine.begin_drawing
+        Citrine.clear_background(Color::Black)
+        Citrine.draw_rectangle(RNG.range(0, 560), RNG.range(0, 400), 32, 24, Color::Gold)
+        Citrine.end_drawing
+      end
+      Citrine.close_window
+    CRYSTAL
 
     # Inject Cross button at frame 15 (spawns 1 logo)
     tc.inject_input(frame: 15, button: Citrine::PadButton::Cross, duration: 2)
@@ -48,9 +74,9 @@ describe "Citrine PS2 Example 05: Hardware Entropy RNG Multi-Logo Stress" do
     ((tag2_lo >> 15) & 1_u64).should eq(1_u64) # EOP = 1
   end
 
-  it "verifies 05_rng_logo_stress compiles to a compact native R5900 ELF without pre-baked phases" do
+  it "verifies 05_dualshock2_diagnostic_suite compiles to a compact native R5900 ELF without pre-baked phases" do
     tc = Citrine::Spec::Ps2TestCase.new("05_native_elf_audit")
-    tc.target("examples/05_rng_logo_stress/main.cr")
+    tc.target("examples/advanced/05_dualshock2_diagnostic_suite/main.cr")
     bytes, _ = tc.compile
 
     profile = Citrine::ISO::ProgramProfile.from_cbc(bytes)

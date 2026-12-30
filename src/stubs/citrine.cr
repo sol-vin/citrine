@@ -1665,6 +1665,26 @@ module Citrine
   def self.clear_depth_buffer
   end
 
+  # Configures the active 3D projection sub-viewport and hardware GS `SCISSOR_1` pixel clip rectangle (`(x, y, width, height)`).
+  def self.set_viewport(x : Number, y : Number, width : Number, height : Number) : Nil
+    nil
+  end
+
+  # Resets the active 3D projection viewport and hardware GS `SCISSOR_1` clip region back to full screen (`640x448` / `640x512`).
+  def self.reset_viewport : Nil
+    nil
+  end
+
+  # Configures only the hardware GS `SCISSOR_1` pixel clip rectangle (`(x, y, width, height)`) without altering 3D camera projection centers.
+  def self.set_scissor(x : Number, y : Number, width : Number, height : Number) : Nil
+    nil
+  end
+
+  # Resets the hardware GS `SCISSOR_1` clip rectangle back to full screen.
+  def self.reset_scissor : Nil
+    nil
+  end
+
   # Submits a batched Gouraud-shaded Z-buffered 3D triangle mesh via a 32-byte SoA descriptor.
   def self.draw_batch_3d(batch_desc_ptr : Pointer(UInt32)) : Int32
     0
@@ -2591,53 +2611,159 @@ module Citrine
   end
 end
 
-# Top-level DSL helpers for declarative disc baking
+# Bakes an asset file into a PS2-optimized disc resource at compile time and returns its virtual disc path.
 def bake(path : String, target : String? = nil) : String
   Citrine.bake(path, target)
 end
 
+# Converts a source image (`.png`, `.jpg`, `.bmp`, `.webp`) into a hardware GS `CBT1` indexed CLUT texture at compile time.
 def bake_texture(path : String, target : String? = nil, width : Int32 = 128, height : Int32 = 128, clut : Int32 = 8) : String
   Citrine.bake_texture(path, target, width, height, clut)
 end
 
+# Transcodes an audio file into a CD-DA / optical audio track at compile time and returns its 1-based track index.
 def bake_cd_track(path : String, track_number : Int32? = nil) : Int32
   Citrine.bake_cd_track(path, track_number)
 end
 
+# Transcodes a video file into a PlayStation 2 DVD MPEG-2 / `CVF2` optical stream at compile time.
 def bake_dvd_video(path : String, target : String? = nil) : String
   Citrine.bake_dvd_video(path, target)
 end
 
+# Converts a sound effect (`.wav`, `.ogg`, `.mp3`, `.flac`) into a hardware SPU2 ADPCM `.vag` sample at compile time.
 def bake_spu2_sound(path : String, target : String? = nil) : String
   Citrine.bake_spu2_sound(path, target)
 end
 
+# Packs a directory of assets into a 2,048-byte sector-aligned `CPA1` `.PAK` archive at compile time.
 def bake_pack(dir : String, target : String? = nil) : String
   Citrine.bake_pack(dir, target)
 end
 
+# Transcodes a source video clip into a hardware GS `CVF1`/`CVF2` FMV stream at compile time.
 def bake_video(path : String, target : String? = nil, fps : Int32 = 15, width : Int32 = 320, height : Int32 = 224) : String
   Citrine.bake_video(path, target, fps, width, height)
 end
 
+# Bakes a TrueType/OpenType/BDF/BMFont typeface into a pan-Unicode GS `CBF2` bitmap font atlas at compile time.
 def bake_font(path : String, target : String? = nil, size : Int32 = 16) : String
   Citrine.bake_font(path, target, size)
 end
 
+# Declaratively configures contiguous optical disc LBA zones, `.PAK` archives, and zero-seek replicated files.
+#
+# ```
+# disc_layout do |disc|
+#   disc.zone :zone_alpha, pack: "ALPHA.PAK"
+# end
+# ```
 def disc_layout(&block : Citrine::DiscLayoutBuilder -> Nil) : Nil
   Citrine.disc_layout(&block)
 end
 
+# Resolves the numeric zone identifier for a named optical disc LBA zone declared via `disc_layout`.
 def zone_id(name : Symbol | String) : Int32
   Citrine.zone_id(name)
 end
 
+# Transcodes an audio track into a zero-CPU stereo SPU2 ADPCM `.cas` optical music stream at compile time.
 def bake_stream(path : String, target : String? = nil, bitrate : Int32 = 96_000) : String
   target || File.basename(path).sub(/\.[^.]+$/, ".cas")
 end
 
+# Returns the list of virtual file paths staged onto the optical disc image (`DISC.TOC`).
 def disc_files : Array(String)
   Citrine.disc_files
+end
+
+# Registers a dynamic `COV1` code overlay `.cr` source file to be compiled to `disc_path` (`.OVL`) during ISO mastering.
+def register_overlay(id : Int32, disc_path : String, source_cr : String) : Int32
+  Citrine.register_overlay(id, disc_path, source_cr)
+end
+
+# Reads a 32-bit entropy seed from the PlayStation 2 CDVD real-time clock (RTC).
+def rtc_seed : Int32
+  Citrine.rtc_seed
+end
+
+# Returns `true` when the active GS display loop has requested shutdown (inverse of `Citrine.window_open?`).
+def window_should_close? : Bool
+  !Citrine.window_open?
+end
+
+# Returns the active Graphics Synthesizer horizontal framebuffer resolution in pixels (`640`).
+def screen_width : Int32
+  640
+end
+
+# Returns the active Graphics Synthesizer vertical framebuffer resolution in pixels (`448` NTSC / `512` PAL).
+def screen_height : Int32
+  448
+end
+
+# Draws the current Emotion Engine frame rate (`FPS`) counter on screen at `(x, y)`.
+def draw_fps(x : Int32 = 16, y : Int32 = 16, size : Int32 = 16, color : Color = Citrine::Color::LIME) : Nil
+  Citrine.draw_text("#{Citrine.get_fps} FPS", x, y, size, color)
+end
+
+# Draws UTF-8 `text` using a custom `Font` (`CBF2` atlas) at `(x, y)` with pixel height `size` and `color`.
+def draw_text_ex(font : Font, text : String, x : Number, y : Number, size : Number = 16, color : Color = Citrine::Color::WHITE) : Nil
+  font.draw(text, x.to_i32, y.to_i32, size.to_i32, color)
+end
+
+# Draws a filled 2D axis-aligned `Rect` (`rec`) in `color` on the Graphics Synthesizer.
+def draw_rectangle_rec(rec : Rect, color : Color) : Nil
+  Citrine.draw_rectangle(rec.x.to_i32, rec.y.to_i32, rec.width.to_i32, rec.height.to_i32, color)
+end
+
+# Draws a 24-segment wireframe 2D circle outline centered at `(cx, cy)` with `radius` and `color`.
+def draw_circle_lines(cx : Number, cy : Number, radius : Number, color : Color) : Nil
+  _ = cx
+  _ = cy
+  _ = radius
+  _ = color
+  nil
+end
+
+# Opens a streaming SPU2 optical music track (`.cas` / `.wav`) from `path` on disc.
+def load_music_stream(path : String) : Music
+  Music.load(path)
+end
+
+# Starts playback of a `Music` optical stream on the SPU2 hardware voice pair.
+def play_music_stream(music : Music) : Nil
+  music.play
+end
+
+# Pauses the active SPU2 optical music stream without resetting its disc sector cursor.
+def pause_music_stream(music : Music? = nil) : Nil
+  _ = music
+  Citrine.pause_stream
+end
+
+# Resumes a paused SPU2 optical music stream from its current sector position.
+def resume_music_stream(music : Music? = nil) : Nil
+  _ = music
+  Citrine.resume_stream
+end
+
+# Stops playback of the active SPU2 optical music stream.
+def stop_music_stream(music : Music? = nil) : Nil
+  _ = music
+  Citrine.stop_cdda
+end
+
+# Advances streaming audio state (no-op on PS2 hardware where IOP `S.IRX` DMA-streams autonomously).
+def update_music_stream(music : Music? = nil) : Nil
+  _ = music
+  nil
+end
+
+# Stops and releases an SPU2 `Music` stream handle.
+def unload_music_stream(music : Music? = nil) : Nil
+  _ = music
+  Citrine.stop_cdda
 end
 
 struct Int
@@ -2646,7 +2772,11 @@ struct Int
   end
 end
 
-# Top-level DSL helper for inline MIPS R5900 assembly.
+# Emits raw PlayStation 2 MIPS R5900 Emotion Engine assembly instructions inline into the compiled `.text` stream.
+#
+# ```
+# asm("nop", "sync.l")
+# ```
 def asm(*instructions) : Int32
   0
 end

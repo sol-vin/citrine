@@ -217,12 +217,23 @@ describe "Crystal Syntax Semantics, Macro Expansion, S.IRX Streaming & SDK Suite
     native_ids.should contain(Citrine::NativeId::ChannelTryReceive)
   end
 
-  it "compiles all 24 PS2 SDK examples (01..24) cleanly within SPRAM virtual register budgets" do
-    dirs = Dir.children("examples").select { |d| File.exists?(File.join("examples", d, "main.cr")) }.sort
-    dirs.size.should eq(24)
-    dirs.each do |d|
-      tc = Citrine::Spec::Ps2TestCase.new("compile_audit_#{d}")
-      tc.target("examples/#{d}/main.cr")
+  it "compiles all 59 Basic Crystal 1.22 examples and 25 Advanced PS2 showcase examples cleanly within SPRAM register budgets" do
+    basic_dirs = Dir.children("examples/basic").select { |d| File.exists?(File.join("examples/basic", d, "main.cr")) }.sort
+    adv_dirs = Dir.children("examples/advanced").select { |d| File.exists?(File.join("examples/advanced", d, "main.cr")) }.sort
+    basic_dirs.size.should eq(59)
+    adv_dirs.size.should eq(25)
+
+    basic_dirs.each do |d|
+      tc = Citrine::Spec::Ps2TestCase.new("compile_audit_basic_#{d}")
+      tc.target("examples/basic/#{d}/main.cr")
+      cbc, _sm = tc.compile
+      cbc.size.should be > 32
+      tc.max_registers.should be <= 256
+    end
+
+    adv_dirs.each do |d|
+      tc = Citrine::Spec::Ps2TestCase.new("compile_audit_adv_#{d}")
+      tc.target("examples/advanced/#{d}/main.cr")
       cbc, _sm = tc.compile
       cbc.size.should be > 100
       tc.max_registers.should be <= 256

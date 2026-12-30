@@ -225,7 +225,7 @@ describe "CVF1 & CVF2 Sector-Interleaved PS2 Video + SPU2 ADPCM Encoder & VideoI
   end
 
   it "transcodes the repository WebM clip to CVF2 via VideoImporter and passes PSNR (>= 34 dB) & A/V sync (< 25 ms) verification" do
-    sample_webm = File.expand_path("../../examples/21_gta_streaming_and_fmv/assets/original/Glasses_lying_on_a_laptop_keyboard,_while_a_TV_broadcast_is_reflected_in_the_glasses_and_on_the_laptop_screen.webm", __DIR__)
+    sample_webm = File.expand_path("../../examples/advanced/09_open_world_zone_streaming/assets/original/Glasses_lying_on_a_laptop_keyboard,_while_a_TV_broadcast_is_reflected_in_the_glasses_and_on_the_laptop_screen.webm", __DIR__)
     next unless File.exists?(sample_webm) && Process.find_executable("ffmpeg") && Process.find_executable("ffprobe")
 
     pr = Citrine::Tools::VideoImporter.probe(sample_webm)

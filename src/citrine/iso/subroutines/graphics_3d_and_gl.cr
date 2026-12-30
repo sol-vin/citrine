@@ -7,7 +7,15 @@ module Citrine
           emitter.lui(T0, 0x7000)
           emitter.ori(T1, ZERO, 1)
           emitter.sw(T1, 0x100, T0) # mode3d_active = 1
-          emitter.lui(T1, 0x4387)   # default focal_len = 270.0f
+          emitter.lui(T1, 0x4387)   # base focal_len = 270.0f
+          emitter.lw(T2, MM::SPRAM_VP_ACTIVE, T0)
+          emitter.beqz(T2, "bm3d_foc_st")
+          emitter.nop
+          emitter.mtc1(T1, F1)
+          emitter.lwc1(F2, MM::SPRAM_VP_FOCAL_SCALE, T0)
+          emitter.mul_s(F1, F1, F2)
+          emitter.mfc1(T1, F1)
+          emitter.label("bm3d_foc_st")
           emitter.sw(T1, 0x134, T0)
           emitter.move(T9, A0)
 
@@ -197,13 +205,28 @@ module Citrine
           # 3. TEST_1 (0x47): ZTE=1, ZTST=1 (ALWAYS -> 0x00030000)
           emitter.lui(T2, 0x0003)
           emitter.sw(T2, 32, T1); emitter.sw(ZERO, 36, T1); emitter.ori(T4, ZERO, 0x47); emitter.sw(T4, 40, T1); emitter.sw(ZERO, 44, T1)
-          # 4. Fullscreen sprite clearing Z=0 (PRIM=6, RGBAQ=0, XYZ3=(0,0,0), XYZ2=(640<<4,448<<4,0))
+          # 4. Active viewport (or fullscreen) sprite clearing Z=0 (PRIM=6, RGBAQ=0, XYZ3=(x0,y0,0), XYZ2=(x1,y1,0))
           emitter.ori(T2, ZERO, 6)
           emitter.sw(T2, 48, T1); emitter.sw(ZERO, 52, T1); emitter.sw(ZERO, 56, T1); emitter.sw(ZERO, 60, T1)
           emitter.sw(ZERO, 64, T1); emitter.lui(T2, 0x3F80); emitter.sw(T2, 68, T1); emitter.ori(T4, ZERO, 0x01); emitter.sw(T4, 72, T1); emitter.sw(ZERO, 76, T1)
-          emitter.sw(ZERO, 80, T1); emitter.sw(ZERO, 84, T1); emitter.ori(T4, ZERO, 0x0D); emitter.sw(T4, 88, T1); emitter.sw(ZERO, 92, T1)
-          emitter.lui(T2, 0x1C00); emitter.ori(T2, T2, 0x2800)
-          emitter.sw(T2, 96, T1); emitter.sw(ZERO, 100, T1); emitter.ori(T4, ZERO, 0x05); emitter.sw(T4, 104, T1); emitter.sw(ZERO, 108, T1)
+          emitter.lw(T5, MM::SPRAM_VP_ACTIVE, T0)
+          emitter.move(T6, ZERO)
+          emitter.lui(T7, 0x1C00); emitter.ori(T7, T7, 0x2800)
+          emitter.beqz(T5, "bm3d_zrect_rdy")
+          emitter.nop
+          emitter.lw(T2, MM::SPRAM_VP_X, T0)
+          emitter.lw(T3, MM::SPRAM_VP_Y, T0)
+          emitter.lw(T8, MM::SPRAM_VP_W, T0)
+          emitter.lw(T9, MM::SPRAM_VP_H, T0)
+          emitter.addu(T8, T2, T8)
+          emitter.addu(T9, T3, T9)
+          emitter.sll(T2, T2, 4); emitter.andi(T2, T2, 0xFFFF)
+          emitter.sll(T3, T3, 20); emitter.or_(T6, T2, T3)
+          emitter.sll(T8, T8, 4); emitter.andi(T8, T8, 0xFFFF)
+          emitter.sll(T9, T9, 20); emitter.or_(T7, T8, T9)
+          emitter.label("bm3d_zrect_rdy")
+          emitter.sw(T6, 80, T1); emitter.sw(ZERO, 84, T1); emitter.ori(T4, ZERO, 0x0D); emitter.sw(T4, 88, T1); emitter.sw(ZERO, 92, T1)
+          emitter.sw(T7, 96, T1); emitter.sw(ZERO, 100, T1); emitter.ori(T4, ZERO, 0x05); emitter.sw(T4, 104, T1); emitter.sw(ZERO, 108, T1)
           # 5. Restore FRAME_1 (FBMSK=0) & reversed-Z TEST_1 (ZTE=1, ZTST=2 GEQUAL -> 0x00050000)
           emitter.lui(T2, 0x000A)
           emitter.sw(T2, 112, T1); emitter.sw(ZERO, 116, T1); emitter.ori(T4, ZERO, 0x4C); emitter.sw(T4, 120, T1); emitter.sw(ZERO, 124, T1)
@@ -240,14 +263,24 @@ module Citrine
           emitter.mul_s(F6, F3, F4)
           emitter.add_s(F5, F5, F6) # F5 = z_cam
 
+          # Load active viewport projection center (T1=vp_cx, T2=vp_cy; defaults to 320, 224)
+          emitter.ori(T1, ZERO, 320)
+          emitter.ori(T2, ZERO, 224)
+          emitter.lw(T3, MM::SPRAM_VP_ACTIVE, T0)
+          emitter.beqz(T3, "proj3d_c_rdy")
+          emitter.nop
+          emitter.lw(T1, MM::SPRAM_VP_CX, T0)
+          emitter.lw(T2, MM::SPRAM_VP_CY, T0)
+          emitter.label("proj3d_c_rdy")
+
           emitter.lui(T8, 0x3E80) # near plane = 0.25f
           emitter.mtc1(T8, F6)
           emitter.c_lt_s(F6, F5) # z_cam > 0.25f?
           emitter.bc1t("proj3d_vis")
           emitter.nop
           emitter.move(T7, ZERO)
-          emitter.ori(V0, ZERO, 320)
-          emitter.ori(V1, ZERO, 224)
+          emitter.move(V0, T1)
+          emitter.move(V1, T2)
           emitter.jr(RA)
           emitter.nop
 
@@ -267,7 +300,7 @@ module Citrine
           emitter.mul_s(F5, F5, F7)
           emitter.cvt_w_s(F5, F5)
           emitter.mfc1(V0, F5)
-          emitter.addiu(V0, V0, 320)
+          emitter.addu(V0, V0, T1)
           # Clamp sx to [-512..1152]
           emitter.li(T8, -512)
           emitter.slt(T9, V0, T8)
@@ -294,8 +327,7 @@ module Citrine
           emitter.mul_s(F5, F5, F7)
           emitter.cvt_w_s(F5, F5)
           emitter.mfc1(T8, F5)
-          emitter.ori(V1, ZERO, 224)
-          emitter.subu(V1, V1, T8)
+          emitter.subu(V1, T2, T8)
           # Clamp sy to [-512..960]
           emitter.li(T8, -512)
           emitter.slt(T9, V1, T8)
@@ -828,14 +860,22 @@ module Citrine
           emitter.mul_s(F27, F10, F4); emitter.mul_s(F13, F11, F5); emitter.add_s(F27, F27, F13); emitter.mul_s(F13, F12, F6); emitter.add_s(F27, F27, F13)
           emitter.mul_s(F31, F10, F7); emitter.mul_s(F13, F11, F8); emitter.add_s(F31, F31, F13); emitter.mul_s(F13, F12, F9); emitter.add_s(F31, F31, F13)
 
-          # Pre-compute exact 4-plane camera-space frustum slopes gx = 352.0f / focal, gy = 256.0f / focal
+          # Pre-compute exact 4-plane camera-space frustum slopes gx = (vp_w*0.5 + 32) / focal, gy = (vp_h*0.5 + 32) / focal
           emitter.lwc1(F1, 0x134, T0)                   # focal_len
-          emitter.lui(T4, 0x43B0); emitter.mtc1(T4, F2) # 352.0f
+          emitter.lui(T4, 0x43B0); emitter.mtc1(T4, F2) # default 352.0f
+          emitter.lui(T4, 0x4380); emitter.mtc1(T4, F3) # default 256.0f
+          emitter.lw(T5, MM::SPRAM_VP_ACTIVE, T0)
+          emitter.beqz(T5, "#{lbl_m}_fr_slopes")
+          emitter.nop
+          emitter.lw(T5, MM::SPRAM_VP_W, T0); emitter.srl(T5, T5, 1); emitter.addiu(T5, T5, 32)
+          emitter.mtc1(T5, F2); emitter.cvt_s_w(F2, F2)
+          emitter.lw(T5, MM::SPRAM_VP_H, T0); emitter.srl(T5, T5, 1); emitter.addiu(T5, T5, 32)
+          emitter.mtc1(T5, F3); emitter.cvt_s_w(F3, F3)
+          emitter.label("#{lbl_m}_fr_slopes")
           emitter.div_s_fpu(F2, F2, F1)
           emitter.swc1(F2, 0x834, S7)
-          emitter.lui(T4, 0x4380); emitter.mtc1(T4, F2) # 256.0f
-          emitter.div_s_fpu(F2, F2, F1)
-          emitter.swc1(F2, 0x838, S7)
+          emitter.div_s_fpu(F3, F3, F1)
+          emitter.swc1(F3, 0x838, S7)
 
           # Pre-compute inverse-transpose model-local studio key light direction (Lx, Ly, Lz) at 0x8B0..0x8B8(S7)
           # Camera-space studio key light L_cam = (0.38f, 0.62f, -0.686f) (upper-right-front toward model)
@@ -1516,7 +1556,7 @@ module Citrine
           emitter.nop
 
           emitter.div_s_fpu(F5, F28, F4) # inv_z = focal / z_cam
-          # sx = 320 + (dx*rx + dy*ry + dz*rz) * inv_z
+          # sx = vp_cx + (dx*rx + dy*ry + dz*rz) * inv_z
           emitter.mul_s(F6, F1, F19)
           emitter.mul_s(F7, F2, F20)
           emitter.add_s(F6, F6, F7)
@@ -1525,9 +1565,17 @@ module Citrine
           emitter.mul_s(F6, F6, F5)
           emitter.cvt_w_s(F6, F6)
           emitter.mfc1(T2, F6)
-          emitter.addiu(T2, T2, 320)
+          emitter.ori(T4, ZERO, 320)
+          emitter.ori(T5, ZERO, 224)
+          emitter.lw(T6, MM::SPRAM_VP_ACTIVE, T0)
+          emitter.beqz(T6, "gsb3d_vpc_ok")
+          emitter.nop
+          emitter.lw(T4, MM::SPRAM_VP_CX, T0)
+          emitter.lw(T5, MM::SPRAM_VP_CY, T0)
+          emitter.label("gsb3d_vpc_ok")
+          emitter.addu(T2, T2, T4)
 
-          # sy = 224 - (dx*ux + dy*uy + dz*uz) * inv_z
+          # sy = vp_cy - (dx*ux + dy*uy + dz*uz) * inv_z
           emitter.mul_s(F6, F1, F22)
           emitter.mul_s(F7, F2, F23)
           emitter.add_s(F6, F6, F7)
@@ -1536,8 +1584,7 @@ module Citrine
           emitter.mul_s(F6, F6, F5)
           emitter.cvt_w_s(F6, F6)
           emitter.mfc1(T3, F6)
-          emitter.ori(T4, ZERO, 224)
-          emitter.subu(T3, T4, T3)
+          emitter.subu(T3, T5, T3)
 
           # Guard against GS 12.4 unsigned wraparound (XYOFFSET=0): reject extreme offscreen, clamp margin
           emitter.li(T4, -320)
@@ -1928,9 +1975,16 @@ module Citrine
           emitter.ori(T3, ZERO, 0x05)
           emitter.label("gstb_clamp_st")
           emitter.sw(T3, 32, S5); emitter.sw(ZERO, 36, S5); emitter.ori(T2, ZERO, 0x08); emitter.sw(T2, 40, S5); emitter.sw(ZERO, 44, S5)
-          # QW3: XYOFFSET_1 (0x18) -> OFX = 1728<<4 (0x6C00), OFY = 1824<<4 (0x7200) centering 640x448 inside 4096x4096!
+          # QW3: XYOFFSET_1 (0x18) -> OFX = (2048 - vp_cx)<<4, OFY = (2048 - vp_cy)<<4 centering active viewport inside 4096x4096!
           emitter.ori(T3, ZERO, 0x6C00)
           emitter.ori(T4, ZERO, 0x7200)
+          emitter.lw(T5, MM::SPRAM_VP_ACTIVE, T0)
+          emitter.beqz(T5, "gstb_xyo_st")
+          emitter.nop
+          emitter.ori(T6, ZERO, 2048)
+          emitter.lw(T3, MM::SPRAM_VP_CX, T0); emitter.subu(T3, T6, T3); emitter.sll(T3, T3, 4)
+          emitter.lw(T4, MM::SPRAM_VP_CY, T0); emitter.subu(T4, T6, T4); emitter.sll(T4, T4, 4)
+          emitter.label("gstb_xyo_st")
           emitter.sw(T3, 48, S5); emitter.sw(T4, 52, S5); emitter.ori(T2, ZERO, 0x18); emitter.sw(T2, 56, S5); emitter.sw(ZERO, 60, S5)
           # QW4: ZBUF_1 (0x4E) -> ZBP = 140, PSM = 0 (PSMZ32), ZMSK = 1 if (flags & 64) else 0
           emitter.ori(T3, ZERO, 140)

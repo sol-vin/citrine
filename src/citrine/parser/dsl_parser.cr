@@ -47,8 +47,9 @@ module Citrine
     getter filename : String?
     property current_context : VmContextDef? = nil
     property in_main_loop_parse : Bool = false
+    property release_mode : Bool = false
 
-    def initialize(@filename : String? = nil)
+    def initialize(@filename : String? = nil, @release_mode : Bool = false)
     end
 
     def parse(source : String, existing_program : ParsedProgram? = nil) : ParsedProgram
@@ -76,7 +77,8 @@ module Citrine
         project_dir: program.project_dir,
         macros: program.shared_macros,
         macro_origins: program.shared_macro_origins,
-        scanned_macro_files: program.scanned_macro_files
+        scanned_macro_files: program.scanned_macro_files,
+        release_mode: @release_mode
       )
       ast = expander.expand(ast)
 
@@ -412,8 +414,24 @@ module Citrine
       elsif req_name.starts_with?(".")
         base_dir = @filename ? File.dirname(@filename.not_nil!) : "."
         rel_path = req_name.ends_with?(".cr") ? req_name : "#{req_name}.cr"
-        candidate = File.expand_path(rel_path, base_dir)
-        target_file = candidate if File.exists?(candidate)
+        if base_dir.starts_with?("/__citrine_sdk__/stubs")
+          norm_parts = [] of String
+          "#{base_dir}/#{rel_path}".split('/').each do |seg|
+            next if seg.empty? || seg == "."
+            if seg == ".."
+              norm_parts.pop?
+            else
+              norm_parts << seg
+            end
+          end
+          norm_virtual = "/" + norm_parts.join("/")
+          if norm_virtual.starts_with?("/__citrine_sdk__/stubs/")
+            req_name = norm_virtual.lchop("/__citrine_sdk__/stubs/").sub(/\.cr\z/, "")
+          end
+        else
+          candidate = File.expand_path(rel_path, base_dir)
+          target_file = candidate if File.exists?(candidate)
+        end
       elsif @filename
         base_dir = File.dirname(@filename.not_nil!)
         rel_path = req_name.ends_with?(".cr") ? req_name : "#{req_name}.cr"
@@ -432,7 +450,7 @@ module Citrine
         program.loaded_requires << canon_path
 
         sub_source = File.read(target_file)
-        sub_parser = DslParser.new(filename: target_file)
+        sub_parser = DslParser.new(filename: target_file, release_mode: @release_mode)
         sub_parser.current_context = @current_context
         sub_parser.parse(sub_source, existing_program: program)
       elsif embedded_src = EmbeddedSdkStubs.source_for(req_name)
@@ -442,7 +460,7 @@ module Citrine
         program.loaded_requires << clean_req
         program.loaded_requires << virtual_path
 
-        sub_parser = DslParser.new(filename: virtual_path)
+        sub_parser = DslParser.new(filename: virtual_path, release_mode: @release_mode)
         sub_parser.current_context = @current_context
         sub_parser.parse(embedded_src, existing_program: program)
       end

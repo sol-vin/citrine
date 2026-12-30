@@ -3,17 +3,17 @@ require "../src/citrine/spec/iso_spec"
 
 describe "Citrine ISO Testing DSL (PCSX2 Engine Supervisor)" do
   before_all do
-    sample_iso = "examples/01_hello_world/game.iso"
-    tc = Citrine::Spec::Ps2TestCase.new("01_hello_world_iso_build")
-    tc.target("examples/01_hello_world/main.cr")
+    sample_iso = "examples/basic/01_the_program/game.iso"
+    tc = Citrine::Spec::Ps2TestCase.new("01_the_program_iso_build")
+    tc.target("examples/basic/01_the_program/main.cr")
     bytes, _sm = tc.compile
     Citrine::IsoBuilder.build(sample_iso, bytes, boot_screen: false)
   end
 
   it "loads existing ISO and executes boot verification" do
-    test_case = Citrine::Spec::IsoTestCase.new("01_hello_world_iso")
-    test_case.load("examples/01_hello_world/game.iso")
-    test_case.iso_path.should eq("examples/01_hello_world/game.iso")
+    test_case = Citrine::Spec::IsoTestCase.new("01_the_program_iso")
+    test_case.load("examples/basic/01_the_program/game.iso")
+    test_case.iso_path.should eq("examples/basic/01_the_program/game.iso")
 
     result = test_case.boot_pcsx2(timeout: 5.seconds)
     result.should_boot_cleanly
@@ -34,7 +34,7 @@ describe "Citrine ISO Testing DSL (PCSX2 Engine Supervisor)" do
 
   it "discovers built example ISOs using test_all_isos" do
     discovered_count = 0
-    Citrine::Spec.test_all_isos("examples/01_hello_world/game.iso", timeout: 4.seconds) do |iso_path, result|
+    Citrine::Spec.test_all_isos("examples/basic/01_the_program/game.iso", timeout: 4.seconds) do |iso_path, result|
       File.exists?(iso_path).should be_true
       result.should_boot_cleanly
       result.should_preserve_spram

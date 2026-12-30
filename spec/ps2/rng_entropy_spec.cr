@@ -60,7 +60,7 @@ describe "Citrine PS2 Hardware Multi-Entropy & RNG Suite" do
 
   it "verifies that Example 03 initializes entities with varied speeds and corners" do
     tc = Citrine::Spec::Ps2TestCase.new("example_03_randomness")
-    tc.target("examples/03_entity_fibers/main.cr")
+    tc.target("examples/advanced/08_crystal_vanguard_shmup/main.cr")
     bytes, sm = tc.compile
     bytes.size.should be > 18
 

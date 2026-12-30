@@ -6,7 +6,7 @@ require "../../src/citrine/importers/font_importer"
 describe "PS2 10_cd_player True Stereo Streaming, Transport Controls, 1MB PSMCT32 Cover Art & CBF2 Unicode UI" do
   it "streams stereo optical .cas tracks, switches tracks, seeks via 28-bit FPU bank math, and renders 1MB cover art cleanly on PS2" do
     tc = Citrine::Spec::Ps2TestCase.new("cd_player_interactive_transport")
-    tc.target("examples/10_cd_player/main.cr")
+    tc.target("examples/advanced/01_optical_music_player/main.cr")
     tc.boot_screen = false
 
     # Schedule live DualShock 2 button presses across frames:
@@ -45,7 +45,7 @@ describe "PS2 10_cd_player True Stereo Streaming, Transport Controls, 1MB PSMCT3
     tex_32 = Citrine::Importers::TextureAsset.new(512, 512, Citrine::Importers::GSColorFormat::PSMCT32, rgba_1mb)
     tc.add_iso_file("hero32.cbt", tex_32.to_cbt)
 
-    ttf_bytes = File.read("examples/10_cd_player/assets/fonts/BoutiqueBitmap9x9.ttf").to_slice
+    ttf_bytes = File.read("examples/advanced/01_optical_music_player/assets/fonts/BoutiqueBitmap9x9.ttf").to_slice
     uni_font = Citrine::Importers::FontImporter.import_unicode_ttf(
       ttf_bytes,
       point_size: 16,

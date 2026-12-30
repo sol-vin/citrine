@@ -6,7 +6,7 @@ require "../../src/citrine/iso/elf_builder"
 describe "Citrine PS2 Hardware Controller & Diagnostic Testing Suite" do
   it "boots 08_controller_tester on PCSX2, stimulates Select, Cross, Circle, and verifies edge logs" do
     tc = Citrine::Spec::Ps2TestCase.new("08_controller_tester_hw_spec")
-    tc.target("examples/08_controller_tester/main.cr")
+    tc.target("examples/advanced/05_dualshock2_diagnostic_suite/main.cr")
 
     # Frame 15: Select button toggles active port
     tc.inject_input(frame: 15, button: Citrine::PadButton::Select, duration: 2, port: 0)
@@ -21,7 +21,7 @@ describe "Citrine PS2 Hardware Controller & Diagnostic Testing Suite" do
     result.should_boot_cleanly
     result.should_preserve_spram
     result.should_have_output("[CITRINE] PS2 EE Engine Initialized")
-    result.should_have_output("[CITRINE] 08 Controller Tester Initialized")
+    result.should_have_output("[CITRINE] DualShock 2 Diagnostic Suite Initialized")
     result.should_have_output("[CITRINE] Button Select pressed!")
     result.should_have_output("[CITRINE] Button Cross (X) pressed!")
     result.should_have_output("[CITRINE] Button Circle pressed!")
@@ -81,7 +81,7 @@ describe "Citrine PS2 Hardware Controller & Diagnostic Testing Suite" do
 
   it "verifies that 08_controller_tester ELF includes dynamic button illumination logic" do
     builder = Citrine::ElfBuilder.new
-    src = File.read("examples/08_controller_tester/main.cr")
+    src = File.read("examples/advanced/05_dualshock2_diagnostic_suite/main.cr")
     parser = Citrine::DslParser.new("main.cr")
     prog = parser.parse(src)
     compiler = Citrine::BytecodeCompiler.new("main.cr")
@@ -107,7 +107,7 @@ describe "Citrine PS2 Hardware Controller & Diagnostic Testing Suite" do
 
     # Build 08_controller_tester ELF and verify MIPS machine code
     builder = Citrine::ElfBuilder.new
-    src = File.read("examples/08_controller_tester/main.cr")
+    src = File.read("examples/advanced/05_dualshock2_diagnostic_suite/main.cr")
     parser = Citrine::DslParser.new("main.cr")
     prog = parser.parse(src)
     compiler = Citrine::BytecodeCompiler.new("main.cr")

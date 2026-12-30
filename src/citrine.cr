@@ -128,7 +128,7 @@ module Citrine
       citrine editor ./my_game --port 7900
       citrine ui
       citrine new my_game
-      citrine run examples/01_hello_world/main.cr --watch
+      citrine run examples/advanced/08_crystal_vanguard_shmup/main.cr --watch
       citrine test spec/ps2/
       citrine test --headless
       citrine import video cutscene.mp4 --fps 15 --dvd-track

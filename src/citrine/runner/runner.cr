@@ -77,7 +77,7 @@ module Citrine
       Citrine::ToolRunner.reset_session!
 
       source = File.read(source_path)
-      parser = DslParser.new(filename: source_path)
+      parser = DslParser.new(filename: source_path, release_mode: release)
       program = parser.parse(source)
 
       compiler = BytecodeCompiler.new(filename: source_path)

@@ -64,7 +64,7 @@ describe "Citrine Button Toggle Spec" do
 
   it "verifies CD Player example boots, preserves SPRAM, and processes Square and Triangle toggles" do
     tc = Citrine::Spec::Ps2TestCase.new("10_cd_player_toggle_spec")
-    tc.target("examples/10_cd_player/main.cr")
+    tc.target("examples/advanced/01_optical_music_player/main.cr")
 
     # Frame 15: Toggle Loop Mode ON (Square)
     tc.inject_input(frame: 15, button: Citrine::PadButton::Square, duration: 2)

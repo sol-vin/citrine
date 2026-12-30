@@ -189,9 +189,174 @@ tools_bundle = Citrine::DocExtractor.extract_project(
   require_mapper: ->(_rel : String) { "citrine/tools" }
 )
 
-all_sdk_types = (stubs_bundle.types + tools_bundle.types)
+all_raw_types = stubs_bundle.types + tools_bundle.types
+
+# Consolidate all top-level (`kind == "script"`) functions, macros, constants, and top-level
+# aliases + built-in Crystal/PS2 runtime primitives into a single unified `Top Level` entry
+# placed at the very top (index 0) of `CITRINE_SDK_TYPES`.
+top_level = Citrine::DocExtractor::TypeDoc.new("Top Level", "Top Level", "toplevel")
+top_level.require_path = "citrine"
+top_level.file = "citrine.cr"
+top_level.line = 1
+top_level.summary = "Global top-level functions, macros, constants, aliases, and runtime builtins available directly at file scope."
+top_level.doc = <<-MD
+Global methods, macros, module shortcuts, and runtime primitives available at the **top level** of any Citrine PlayStation 2 program without a module receiver.
+
+```crystal
+require "citrine"
+
+# Top-level terminal I/O, cooperative fibers, and declarative asset baking
+puts "Booting Emotion Engine..."
+sfx_path = bake_spu2_sound("assets/laser.wav")
+
+spawn do
+  puts "Background fiber running!"
+end
+```
+MD
+
+builtin_top_methods = [
+  Citrine::DocExtractor::MethodDoc.new(
+    name: "puts",
+    signature: "puts(*objects) : Nil",
+    return_type: "Nil",
+    kind: "toplevel",
+    doc: "Prints each argument followed by a newline directly to the PlayStation 2 Emotion Engine SIO / SIF debug output terminal.",
+    summary: "Prints formatted lines to the PlayStation 2 EE debug terminal.",
+    file: "citrine.cr",
+    line: 1
+  ),
+  Citrine::DocExtractor::MethodDoc.new(
+    name: "print",
+    signature: "print(*objects) : Nil",
+    return_type: "Nil",
+    kind: "toplevel",
+    doc: "Writes each argument without a trailing newline to the PlayStation 2 Emotion Engine debug output terminal.",
+    summary: "Writes values without a trailing newline to the EE debug terminal.",
+    file: "citrine.cr",
+    line: 1
+  ),
+  Citrine::DocExtractor::MethodDoc.new(
+    name: "p",
+    signature: "p(object)",
+    return_type: "",
+    kind: "toplevel",
+    doc: "Prints an inspected representation of `object` to the EE debug terminal and returns `object` unchanged.",
+    summary: "Inspects an expression to the EE debug terminal and returns it.",
+    file: "citrine.cr",
+    line: 1
+  ),
+  Citrine::DocExtractor::MethodDoc.new(
+    name: "spawn",
+    signature: "spawn(&block : -> Nil) : Fiber",
+    return_type: "Fiber",
+    kind: "toplevel",
+    doc: "Spawns a lightweight cooperative coroutine scheduled on Citrine's zero-OS Emotion Engine Fiber ring. Pair with `Fiber.yield`, `sleep`, or `Channel(T)`.",
+    summary: "Spawns a cooperative coroutine Fiber on the Emotion Engine.",
+    file: "citrine.cr",
+    line: 1
+  ),
+  Citrine::DocExtractor::MethodDoc.new(
+    name: "sleep",
+    signature: "sleep(seconds : Number) : Nil",
+    return_type: "Nil",
+    kind: "toplevel",
+    doc: "Suspends the active cooperative `Fiber` for `seconds` using hardware frame-accurate timing while allowing sibling fibers to execute.",
+    summary: "Yields the active cooperative Fiber for `seconds`.",
+    file: "citrine.cr",
+    line: 1
+  ),
+  Citrine::DocExtractor::MethodDoc.new(
+    name: "loop",
+    signature: "loop(&block : ->) : Nil",
+    return_type: "Nil",
+    kind: "toplevel",
+    doc: "Executes `&block` repeatedly until terminated explicitly with `break`, `return`, or `exit`.",
+    summary: "Runs an unbounded loop until broken with `break` or `exit`.",
+    file: "citrine.cr",
+    line: 1
+  ),
+  Citrine::DocExtractor::MethodDoc.new(
+    name: "raise",
+    signature: "raise(message_or_exception : String | Exception) : NoReturn",
+    return_type: "NoReturn",
+    kind: "toplevel",
+    doc: "Throws an exception up the active `begin` / `rescue` / `ensure` unwind table, or triggers the hardware GS diagnostic crash screen if uncaught.",
+    summary: "Raises an exception across the active `rescue` / `ensure` unwind stack.",
+    file: "citrine.cr",
+    line: 1
+  ),
+]
+
+seen_method_sigs = Set(String).new
+builtin_top_methods.each do |bm|
+  seen_method_sigs << bm.signature
+  top_level.instance_methods << bm
+end
+
+seen_macro_sigs = Set(String).new
+seen_const_names = Set(String).new
+
+all_raw_types.select { |t| t.kind == "script" }.each do |st|
+  req_note = (!st.require_path.empty? && st.require_path != "citrine") ? " *(requires `\"#{st.require_path}\"`)*" : ""
+
+  st.constants.each do |c|
+    next if seen_const_names.includes?(c.name)
+    seen_const_names << c.name
+    cdoc = c.doc.empty? ? "Top-level shortcut constant#{req_note}." : "#{c.doc}#{req_note}"
+    top_level.constants << Citrine::DocExtractor::ConstantDoc.new(c.name, c.value, cdoc, c.file, c.line)
+  end
+
+  (st.class_methods + st.instance_methods).each do |m|
+    clean_sig = m.signature.sub(/\Aself\./, "")
+    next if seen_method_sigs.includes?(clean_sig)
+    seen_method_sigs << clean_sig
+    mdoc = req_note.empty? ? m.doc : (m.doc.empty? ? "Requires `\"#{st.require_path}\"`." : "#{m.doc}\n\n*Requires `\"#{st.require_path}\"`.*")
+    top_level.instance_methods << Citrine::DocExtractor::MethodDoc.new(
+      name: m.name,
+      signature: clean_sig,
+      return_type: m.return_type,
+      kind: "toplevel",
+      doc: mdoc,
+      summary: m.summary,
+      file: m.file,
+      line: m.line
+    )
+  end
+
+  st.macros.each do |mac|
+    next if seen_macro_sigs.includes?(mac.signature)
+    seen_macro_sigs << mac.signature
+    mdoc = req_note.empty? ? mac.doc : (mac.doc.empty? ? "Requires `\"#{st.require_path}\"`." : "#{mac.doc}\n\n*Requires `\"#{st.require_path}\"`.*")
+    top_level.macros << Citrine::DocExtractor::MethodDoc.new(
+      name: mac.name,
+      signature: mac.signature,
+      return_type: mac.return_type,
+      kind: "macro",
+      doc: mdoc,
+      summary: mac.summary,
+      file: mac.file,
+      line: mac.line
+    )
+  end
+end
+
+# Also surface top-level type aliases (`Rectangle`, `Port`, `PadButton`, `Sound`, etc.) inside `Top Level` constants/aliases
+all_raw_types.select { |t| t.kind == "alias" && !t.full_name.includes?("::") }.sort_by(&.full_name).each do |al|
+  next if seen_const_names.includes?(al.full_name)
+  seen_const_names << al.full_name
+  req_note = (!al.require_path.empty? && al.require_path != "citrine") ? " (requires `#{al.require_path}`)" : ""
+  al_doc = al.doc.empty? ? "Top-level type alias#{req_note}." : "#{Citrine::DocExtractor.first_summary_line(al.doc)}#{req_note}"
+  top_level.constants << Citrine::DocExtractor::ConstantDoc.new(al.full_name, al.superclass, al_doc, al.file, al.line)
+end
+
+top_level.constants.sort_by!(&.name)
+
+named_sdk_types = all_raw_types
   .reject { |t| t.kind == "script" }
   .sort_by!(&.full_name)
+
+all_sdk_types = [top_level] + named_sdk_types
 
 out_file = File.join(out_js_dir, "citrine_docs_catalog.generated.js")
 File.open(out_file, "w") do |f|

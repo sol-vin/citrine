@@ -7,7 +7,7 @@ require "../../src/citrine/importers/font_importer"
 describe "PS2 23_model_viewer Multi-Format 3D Disc Packing, CBM2 Materials/UVs, Gouraud Shading & 3-Tier Unicode UI" do
   it "packs .glb, .gltf+.bin, .obj+.mtl, .fbx, .dae, and .stl onto disc, streams models on demand, and cycles shading modes cleanly on PS2" do
     tc = Citrine::Spec::Ps2TestCase.new("model_viewer_interactive_showcase")
-    tc.target("examples/23_model_viewer/main.cr")
+    tc.target("examples/advanced/03_multi_format_model_viewer/main.cr")
     tc.boot_screen = false
 
     # Exercise live DualShock 2 controls across frames:
@@ -88,8 +88,8 @@ describe "PS2 23_model_viewer Multi-Format 3D Disc Packing, CBM2 Materials/UVs, 
     tc.add_iso_file("models/ctex_quad.cbm", Citrine::Importers::MeshImporter.export_cbm2(imp_mdl))
 
     # 3. Bake 1:1 BoutiqueBitmap9x9 10px Unicode font for PS2 draw_ellipsis & draw_wrapped checks
-    boutique_bytes = File.read("examples/10_cd_player/assets/fonts/BoutiqueBitmap9x9.ttf").to_slice
-    ark_bytes = File.read("examples/10_cd_player/assets/fonts/ark-pixel-10px-monospaced-latin.ttf").to_slice
+    boutique_bytes = File.read("examples/advanced/01_optical_music_player/assets/fonts/BoutiqueBitmap9x9.ttf").to_slice
+    ark_bytes = File.read("examples/advanced/01_optical_music_player/assets/fonts/ark-pixel-10px-monospaced-latin.ttf").to_slice
     cbf_font = Citrine::Importers::FontImporter.import_unicode_ttf(
       boutique_bytes,
       point_size: 10,

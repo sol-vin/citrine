@@ -48,7 +48,10 @@ module Citrine
     property current_module_name : String? = nil
     property filename : String? = nil
     property project_dir : String
+    property release_mode : Bool = false
     @active_macro_origin : String? = nil
+    @known_vars : Set(String) = Set(String).new
+    @@hygiene_counter : Int32 = 0
 
     def initialize(
       @filename : String? = nil,
@@ -56,6 +59,7 @@ module Citrine
       macros : Hash(String, Crystal::Macro)? = nil,
       macro_origins : Hash(String, String)? = nil,
       scanned_macro_files : Set(String)? = nil,
+      @release_mode : Bool = false,
     )
       @project_dir = project_dir || (@filename ? File.dirname(File.expand_path(@filename.not_nil!)) : Dir.current)
       @macros = macros || ({} of String => Crystal::Macro)
@@ -73,7 +77,11 @@ module Citrine
     private def parse_macro_generated_code(code_str : String, origin_name : String, call_node : Crystal::ASTNode? = nil) : Crystal::ASTNode
       return Crystal::Nop.new if code_str.strip.empty?
       begin
-        Crystal::Parser.new(code_str).parse
+        if @known_vars.empty?
+          Crystal::Parser.new(code_str).parse
+        else
+          Crystal::Parser.new(code_str, var_scopes: [@known_vars.dup]).parse
+        end
       rescue ex : Crystal::SyntaxException
         loc = call_node.try(&.location)
         raise ParseError.new(
@@ -215,9 +223,12 @@ module Citrine
         @current_module_name = old_mod
         node
       when Crystal::Def
+        saved_vars = @known_vars.dup
+        node.args.each { |a| @known_vars << a.name unless a.name.empty? }
         if body = node.body
           node.body = expand(body)
         end
+        @known_vars = saved_vars
         node
       when Crystal::MacroFor
         expand_macro_for(node)
@@ -230,13 +241,27 @@ module Citrine
         return Crystal::Nop.new if raw_src.strip.empty?
         expand(parse_macro_generated_code(raw_src, "verbatim", node))
       when Crystal::Assign
+        if (t_var = node.target).is_a?(Crystal::Var)
+          @known_vars << t_var.name
+        end
         node.target = expand(node.target)
         node.value = expand(node.value)
+        if (t_var2 = node.target).is_a?(Crystal::Var)
+          @known_vars << t_var2.name
+        end
         if node.value.is_a?(Crystal::ArrayLiteral)
           t_str = node.target.to_s
           if t_str =~ /^[A-Z]/
             @constant_arrays[t_str] = node.value.as(Crystal::ArrayLiteral)
           end
+        end
+        node
+      when Crystal::TypeDeclaration
+        if (td_var = node.var).is_a?(Crystal::Var)
+          @known_vars << td_var.name
+        end
+        if td_val = node.value
+          node.value = expand(td_val)
         end
         node
       when Crystal::BinaryOp
@@ -652,9 +677,12 @@ module Citrine
 
       prev_origin = @active_macro_origin
       @active_macro_origin = @macro_origins[mac.name]?
+      @@hygiene_counter += 1
+      hygiene_id = @@hygiene_counter
+      fresh_vars = {} of String => String
       code_str = begin
         String.build do |io|
-          dump_macro_body(mac.body, arg_map, io, raw_arg_map)
+          dump_macro_body(mac.body, arg_map, io, raw_arg_map, fresh_vars, hygiene_id)
         end
       ensure
         @active_macro_origin = prev_origin
@@ -685,6 +713,8 @@ module Citrine
       outer_env : Hash(String, String),
       io : IO,
       newline_between : Bool = false,
+      fresh_vars : Hash(String, String)? = nil,
+      hygiene_id : Int32 = 0,
     )
       var_name = node.vars.first?.try(&.name) || "item"
       idx_var_name = node.vars[1]?.try(&.name)
@@ -700,7 +730,7 @@ module Citrine
           env["@type.name"] = t.name
           env[idx_var_name] = idx.to_s if idx_var_name
           io << '\n' if newline_between && idx > 0
-          dump_macro_body(node.body, env, io)
+          dump_macro_body(node.body, env, io, {} of String => String, fresh_vars, hygiene_id)
         end
       elsif (exp_str.includes?("@type.methods") || exp_str.includes?("methods")) && (t = @current_type)
         t.methods.each_with_index do |m, idx|
@@ -711,7 +741,7 @@ module Citrine
           env["@type.name"] = t.name
           env[idx_var_name] = idx.to_s if idx_var_name
           io << '\n' if newline_between && idx > 0
-          dump_macro_body(node.body, env, io)
+          dump_macro_body(node.body, env, io, {} of String => String, fresh_vars, hygiene_id)
         end
       else
         iter_items : Array(Crystal::ASTNode)? = nil
@@ -752,7 +782,7 @@ module Citrine
             end
             env[idx_var_name] = idx.to_s if idx_var_name
             io << '\n' if newline_between && idx > 0
-            dump_macro_body(node.body, env, io)
+            dump_macro_body(node.body, env, io, {} of String => String, fresh_vars, hygiene_id)
           end
         end
       end
@@ -773,6 +803,8 @@ module Citrine
       when Crystal::Call
         if cond.obj.nil? && cond.name == "flag?" && cond.args.size == 1
           flg = cond.args[0].to_s.gsub(/^:/, "").gsub(/^"|"$/, "")
+          return @release_mode if flg == "release"
+          return !@release_mode if flg == "debug"
           return ["ps2", "mips", "r5900", "little_endian", "bits32"].includes?(flg)
         elsif cond.name == "==" && cond.obj && cond.args.size == 1
           lhs = eval_macro_atom(cond.obj.not_nil!, env)
@@ -883,12 +915,25 @@ module Citrine
       env : Hash(String, String),
       io : IO,
       raw_env : Hash(String, String) = {} of String => String,
+      fresh_vars : Hash(String, String)? = nil,
+      hygiene_id : Int32 = 0,
     )
       case node
       when Crystal::Expressions
-        node.expressions.each { |child| dump_macro_body(child, env, io, raw_env) }
+        node.expressions.each { |child| dump_macro_body(child, env, io, raw_env, fresh_vars, hygiene_id) }
       when Crystal::MacroLiteral
         io << node.value
+      when Crystal::MacroVar
+        fv = fresh_vars || ({} of String => String)
+        hid = hygiene_id > 0 ? hygiene_id : (@@hygiene_counter += 1)
+        suffix = if exps = node.exps
+                   "_" + exps.map { |e| (env[e.to_s]? || e.to_s).gsub(/[^A-Za-z0-9_]/, "_") }.join("_")
+                 else
+                   ""
+                 end
+        key = "#{node.name}#{suffix}"
+        mapped = fv[key] ||= "__macro_var_#{hid}_#{key}"
+        io << mapped
       when Crystal::MacroExpression
         if exp = node.exp
           key = exp.to_s
@@ -915,14 +960,14 @@ module Citrine
         end
       when Crystal::MacroIf
         if eval_macro_cond(node.cond, env)
-          dump_macro_body(node.then, env, io, raw_env)
+          dump_macro_body(node.then, env, io, raw_env, fresh_vars, hygiene_id)
         elsif node_else = node.else
-          dump_macro_body(node_else, env, io, raw_env)
+          dump_macro_body(node_else, env, io, raw_env, fresh_vars, hygiene_id)
         end
       when Crystal::MacroVerbatim
         dump_verbatim_body(node.exp, io)
       when Crystal::MacroFor
-        dump_macro_for(node, env, io)
+        dump_macro_for(node, env, io, false, fresh_vars, hygiene_id)
       when Crystal::Var
         if env.has_key?(node.name)
           io << env[node.name]

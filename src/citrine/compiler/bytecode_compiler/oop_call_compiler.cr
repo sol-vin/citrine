@@ -7,11 +7,40 @@ module Citrine
   class BytecodeCompiler
     # Resolves the most specific overloaded function key in `@function_indices` for `base_name`
     # matching all inferred argument types (`$arity$T0_T1_...`), partial `Any` wildcards, `$arity$T0`, `$arity`, or `base_name`.
-    private def resolve_overloaded_callee(base_name : String, call_args : Array(Crystal::ASTNode), named_count : Int32 = 0) : String?
-      supplied_arity = call_args.size + named_count
-      arg_tags = call_args.map { |a| overload_param_tag(infer_expr_type(a)) }
+    private def resolve_overloaded_callee(
+      base_name : String,
+      call_args : Array(Crystal::ASTNode),
+      named_count : Int32 = 0,
+      has_captured_block : Bool = false,
+    ) : String?
+      if has_captured_block
+        if blk_match = resolve_overloaded_callee_with_tags(
+             base_name,
+             call_args.map { |a| overload_param_tag(infer_expr_type(a)) } + ["Proc"],
+             call_args.size + named_count + 1,
+             call_args.size + 1,
+             allow_base_fallback: false
+           )
+          return blk_match
+        end
+      end
+      resolve_overloaded_callee_with_tags(
+        base_name,
+        call_args.map { |a| overload_param_tag(infer_expr_type(a)) },
+        call_args.size + named_count,
+        call_args.size,
+        allow_base_fallback: true
+      )
+    end
 
-      if supplied_arity > 0 && call_args.size == supplied_arity
+    private def resolve_overloaded_callee_with_tags(
+      base_name : String,
+      arg_tags : Array(String),
+      supplied_arity : Int32,
+      positional_count : Int32,
+      allow_base_fallback : Bool = true,
+    ) : String?
+      if supplied_arity > 0 && positional_count == supplied_arity
         exact_key = "#{base_name}$#{supplied_arity}$#{arg_tags.join("_")}"
         return exact_key if @function_indices.has_key?(exact_key)
 
@@ -54,7 +83,7 @@ module Citrine
 
       arity_key = "#{base_name}$#{supplied_arity}"
       return arity_key if @function_indices.has_key?(arity_key)
-      return base_name if @function_indices.has_key?(base_name)
+      return base_name if allow_base_fallback && @function_indices.has_key?(base_name)
       nil
     end
 
@@ -211,9 +240,10 @@ module Citrine
         init_name : String? = nil
         walk_init_cls : String? = obj_str
         seen_init = Set(String).new
+        has_blk_init = !node.block.nil? || !node.block_arg.nil?
         while walk_init_cls && !seen_init.includes?(walk_init_cls)
           seen_init << walk_init_cls
-          if found_init = resolve_overloaded_callee("#{walk_init_cls}#initialize", node.args, named_cnt)
+          if found_init = resolve_overloaded_callee("#{walk_init_cls}#initialize", node.args, named_cnt, has_blk_init)
             init_name = found_init
             break
           end
@@ -366,6 +396,7 @@ module Citrine
         base_cls_info : ClassInfo? = nil
         exp_args_probe = node.args.any?(&.is_a?(Crystal::Splat)) ? expand_splat_args(node.args) : node.args
         named_cnt_probe = node.named_args.try(&.size) || 0
+        has_blk_probe = !node.block.nil? || !node.block_arg.nil?
         if clean_rt = strip_nilable_type(recv_type)
           clean_recv = clean_rt.split("(").first.strip
           clean_recv = clean_recv[2..-1] if clean_recv.starts_with?("::")
@@ -374,7 +405,7 @@ module Citrine
           seen_cls = Set(String).new
           while curr_cls && !seen_cls.includes?(curr_cls)
             seen_cls << curr_cls
-            if found_m = resolve_overloaded_callee("#{curr_cls}##{node.name}", exp_args_probe, named_cnt_probe)
+            if found_m = resolve_overloaded_callee("#{curr_cls}##{node.name}", exp_args_probe, named_cnt_probe, has_blk_probe)
               matched_method = found_m
               break
             end
@@ -390,7 +421,7 @@ module Citrine
           end
           subclasses.sort_by! { |c| -c.ancestor_ids(@classes).size }
           subclasses.each do |sub_c|
-            if (sub_key = resolve_overloaded_callee("#{sub_c.name}##{node.name}", exp_args_probe, named_cnt_probe)) && (sub_f_idx = @function_indices[sub_key]?)
+            if (sub_key = resolve_overloaded_callee("#{sub_c.name}##{node.name}", exp_args_probe, named_cnt_probe, has_blk_probe)) && (sub_f_idx = @function_indices[sub_key]?)
               poly_candidates << {sub_c.class_id, sub_f_idx} if sub_key != matched_method
             end
           end
@@ -542,10 +573,11 @@ module Citrine
         matched_self_method : String? = nil
         exp_self_probe = node.args.any?(&.is_a?(Crystal::Splat)) ? expand_splat_args(node.args) : node.args
         named_self_cnt = node.named_args.try(&.size) || 0
+        has_blk_self = !node.block.nil? || !node.block_arg.nil?
         seen_self = Set(String).new
         while self_cls && !seen_self.includes?(self_cls)
           seen_self << self_cls
-          if found_sm = resolve_overloaded_callee("#{self_cls}##{node.name}", exp_self_probe, named_self_cnt)
+          if found_sm = resolve_overloaded_callee("#{self_cls}##{node.name}", exp_self_probe, named_self_cnt, has_blk_self)
             matched_self_method = found_sm
             break
           end
@@ -563,7 +595,7 @@ module Citrine
           end
           subclasses.sort_by! { |c| -c.ancestor_ids(@classes).size }
           subclasses.each do |sub_c|
-            if (sub_key = resolve_overloaded_callee("#{sub_c.name}##{node.name}", exp_self_probe, named_self_cnt)) && (sub_f_idx = @function_indices[sub_key]?)
+            if (sub_key = resolve_overloaded_callee("#{sub_c.name}##{node.name}", exp_self_probe, named_self_cnt, has_blk_self)) && (sub_f_idx = @function_indices[sub_key]?)
               self_poly << {sub_c.class_id, sub_f_idx} if sub_f_idx != f_idx
             end
           end
@@ -652,6 +684,7 @@ module Citrine
 
       exp_free_probe = node.args.any?(&.is_a?(Crystal::Splat)) ? expand_splat_args(node.args) : node.args
       named_free_cnt = node.named_args.try(&.size) || 0
+      has_blk_free = !node.block.nil? || !node.block_arg.nil?
       func_idx = nil
       if !eff_mod_str.empty?
         parts = eff_mod_str.split("::")
@@ -659,7 +692,7 @@ module Citrine
           cand_prefix = parts[i..-1].join("::")
           [".", "::"].each do |sep|
             cand_name = "#{cand_prefix}#{sep}#{node.name}"
-            if (found_k = resolve_overloaded_callee(cand_name, exp_free_probe, named_free_cnt)) && (idx = @function_indices[found_k]?)
+            if (found_k = resolve_overloaded_callee(cand_name, exp_free_probe, named_free_cnt, has_blk_free)) && (idx = @function_indices[found_k]?)
               func_idx = idx
               break
             end
@@ -674,7 +707,7 @@ module Citrine
           cand_prefix = parts[0..(parts.size - 1 - i)].join("::")
           [".", "::"].each do |sep|
             cand_name = "#{cand_prefix}#{sep}#{node.name}"
-            if (found_k = resolve_overloaded_callee(cand_name, exp_free_probe, named_free_cnt)) && (idx = @function_indices[found_k]?)
+            if (found_k = resolve_overloaded_callee(cand_name, exp_free_probe, named_free_cnt, has_blk_free)) && (idx = @function_indices[found_k]?)
               func_idx = idx
               break
             end
@@ -686,7 +719,7 @@ module Citrine
       if func_idx.nil?
         [target_func_name, "#{obj_str}::#{node.name}", node.name].each do |cand_b|
           next if cand_b.starts_with?("::")
-          if (found_k = resolve_overloaded_callee(cand_b, exp_free_probe, named_free_cnt)) && (idx = @function_indices[found_k]?)
+          if (found_k = resolve_overloaded_callee(cand_b, exp_free_probe, named_free_cnt, has_blk_free)) && (idx = @function_indices[found_k]?)
             func_idx = idx
             break
           end

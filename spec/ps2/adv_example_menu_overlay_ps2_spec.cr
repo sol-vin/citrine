@@ -23,7 +23,7 @@ describe "00_adv_example_menu Dynamic MIPS R5900 Code Overlay Loader & Offloader
       pending! "PCSX2 not available"
     end
 
-    source_path = File.expand_path("adv_examples/00_adv_example_menu/main.cr")
+    source_path = File.expand_path("examples/advanced/14_dynamic_overlay_screensaver_menu/main.cr")
     File.exists?(source_path).should be_true
 
     dump_dir = File.expand_path("build/mem_dumps/adv_example_menu_overlay")

@@ -6,8 +6,8 @@ require "../../src/citrine/iso/iso_builder"
 require "../../src/citrine/iso/overlay_builder"
 
 describe Citrine::ISO::OverlayBuilder do
-  it "compiles all 11 adv_examples into valid COV1 MIPS R5900 overlays and packages 00_adv_example_menu ISO" do
-    menu_path = File.expand_path("adv_examples/00_adv_example_menu/main.cr")
+  it "compiles all 11 3D showcases into valid COV1 MIPS R5900 overlays and packages 14_dynamic_overlay_screensaver_menu ISO" do
+    menu_path = File.expand_path("examples/advanced/14_dynamic_overlay_screensaver_menu/main.cr")
     File.exists?(menu_path).should be_true
 
     Citrine::ISO::DiscManifest.reset!
@@ -86,16 +86,16 @@ describe Citrine::ISO::OverlayBuilder do
     end
   end
 
-  it "compiles standalone main.cr for all Windows screensavers (05..08) and 3D GL blending examples (09..11) cleanly" do
+  it "compiles standalone main.cr for all Windows screensavers (18..22) and 3D GL blending examples (23..25) cleanly" do
     [
-      "adv_examples/04_win95_3d_pipes/main.cr",
-      "adv_examples/05_win95_3d_maze/main.cr",
-      "adv_examples/06_ps2_starfield_odyssey/main.cr",
-      "adv_examples/07_win95_mystify/main.cr",
-      "adv_examples/08_win95_3d_flowerbox/main.cr",
-      "adv_examples/09_gl_3d_blend_alchemy/main.cr",
-      "adv_examples/10_gl_3d_color_space_volume/main.cr",
-      "adv_examples/11_gl_3d_crystal_cathedral/main.cr",
+      "examples/advanced/18_win95_3d_pipes/main.cr",
+      "examples/advanced/19_win95_3d_maze/main.cr",
+      "examples/advanced/20_ps2_starfield_odyssey/main.cr",
+      "examples/advanced/21_win95_mystify/main.cr",
+      "examples/advanced/22_win95_3d_flowerbox/main.cr",
+      "examples/advanced/23_gl_3d_blend_alchemy/main.cr",
+      "examples/advanced/24_gl_3d_color_space_volume/main.cr",
+      "examples/advanced/25_gl_3d_crystal_cathedral/main.cr",
     ].each do |rel_path|
       full = File.expand_path(rel_path)
       File.exists?(full).should be_true
@@ -110,7 +110,7 @@ describe Citrine::ISO::OverlayBuilder do
     end
 
     # Verify 04_win95_3d_pipes has zero mismatched gold-valve overrides or Candy-Cane joint color splits
-    pipes_src = File.read(File.expand_path("adv_examples/04_win95_3d_pipes/src/sim/pipes_world.cr"))
+    pipes_src = File.read(File.expand_path("examples/advanced/18_win95_3d_pipes/src/sim/pipes_world.cr"))
     pipes_src.includes?("is_gold").should be_false
     pipes_src.includes?("0x953D919E").should be_false
     pipes_src.includes?("append_flange_valve").should be_true

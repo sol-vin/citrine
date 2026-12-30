@@ -19,8 +19,13 @@ module Citrine
         return dest
       end
 
-      # Concurrency: Channel.new(cap)
-      if (obj_str.includes?("Channel") || node.name == "channel_new") && (node.name == "new" || node.name == "channel_new")
+      # Concurrency: Channel.new(cap) / Channel(T).new(cap) — never hijack user classes whose names contain "Channel"!
+      is_builtin_channel_ctor =
+        (node.name == "channel_new") ||
+          (node.name == "new" && !@classes.has_key?(obj_str) &&
+            (obj_str == "Channel" || obj_str.starts_with?("Channel(") ||
+              obj_str == "Citrine::Channel" || obj_str.starts_with?("Citrine::Channel(")))
+      if is_builtin_channel_ctor
         cap_reg = if node.args.size > 0
                     compile_node(node.args[0], allocator, instructions, fn)
                   else
@@ -35,7 +40,7 @@ module Citrine
       end
 
       # Concurrency: ch.send(val)
-      if node.name == "send" && node.obj && node.args.size == 1
+      if node.name == "send" && node.obj && node.args.size == 1 && !user_type_defines_method?(node.obj, "send")
         ch_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
         val_reg = compile_node(node.args[0], allocator, instructions, fn)
         seq_base = allocator.alloc_contiguous(2)
@@ -51,7 +56,7 @@ module Citrine
       end
 
       # Concurrency: ch.receive
-      if node.name == "receive" && node.obj
+      if node.name == "receive" && node.obj && !user_type_defines_method?(node.obj, "receive")
         ch_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
         instr_val = Instruction.call_native_raw(dest, ch_reg, NativeId::ChannelReceive)
         instructions << Instruction.new(instr_val)

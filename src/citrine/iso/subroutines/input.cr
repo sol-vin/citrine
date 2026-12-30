@@ -1,51 +1,67 @@
 module Citrine
   module ISO
     class RuntimeSubroutines
+      # Computes SPRAM base address for Port 0..3 into T0:
+      #   Port 0 -> 0x70000010, Port 1 -> 0x70000024, Port 2 -> 0x70000180, Port 3 -> 0x70000194
+      # Branches to `oob_label` if `port_reg` is outside `0..3`.
+      private def self.emit_pad_port_base(emitter : MipsEmitter, port_reg : Int32, oob_label : String, lbl_prefix : String)
+        emitter.sltiu(T4, port_reg, 4)
+        emitter.beqz(T4, oob_label)
+        emitter.nop
+        emitter.sll(T1, port_reg, 4) # port * 16
+        emitter.sll(T2, port_reg, 2) # port * 4
+        emitter.addu(T1, T1, T2)     # port * 20
+        emitter.lui(T0, 0x7000)
+        emitter.sltiu(T4, port_reg, 2)
+        emitter.beqz(T4, "#{lbl_prefix}_p23")
+        emitter.nop
+        emitter.addiu(T0, T0, 0x0010)
+        emitter.j("#{lbl_prefix}_rdy")
+        emitter.nop
+        emitter.label("#{lbl_prefix}_p23")
+        emitter.addiu(T0, T0, 0x0158) # 0x0158 + 2*20 = 0x0180; + 3*20 = 0x0194
+        emitter.label("#{lbl_prefix}_rdy")
+        emitter.addu(T0, T0, T1)
+      end
+
       def self.emit_input_stub(sname : String, emitter : MipsEmitter, profile : ProgramProfile?, button_msg_addrs : Hash(String, UInt32)) : Bool
         case sname
-        when "Citrine_ButtonDown"  # A0 = port (0/1), A1 = button index
-          emitter.sll(T1, A0, 4)   # port * 16
-          emitter.sll(T2, A0, 2)   # port * 4
-          emitter.addu(T1, T1, T2) # port * 20
-          emitter.lui(T0, 0x7000)
-          emitter.addu(T0, T0, T1)
-          emitter.lw(V0, 16, T0) # load current buttons from 0x70000010 + port * 20
+        when "Citrine_ButtonDown" # A0 = port (0..3), A1 = button index
+          emit_pad_port_base(emitter, A0, "bdown_zero", "bdown")
+          emitter.lw(V0, 0, T0) # current buttons
           emitter.srlv(V0, V0, A1)
           emitter.andi(V0, V0, 1)
           emitter.jr(RA)
           emitter.nop
-        when "Citrine_ButtonPressed" # A0 = port (0/1), A1 = button index
-          emitter.sll(T1, A0, 4)     # port * 16
-          emitter.sll(T2, A0, 2)     # port * 4
-          emitter.addu(T1, T1, T2)   # port * 20
-          emitter.lui(T0, 0x7000)
-          emitter.addu(T0, T0, T1)
-          emitter.lw(V0, 24, T0) # load pressed buttons from 0x70000018 + port * 20
+          emitter.label("bdown_zero")
+          emitter.move(V0, ZERO)
+          emitter.jr(RA)
+          emitter.nop
+        when "Citrine_ButtonPressed" # A0 = port (0..3), A1 = button index
+          emit_pad_port_base(emitter, A0, "bpress_zero", "bpress")
+          emitter.lw(V0, 8, T0) # pressed buttons
           emitter.srlv(V0, V0, A1)
           emitter.andi(V0, V0, 1)
           emitter.jr(RA)
           emitter.nop
-        when "Citrine_ButtonReleased" # A0 = port (0/1), A1 = button index
-          emitter.sll(T1, A0, 4)      # port * 16
-          emitter.sll(T2, A0, 2)      # port * 4
-          emitter.addu(T1, T1, T2)    # port * 20
-          emitter.lui(T0, 0x7000)
-          emitter.addu(T0, T0, T1)
-          emitter.lw(V0, 28, T0) # load released buttons from 0x7000001C + port * 20
+          emitter.label("bpress_zero")
+          emitter.move(V0, ZERO)
+          emitter.jr(RA)
+          emitter.nop
+        when "Citrine_ButtonReleased" # A0 = port (0..3), A1 = button index
+          emit_pad_port_base(emitter, A0, "brel_zero", "brel")
+          emitter.lw(V0, 12, T0) # released buttons
           emitter.srlv(V0, V0, A1)
           emitter.andi(V0, V0, 1)
           emitter.jr(RA)
           emitter.nop
-        when "Citrine_GetAnalog" # A0 = port, A1 = axis (0=LX, 1=LY, 2=RX, 3=RY) -> V0 = IEEE-754 Float32 (-1.0..1.0)
-          emitter.sltiu(T4, A0, 2)
-          emitter.beqz(T4, "analog_zero")
+          emitter.label("brel_zero")
+          emitter.move(V0, ZERO)
+          emitter.jr(RA)
           emitter.nop
-          emitter.sll(T1, A0, 4)   # port * 16
-          emitter.sll(T2, A0, 2)   # port * 4
-          emitter.addu(T1, T1, T2) # port * 20
-          emitter.lui(T0, 0x7000)
-          emitter.addu(T0, T0, T1)
-          emitter.lw(T2, 32, T0) # load DualShock 2 padRead buf[4..7] ([RX, RY, LX, LY]) from 0x70000020 / 0x70000034
+        when "Citrine_GetAnalog" # A0 = port (0..3), A1 = axis (0=LX, 1=LY, 2=RX, 3=RY) -> V0 = IEEE-754 Float32 (-1.0..1.0)
+          emit_pad_port_base(emitter, A0, "analog_zero", "ganlg")
+          emitter.lw(T2, 16, T0) # load DualShock 2 padRead buf[4..7] ([RX, RY, LX, LY])
           emitter.beqz(T2, "analog_zero")
           emitter.nop
           emitter.addiu(T3, ZERO, -1) # 0xFFFFFFFF = SIO2 disconnected / digital-mode idle pull-up
@@ -86,16 +102,29 @@ module Citrine
           emitter.move(V0, ZERO)
           emitter.jr(RA)
           emitter.nop
-        when "Citrine_SetRumble" # A0 = port, A1 = small_motor, A2 = large_motor
-          emitter.andi(T1, A0, 1)
-          emitter.sll(T1, T1, 2) # port * 4
-          emitter.lui(T0, 0x7000)
-          emitter.addu(T0, T0, T1)
+        when "Citrine_SetRumble" # A0 = port (0..3), A1 = small_motor, A2 = large_motor
+          emitter.sltiu(T4, A0, 4)
+          emitter.beqz(T4, "srum_ret")
+          emitter.nop
           emitter.andi(A1, A1, 1)
           emitter.andi(A2, A2, 0xFF)
           emitter.sll(A2, A2, 8)
           emitter.or_(A1, A1, A2)
-          emitter.sw(A1, 0x50, T0) # 0x70000050 + port*4 (isolated from Port 1 buttons at 0x70000024!)
+          emitter.lui(T0, 0x7000)
+          emitter.sltiu(T4, A0, 2)
+          emitter.beqz(T4, "srum_p23")
+          emitter.nop
+          emitter.sll(T1, A0, 2)
+          emitter.addu(T0, T0, T1)
+          emitter.sw(A1, 0x50, T0) # 0x70000050 + port*4
+          emitter.j("srum_ret")
+          emitter.nop
+          emitter.label("srum_p23")
+          emitter.addiu(T1, A0, -2)
+          emitter.sll(T1, T1, 2)
+          emitter.addu(T0, T0, T1)
+          emitter.sw(A1, 0x1A8, T0) # 0x700001A8 + (port-2)*4
+          emitter.label("srum_ret")
           emitter.move(V0, ZERO)
           emitter.jr(RA)
           emitter.nop

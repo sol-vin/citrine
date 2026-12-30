@@ -661,9 +661,16 @@ module Citrine
           emitter.beqz(T3, "glb_ret")
           emitter.nop
 
-          # QW0: XYOFFSET_1 = (1728<<4, 1824<<4) = (0x6C00, 0x7200)
+          # QW0: XYOFFSET_1 = ((2048 - vp_cx)<<4, (2048 - vp_cy)<<4) (defaults to 0x6C00, 0x7200)
           emitter.ori(T4, ZERO, 0x6C00)
           emitter.ori(T5, ZERO, 0x7200)
+          emitter.lw(T6, MM::SPRAM_VP_ACTIVE, T0)
+          emitter.beqz(T6, "glb_xyo_st")
+          emitter.nop
+          emitter.ori(T6, ZERO, 2048)
+          emitter.lw(T4, MM::SPRAM_VP_CX, T0); emitter.subu(T4, T6, T4); emitter.sll(T4, T4, 4)
+          emitter.lw(T5, MM::SPRAM_VP_CY, T0); emitter.subu(T5, T6, T5); emitter.sll(T5, T5, 4)
+          emitter.label("glb_xyo_st")
           emitter.sw(T4, 0, T2); emitter.sw(T5, 4, T2); emitter.ori(T6, ZERO, 0x18); emitter.sw(T6, 8, T2); emitter.sw(ZERO, 12, T2)
           # QW1: ZBUF_1 (0x4E) -> ZBP=140, PSMZ32, ZMSK=zmsk
           emitter.ori(T4, ZERO, 140)

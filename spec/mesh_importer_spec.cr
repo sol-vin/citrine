@@ -441,7 +441,7 @@ describe Citrine::Importers::MeshImporter do
     stl_mdl.bounds.max_y.should be_close(10.0_f32, 0.01_f32)
 
     # Also test real Binary STL asset from 23_model_viewer
-    bin_stl_path = "examples/23_model_viewer/models_src/stl/fountainRound.stl"
+    bin_stl_path = "examples/advanced/03_multi_format_model_viewer/models_src/stl/fountainRound.stl"
     if File.file?(bin_stl_path)
       bin_stl = Citrine::Importers::StlImporter.import(File.read(bin_stl_path).to_slice, "fountain")
       bin_stl.meshes.size.should be >= 1
@@ -450,7 +450,7 @@ describe Citrine::Importers::MeshImporter do
   end
 
   it "decodes real PNG textures via pure-Crystal ImageImporter.import_png" do
-    png_path = "examples/23_model_viewer/models_src/gltf/dungeon_texture.png"
+    png_path = "examples/advanced/03_multi_format_model_viewer/models_src/gltf/dungeon_texture.png"
     if File.file?(png_path)
       tex = Citrine::Importers::ImageImporter.import_png(File.read(png_path).to_slice)
       tex.width.should be > 16

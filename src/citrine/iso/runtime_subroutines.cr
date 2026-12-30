@@ -21,6 +21,7 @@ module Citrine
         "Citrine_ClearBackground",
         "Citrine_SetBlendMode",
         "Citrine_ClearDepthBuffer",
+        "Citrine_SetViewport",
         "Citrine_GSDrawBatch3D",
         "Citrine_GSDrawTexBatch3D",
         "Citrine_OverlayLoad",

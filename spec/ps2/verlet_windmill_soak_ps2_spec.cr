@@ -58,7 +58,7 @@ private def parse_soak_heartbeat(line : String) : SoakHeartbeat?
 end
 
 describe "Citrine PS2 Long-Run Soak & 32 MB Memory-Map Audit: Verlet Windmill Chamber" do
-  it "compiles multi-file adv_examples/01_verlet_windmill_chamber, runs sustained PCSX2 soak, verifies ball spawning/deletion/movement, and audits 3x 32 MB RAM dumps" do
+  it "compiles multi-file examples/advanced/15_verlet_windmill_chamber, runs sustained PCSX2 soak, verifies ball spawning/deletion/movement, and audits 3x 32 MB RAM dumps" do
     unless Citrine::Debugger::Pcsx2Bridge.available?
       if ENV["REQUIRE_PCSX2"]? == "1"
         fail "PCSX2 + PS2 BIOS required (REQUIRE_PCSX2=1) but not found."
@@ -66,7 +66,7 @@ describe "Citrine PS2 Long-Run Soak & 32 MB Memory-Map Audit: Verlet Windmill Ch
       pending! "PCSX2 not available"
     end
 
-    source_path = File.expand_path("adv_examples/01_verlet_windmill_chamber/main.cr")
+    source_path = File.expand_path("examples/advanced/15_verlet_windmill_chamber/main.cr")
     File.exists?(source_path).should be_true
 
     dump_dir = File.expand_path("build/mem_dumps/verlet_windmill_soak")

@@ -70,11 +70,11 @@ All files inside `assets/cc0_library/` are dedicated to the public domain under 
 
 ## 2. Example Showcase Media (`examples/`)
 
-- **Video Showcase (`examples/21_gta_streaming_and_fmv/` & `examples/22_video_player/`)**:
+- **Video Showcase (`examples/advanced/09_open_world_zone_streaming/` & `examples/advanced/02_dvd_cinema_video_player/`)**:
   - `Glasses_lying_on_a_laptop_keyboard,_while_a_TV_broadcast_is_reflected_in_the_glasses_and_on_the_laptop_screen.webm`
   - **Author**: C.Suthorn (Wikimedia Commons)
   - **License**: `CC0-1.0` Public Domain
-- **Unicode & Typeface Showcase (`examples/10_cd_player/assets/fonts/` & `examples/24_font_explorer/fonts_src/`)**:
+- **Unicode & Typeface Showcase (`examples/advanced/01_optical_music_player/assets/fonts/` & `examples/advanced/04_pan_unicode_font_explorer/fonts_src/`)**:
   - `VonwaonBitmap-16px.ttf` by Haoyu Qiu (`CC0-1.0`), `BoutiqueBitmap9x9.ttf` by Luke Liu (`SIL OFL-1.1`), `ark-pixel-10px-monospaced-latin.ttf` by TakWolf (`SIL OFL-1.1`), `SevenFifteenMonoRounded-Regular.ttf` (`SIL OFL-1.1`), `AvenuePixel-Regular.otf` (`SIL OFL-1.1`), `Abstractus.woff` & `BadComic-Regular.ttf` by GGBotNet (`CC0-1.0` / `SIL OFL-1.1`), `dot_gothic_8x8-mono.png` (`SIL OFL-1.1`).
-- **Optical Music Player Demo (`examples/10_cd_player/album/`)**:
-  - *Moonrise* by **Night Tempo** (included strictly as the `10_cd_player` demo soundtrack showcase; not part of the `CC0-1.0` redistributable starter asset library).
+- **Optical Music Player Demo (`examples/advanced/01_optical_music_player/album/`)**:
+  - *Moonrise* by **Night Tempo** (included strictly as the `01_optical_music_player` demo soundtrack showcase; not part of the `CC0-1.0` redistributable starter asset library).

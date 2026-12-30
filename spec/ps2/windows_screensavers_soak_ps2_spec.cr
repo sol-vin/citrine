@@ -137,7 +137,7 @@ describe "Citrine PS2 Classic Windows Screensavers Soak & 32 MB Memory Audit Sui
     end
     run = run_screensaver_soak(
       "win95_maze_soak",
-      "adv_examples/05_win95_3d_maze/main.cr",
+      "examples/advanced/19_win95_3d_maze/main.cr",
       "[SOAK] INIT Win95Maze3D"
     )
     last = run.heartbeats.last
@@ -151,7 +151,7 @@ describe "Citrine PS2 Classic Windows Screensavers Soak & 32 MB Memory Audit Sui
     end
     run = run_screensaver_soak(
       "ps2_starfield_soak",
-      "adv_examples/06_ps2_starfield_odyssey/main.cr",
+      "examples/advanced/20_ps2_starfield_odyssey/main.cr",
       "[SOAK] INIT StarfieldOdyssey3D"
     )
     last = run.heartbeats.last
@@ -164,7 +164,7 @@ describe "Citrine PS2 Classic Windows Screensavers Soak & 32 MB Memory Audit Sui
     end
     run = run_screensaver_soak(
       "win95_mystify_soak",
-      "adv_examples/07_win95_mystify/main.cr",
+      "examples/advanced/21_win95_mystify/main.cr",
       "[SOAK] INIT Win95Mystify"
     )
     last = run.heartbeats.last
@@ -178,7 +178,7 @@ describe "Citrine PS2 Classic Windows Screensavers Soak & 32 MB Memory Audit Sui
     end
     run = run_screensaver_soak(
       "win95_flowerbox_soak",
-      "adv_examples/08_win95_3d_flowerbox/main.cr",
+      "examples/advanced/22_win95_3d_flowerbox/main.cr",
       "[SOAK] INIT Win95FlowerBox3D"
     )
     last = run.heartbeats.last

@@ -31,7 +31,7 @@ describe "Citrine Embedded Media & R5900 Disassembler (Zero External CLI Subproc
 
       # 1. Image decoding (PNG + JPEG) & TextureConditioner -> .cbt + opaque crop detection
       png_src = "assets/cc0_library/textures/spritesheet_lasers.png"
-      jpg_src = "examples/10_cd_player/album/cover.jpg"
+      jpg_src = "examples/advanced/01_optical_music_player/album/cover.jpg"
 
       crop = Citrine::Importers::TextureConditioner.detect_opaque_crop(png_src)
       crop.should_not be_nil
@@ -73,7 +73,7 @@ describe "Citrine Embedded Media & R5900 Disassembler (Zero External CLI Subproc
       (File.size(cdda_out) % 2352).should eq(0)
 
       # 3. Video probing, poster .cbt, CVF2 encoding + PSNR verification, and MPEG-2 .pss encoding
-      webm_src = "examples/21_gta_streaming_and_fmv/assets/original/Glasses_lying_on_a_laptop_keyboard,_while_a_TV_broadcast_is_reflected_in_the_glasses_and_on_the_laptop_screen.webm"
+      webm_src = "examples/advanced/09_open_world_zone_streaming/assets/original/Glasses_lying_on_a_laptop_keyboard,_while_a_TV_broadcast_is_reflected_in_the_glasses_and_on_the_laptop_screen.webm"
       vprobe = Citrine::Tools::VideoImporter.probe(webm_src)
       vprobe.width.should be > 64
       vprobe.height.should be > 64

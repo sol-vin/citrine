@@ -1106,40 +1106,51 @@ module Citrine
   end
 end
 
-# Top-level DSL aliases
-Draw3D   = Citrine::Draw3D
+# Top-level shortcut alias to `Citrine::Draw3D`.
+Draw3D = Citrine::Draw3D
+# Top-level shortcut alias to `Citrine::Material`.
 Material = Citrine::Material
-Mesh     = Citrine::Mesh
-Model    = Citrine::Model
+# Top-level shortcut alias to `Citrine::Mesh`.
+Mesh = Citrine::Mesh
+# Top-level shortcut alias to `Citrine::Model`.
+Model = Citrine::Model
 
+# Bakes a 3D model (`.glb`, `.gltf`, `.obj`, `.fbx`, `.dae`, `.stl`) and its embedded/companion textures into a `CBM2` binary mesh on disc at compile time.
 def bake_model(path : String, target : String? = nil, texture_size : Int32 = 128, clut : Int32 = 8) : String
   Citrine.bake_model(path, target, texture_size, clut)
 end
 
+# Bakes raw 3D geometry into a PS2 `CBM2` mesh resource on disc at compile time.
 def bake_mesh(path : String, target : String? = nil) : String
   Citrine.bake_mesh(path, target)
 end
 
+# Loads a compiled `CBM2` 3D `Model` from optical disc / `.PAK` VFS into Tier-2 RDRAM and uploads its textures to GS VRAM.
 def load_model(path : String) : Model
   Citrine.load_model(path)
 end
 
+# Releases a loaded 3D `Model`'s RDRAM geometry buffers and associated GS VRAM texture slots.
 def unload_model(model : Model)
   Citrine.unload_model(model)
 end
 
+# Renders a 3D `Model` at world `position` with uniform `scale` and vertex `tint` inside a `begin_mode_3d` pass.
 def draw_model(model : Model, position : Vector3, scale : Float32 = 1.0_f32, tint : Color = Color::White)
   Citrine.draw_model(model, position, scale, tint)
 end
 
+# Renders a 3D `Model` with explicit `rotation_axis`, `rotation_angle` (degrees), non-uniform `scale`, and `tint`.
 def draw_model_ex(model : Model, position : Vector3, rotation_axis : Vector3, rotation_angle : Float32, scale : Vector3, tint : Color = Color::White)
   Citrine.draw_model_ex(model, position, rotation_axis, rotation_angle, scale, tint)
 end
 
+# Submits a single shaded 3D triangle `(v1, v2, v3)` in world space to the active 3D camera pipeline.
 def draw_triangle_3d(v1 : Vector3, v2 : Vector3, v3 : Vector3, color : Color = Color::White)
   Citrine.draw_triangle_3d(v1, v2, v3, color)
 end
 
+# Renders a camera-facing 3D billboard quad textured with `texture` at world `position` and world `size`.
 def draw_billboard(camera : Camera3D, texture : Texture, position : Vector3, size : Float32, tint : Color = Color::White)
   Citrine.draw_billboard(camera, texture, position, size, tint)
 end
