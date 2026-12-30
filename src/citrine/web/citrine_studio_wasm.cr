@@ -407,7 +407,7 @@ module Citrine
         end
 
         Dir.mkdir_p(File.dirname(output_iso))
-        runner.build_iso(cbc_path, output_iso, loose: loose_mode)
+        runner.build_iso(cbc_path, output_iso, loose: loose_mode, project_dir: project_dir)
 
         iso_size = File.exists?(output_iso) ? File.size(output_iso) : 0_i64
         total_sectors = (iso_size // 2048).to_u64

@@ -51,6 +51,12 @@ void wavellite_flush_stdio(void) {
 }
 
 EMSCRIPTEN_KEEPALIVE
+int citrine_tool_host_setenv(const char *key, const char *val) {
+  if (!key || !key[0]) return -1;
+  return setenv(key, val ? val : "", 1);
+}
+
+EMSCRIPTEN_KEEPALIVE
 uintptr_t wavellite_stack_base(void) {
   return emscripten_stack_get_base();
 }

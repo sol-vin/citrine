@@ -149,7 +149,7 @@ for (const folder of exampleFolders) {
       if (folder === '22_video_player' && rel === 'main.cr') {
         content = content.replace(
           '../21_gta_streaming_and_fmv/assets/original/Glasses_lying_on_a_laptop_keyboard,_while_a_TV_broadcast_is_reflected_in_the_glasses_and_on_the_laptop_screen.webm',
-          'assets/videos/tv_reflection.webm'
+          'videos_src/tv_reflection.webm'
         );
       } else if (folder === '23_model_viewer' && rel === 'main.cr') {
         content = content
@@ -219,7 +219,7 @@ for (const folder of exampleFolders) {
       'Glasses_lying_on_a_laptop_keyboard,_while_a_TV_broadcast_is_reflected_in_the_glasses_and_on_the_laptop_screen.webm'
     );
     const staged = stageBinaryAsset(vidAbs);
-    binaryAssets.push({ path: 'assets/videos/tv_reflection.webm', url: staged.url, size: staged.size, sha: staged.sha256_16 });
+    binaryAssets.push({ path: 'videos_src/tv_reflection.webm', url: staged.url, size: staged.size, sha: staged.sha256_16 });
   }
 
   catalogExamples.push({

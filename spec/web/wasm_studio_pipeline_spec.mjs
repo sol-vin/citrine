@@ -238,14 +238,15 @@ async function verifyIsoBootsInPcsx2(isoPath, label) {
       if (fs.existsSync(emulogPath)) diskLog = fs.readFileSync(emulogPath, 'utf8');
     } catch (_) {}
     const all = combinedLog + '\n' + diskLog;
-    if (all.includes('Entering __main__') || all.includes('[CITRINE]') || all.includes('Citrine PS2 Runtime')) {
+    if (all.includes('Entering __main__')) {
       booted = true;
-      // Let it render ~1.5s of frames to ensure zero crash/panic!
-      await new Promise((r) => setTimeout(r, 1500));
+      // Let __main__ execute ~2.5s of game frames (loading DISC.TOC, fonts, textures, SPU2 streams) to verify zero panic!
+      await new Promise((r) => setTimeout(r, 2500));
       let afterLog = '';
       try { if (fs.existsSync(emulogPath)) afterLog = fs.readFileSync(emulogPath, 'utf8'); } catch (_) {}
       const checkAll = combinedLog + '\n' + afterLog;
       assert.ok(!checkAll.includes('[CITRINE PANIC]'), `PCSX2 reported [CITRINE PANIC]:\n${checkAll}`);
+      assert.ok(!/file not found/i.test(checkAll), `PCSX2 reported File Not Found:\n${checkAll}`);
       assert.ok(!checkAll.includes('TLB Miss'), `PCSX2 reported TLB Miss:\n${checkAll}`);
       break;
     }
@@ -598,33 +599,76 @@ async function main() {
   console.log('[5/7] PASS — In-browser WASM Crystal::Parser live Game Docs extraction verified.');
 
   // ---------------------------------------------------------------------------
-  // 5. Dual-Engine Macro-Tool Example (`23_model_viewer` -> `tools/pack_models.cr`)
+  // 5. Non-Macro `assets/**/*` Auto-Ingestion (`20_crystal_vanguard_shmup`) +
+  //    Dual-Engine Macro-Tool Examples (`23_model_viewer` & `10_cd_player` Moonrise!)
   // ---------------------------------------------------------------------------
-  await ensureV8ToolWorker();
-  const ex23 = CITRINE_EXAMPLES.find((e) => e.id === '23_model_viewer');
-  cleanDirFs(studioMod.FS, '/work/project');
-  for (const [rel, txt] of Object.entries(ex23.files)) {
-    const full = `/work/project/${rel}`;
-    mkdirpFs(studioMod.FS, path.posix.dirname(full));
-    studioMod.FS.writeFile(full, Buffer.from(txt, 'utf8'));
-  }
-  for (const bin of ex23.binaryAssets) {
-    const mediaPath = path.resolve(distStudioDir, bin.url);
-    const full = `/work/project/${bin.path}`;
-    mkdirpFs(studioMod.FS, path.posix.dirname(full));
-    studioMod.FS.writeFile(full, new Uint8Array(fs.readFileSync(mediaPath)));
-  }
+  const stageExampleWorkspace = (exId) => {
+    const ex = CITRINE_EXAMPLES.find((e) => e.id === exId);
+    assert.ok(ex, `Missing example ${exId}`);
+    cleanDirFs(studioMod.FS, '/work/project');
+    for (const [rel, txt] of Object.entries(ex.files)) {
+      const full = `/work/project/${rel}`;
+      mkdirpFs(studioMod.FS, path.posix.dirname(full));
+      studioMod.FS.writeFile(full, Buffer.from(txt, 'utf8'));
+    }
+    for (const bin of ex.binaryAssets) {
+      const mediaPath = path.resolve(distStudioDir, bin.url);
+      const full = `/work/project/${bin.path}`;
+      mkdirpFs(studioMod.FS, path.posix.dirname(full));
+      studioMod.FS.writeFile(full, new Uint8Array(fs.readFileSync(mediaPath)));
+    }
+    return ex;
+  };
 
+  // 5a. `20_crystal_vanguard_shmup` (`assets/boom.vag`, `assets/laser.vag` auto-ingestion)
+  stageExampleWorkspace('20_crystal_vanguard_shmup');
+  const iso20 = callStudioJson('citrine_studio_wasm_build_iso', {
+    entry_path: '/work/project/main.cr',
+    project_dir: '/work/project',
+    output_iso: '/tmp/ex20_shmup_wasm.iso',
+  });
+  assert.equal(iso20.ok, true, JSON.stringify(iso20));
+  const toc20Paths = (iso20.toc_entries || []).map((t) => t.logical_path);
+  assert.ok(toc20Paths.includes('boom.vag') && toc20Paths.includes('laser.vag'), `Missing .vag assets in 20_crystal_vanguard_shmup DISC.TOC: ${JSON.stringify(toc20Paths)}`);
+
+  // 5b. `23_model_viewer` (`{{ run("tools/pack_models.cr") }}`)
+  await ensureV8ToolWorker();
+  stageExampleWorkspace('23_model_viewer');
   const iso23 = callStudioJson('citrine_studio_wasm_build_iso', {
     entry_path: '/work/project/main.cr',
     project_dir: '/work/project',
     output_iso: '/tmp/ex23_model_viewer_wasm.iso',
   });
   assert.equal(iso23.ok, true, JSON.stringify(iso23));
+  const toc23Paths = (iso23.toc_entries || []).map((t) => t.logical_path);
+  assert.ok(toc23Paths.includes('models/catalog.bin'), `Expected models/catalog.bin in 23_model_viewer DISC.TOC, got ${JSON.stringify(toc23Paths)}`);
   const iso23Bytes = studioMod.FS.readFile('/tmp/ex23_model_viewer_wasm.iso');
-  assert.ok(iso23Bytes.byteLength >= 128 * 2048 && iso23Bytes.byteLength % 2048 === 0, `Unexpected 23_model_viewer ISO size: ${iso23Bytes.byteLength}`);
+  assert.ok(iso23Bytes.byteLength >= 300 * 2048 && iso23Bytes.byteLength % 2048 === 0, `Unexpected 23_model_viewer ISO size: ${iso23Bytes.byteLength}`);
+
+  // 5c. `10_cd_player` Moonrise Optical Music Player (`{{ run("tools/pack_music.cr") }}` -> DVD-ROM UDF 1.02 + SPU2 .cas + CBF2 + 512x512 cover.cbt!)
+  stageExampleWorkspace('10_cd_player');
+  const iso10 = callStudioJson('citrine_studio_wasm_build_iso', {
+    entry_path: '/work/project/main.cr',
+    project_dir: '/work/project',
+    output_iso: '/tmp/ex10_cd_player_wasm.iso',
+  });
+  assert.equal(iso10.ok, true, JSON.stringify(iso10));
+  const toc10Paths = (iso10.toc_entries || []).map((t) => t.logical_path);
+  for (const reqVfs of [
+    'albums/library.bin',
+    'albums/ui_micro.cbf',
+    'albums/ui_font.cbf',
+    'albums/ui_title.cbf',
+    'albums/a000/cover.cbt',
+    'albums/a000/t000.cas',
+    'albums/a000/t001.cas',
+  ]) {
+    assert.ok(toc10Paths.includes(reqVfs), `Missing '${reqVfs}' in 10_cd_player Moonrise DISC.TOC! Got: ${JSON.stringify(toc10Paths)}`);
+  }
+  const iso10Bytes = studioMod.FS.readFile('/tmp/ex10_cd_player_wasm.iso');
+  assert.ok(iso10Bytes.byteLength >= 10 * 1024 * 1024 && iso10Bytes.byteLength % 2048 === 0, `Expected >= 10 MB Moonrise DVD ISO, got ${iso10Bytes.byteLength}`);
   console.log(
-    `[6/7] PASS — Dual-Engine WASM compiled & ran 23_model_viewer ({{ run("tools/pack_models.cr") }}) -> ${iso23.iso_bytes} B PS2 ISO!`
+    `[6/7] PASS — Dual-Engine WASM mastered 20_shmup, 23_model_viewer (${iso23.iso_bytes} B) & 10_cd_player Moonrise (${iso10.iso_bytes} B, ${toc10Paths.length} DISC.TOC entries)!`
   );
 
   // ---------------------------------------------------------------------------
@@ -632,6 +676,10 @@ async function main() {
   // ---------------------------------------------------------------------------
   const tmpHostDir = fs.mkdtempSync(path.join(os.tmpdir(), 'citrine-wasm-pcsx2-'));
   try {
+    const hostIso10 = path.join(tmpHostDir, 'ex10_cd_player_wasm.iso');
+    fs.writeFileSync(hostIso10, iso10Bytes);
+    await verifyIsoBootsInPcsx2(hostIso10, '10_cd_player Moonrise Optical Player (WASM Dual-Engine DVD ISO)');
+
     const hostIso23 = path.join(tmpHostDir, 'ex23_model_viewer_wasm.iso');
     fs.writeFileSync(hostIso23, iso23Bytes);
     await verifyIsoBootsInPcsx2(hostIso23, '23_model_viewer (WASM Dual-Engine ISO)');
@@ -724,19 +772,26 @@ async function runToolWorkerThread() {
 
       const outArr = [];
       const errArr = [];
+      const cacheDir = reqObj.cache_dir || `${projDir}/.citrine/cache`;
+      const sessId = reqObj.session_id || 'v8_1';
+      const envPairs = {
+        HOME: '/tmp',
+        TMPDIR: '/tmp',
+        CITRINE_PROJECT_DIR: projDir,
+        CITRINE_CALLER_FILE: reqObj.caller_file || '',
+        CITRINE_CALLER_DIR: reqObj.caller_dir || projDir,
+        CITRINE_CACHE_DIR: cacheDir,
+        CITRINE_TOOL_CACHE_DIR: cacheDir,
+        CITRINE_BUILD_SESSION: sessId,
+        CITRINE_TOOL_SESSION: sessId,
+        CITRINE_TOOL_MANIFEST: reqObj.manifest_path,
+      };
       const hostMod = await CitrineToolHostModule({
         wasmBinary: toolHostWasmBytes,
         preRun: [
           (m) => {
             if (m.ENV) {
-              m.ENV.HOME = '/tmp';
-              m.ENV.TMPDIR = '/tmp';
-              m.ENV.CITRINE_PROJECT_DIR = projDir;
-              m.ENV.CITRINE_CALLER_FILE = reqObj.caller_file || '';
-              m.ENV.CITRINE_CALLER_DIR = reqObj.caller_dir || projDir;
-              m.ENV.CITRINE_TOOL_CACHE_DIR = reqObj.cache_dir || `${projDir}/.citrine/cache`;
-              m.ENV.CITRINE_TOOL_SESSION = reqObj.session_id || 'v8_1';
-              m.ENV.CITRINE_TOOL_MANIFEST = reqObj.manifest_path;
+              Object.assign(m.ENV, envPairs);
             }
             m.FS.init(
               () => null,
@@ -746,6 +801,11 @@ async function runToolWorkerThread() {
           },
         ],
       });
+      if (typeof hostMod.ccall === 'function') {
+        for (const [ek, ev] of Object.entries(envPairs)) {
+          try { hostMod.ccall('citrine_tool_host_setenv', 'number', ['string', 'string'], [ek, String(ev)]); } catch (_) {}
+        }
+      }
 
       mkdirpFs(hostMod.FS, projDir);
       mkdirpFs(hostMod.FS, reqObj.cache_dir || `${projDir}/.citrine/cache`);

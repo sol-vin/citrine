@@ -10,7 +10,7 @@
 
 export const CITRINE_WASM_CACHE = 'citrine-studio-wasm-v1';
 
-export async function fetchBytesWithProgress(url, expectedBytes, onProgress, cacheMode = 'default') {
+export async function fetchBytesWithProgress(url, expectedBytes, onProgress, cacheMode = 'no-cache') {
   const resp = await fetch(url, { cache: cacheMode, credentials: 'same-origin' });
   if (!resp.ok) {
     throw new Error(`HTTP ${resp.status} fetching ${url}`);
@@ -77,7 +77,7 @@ export async function loadWasmManifest(baseUrl) {
     hasGzip: true,
   };
   try {
-    const resp = await fetch(new URL('wasm/wasm_manifest.json', baseUrl).href, { cache: 'no-cache' });
+    const resp = await fetch(new URL('wasm/wasm_manifest.json', baseUrl).href, { cache: 'no-store' });
     if (resp.ok) {
       return Object.assign(fallback, await resp.json());
     }

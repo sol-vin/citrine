@@ -102,9 +102,10 @@ module Citrine
       audio_tracks : Array(String) = [] of String,
       loose : Bool = false,
       extra_file_paths : Hash(String, String) = {} of String => String,
+      project_dir : String? = nil,
     ) : String
       cbc_data = File.read(cbc_path).to_slice
-      src_dir = File.dirname(cbc_path)
+      src_dir = project_dir || File.dirname(cbc_path)
       Citrine::ISO::DiscManifest.current.pack_by_default = false if loose
 
       # 1. Ingest all data assets registered via Citrine DiscManifest as disk-backed file paths (zero multi-GB RAM slurp!)

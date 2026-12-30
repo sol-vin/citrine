@@ -429,7 +429,7 @@ studioWorker.onmessage = async (ev) => {
   }
   if (msg.type === 'tool-emitted-files' && state.project && Array.isArray(msg.files)) {
     for (const f of msg.files) {
-      if (f.path.startsWith('.citrine/cache/tool_manifest')) continue;
+      if (f.path.startsWith('.citrine/cache/tool_manifest') || f.path.startsWith('.citrine/cache/sessions/')) continue;
       await writeBinaryAsset(state.project.id, f.path, f.bytes);
       state.project.binaryFiles[f.path] = { size: f.size };
     }

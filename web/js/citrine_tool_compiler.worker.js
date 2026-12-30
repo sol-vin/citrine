@@ -431,6 +431,19 @@ async function runMacroToolInHost(baseUrl, sideWasmBytes, reqObj, filesSnapshot)
   const projDir = reqObj.project_dir || '/work/project';
   const manifestPath = reqObj.manifest_path || `${projDir}/.citrine/cache/tool_manifest.json`;
   const cacheDir = reqObj.cache_dir || `${projDir}/.citrine/cache`;
+  const sessionId = reqObj.session_id || 'web_1';
+  const envPairs = {
+    HOME: '/tmp',
+    TMPDIR: '/tmp',
+    CITRINE_PROJECT_DIR: projDir,
+    CITRINE_CALLER_FILE: reqObj.caller_file || '',
+    CITRINE_CALLER_DIR: reqObj.caller_dir || projDir,
+    CITRINE_CACHE_DIR: cacheDir,
+    CITRINE_TOOL_CACHE_DIR: cacheDir,
+    CITRINE_BUILD_SESSION: sessionId,
+    CITRINE_TOOL_SESSION: sessionId,
+    CITRINE_TOOL_MANIFEST: manifestPath,
+  };
 
   const hostMod = await self.CitrineToolHostModule({
     wasmBinary: cachedHostWasm,
@@ -438,14 +451,7 @@ async function runMacroToolInHost(baseUrl, sideWasmBytes, reqObj, filesSnapshot)
     preRun: [
       (m) => {
         if (m.ENV) {
-          m.ENV.HOME = '/tmp';
-          m.ENV.TMPDIR = '/tmp';
-          m.ENV.CITRINE_PROJECT_DIR = projDir;
-          m.ENV.CITRINE_CALLER_FILE = reqObj.caller_file || '';
-          m.ENV.CITRINE_CALLER_DIR = reqObj.caller_dir || projDir;
-          m.ENV.CITRINE_TOOL_CACHE_DIR = cacheDir;
-          m.ENV.CITRINE_TOOL_SESSION = reqObj.session_id || 'web_1';
-          m.ENV.CITRINE_TOOL_MANIFEST = manifestPath;
+          Object.assign(m.ENV, envPairs);
         }
         m.FS.init(
           () => null,
@@ -455,6 +461,14 @@ async function runMacroToolInHost(baseUrl, sideWasmBytes, reqObj, filesSnapshot)
       },
     ],
   });
+
+  if (typeof hostMod.ccall === 'function') {
+    for (const [ek, ev] of Object.entries(envPairs)) {
+      try {
+        hostMod.ccall('citrine_tool_host_setenv', 'number', ['string', 'string'], [ek, String(ev)]);
+      } catch (_) {}
+    }
+  }
 
   const FS = hostMod.FS;
   mkdirpSync(FS, projDir);
