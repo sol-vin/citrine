@@ -358,7 +358,7 @@ async function writeSavedBiosToIdb(record) {
 
 export async function clearEmulatorDatabases() {
   if (typeof indexedDB === 'undefined') return;
-  for (const name of [BIOS_DB_NAME, 'citrine_ps2_memcards_v1']) {
+  for (const name of [BIOS_DB_NAME, 'citrine_ps2_memcards_v1', 'citrine_ps2_jit_cache_v1']) {
     await new Promise((res) => {
       const r = indexedDB.deleteDatabase(name);
       const t = setTimeout(res, 200);
@@ -492,9 +492,25 @@ export class EmulatorStudioController {
 
     this.onWindowMessage = this.onWindowMessage.bind(this);
     window.addEventListener('message', this.onWindowMessage);
-    window.addEventListener('gamepadconnected', () => this.pollParentUsbGamepads(true));
-    window.addEventListener('gamepaddisconnected', () => this.pollParentUsbGamepads(true));
-    this.parentPadTimer = setInterval(() => this.pollParentUsbGamepads(false), 8);
+    this.parentPadTimer = 0;
+    const scheduleParentPadPoll = () => {
+      if (this.parentPadTimer) clearTimeout(this.parentPadTimer);
+      const fast = this.parentDevices.size > 0 && this.hostReady;
+      this.parentPadTimer = setTimeout(() => {
+        this.pollParentUsbGamepads(false);
+        scheduleParentPadPoll();
+      }, fast ? 8 : 400);
+    };
+    this.scheduleParentPadPoll = scheduleParentPadPoll;
+    window.addEventListener('gamepadconnected', () => {
+      this.pollParentUsbGamepads(true);
+      scheduleParentPadPoll();
+    });
+    window.addEventListener('gamepaddisconnected', () => {
+      this.pollParentUsbGamepads(true);
+      scheduleParentPadPoll();
+    });
+    scheduleParentPadPoll();
 
     this.renderShell();
     this.ensureBiosDiscovered();

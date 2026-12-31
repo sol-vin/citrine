@@ -16,5 +16,5 @@ providers:
     sdk_release_tag: "toolchain-sdk"
     sdk_asset_name: "llvm-24-emscripten-sdk-emsdk-6.0.12.tar.zst"
     emulator_release_repo: "sol-vin/tabstationtoo"
-    emulator_release_tag: "pcsx2-wasm-v1"
+    emulator_release_tag: "pcsx2-wasm-v2"
     emulator_asset_name: "tabstationtoo-pcsx2-wasm.zip"

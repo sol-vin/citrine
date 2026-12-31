@@ -343,7 +343,7 @@ jobs:
             ~/.cache/citrine/wasm-deps
             ~/.cache/citrine/pcsx2-wasm
             lib/libffmpeg/rsrc/wasm32-emscripten
-          key: citrine-web-wasm-${{ runner.os }}-${{ steps.meta.outputs.emsdk_version }}-${{ steps.meta.outputs.crystal_sha }}-${{ hashFiles('shard.yml', 'shard.lock') }}
+          key: citrine-web-wasm-${{ runner.os }}-${{ steps.meta.outputs.emsdk_version }}-${{ steps.meta.outputs.crystal_sha }}-${{ steps.meta.outputs.emu_tag }}-${{ hashFiles('shard.yml', 'shard.lock') }}
           restore-keys: |
             citrine-web-wasm-${{ runner.os }}-${{ steps.meta.outputs.emsdk_version }}-${{ steps.meta.outputs.crystal_sha }}-
             citrine-web-wasm-${{ runner.os }}-${{ steps.meta.outputs.emsdk_version }}-
@@ -384,13 +384,15 @@ jobs:
           echo "CRYSTAL_WASM_PATH=$CR_CACHE/src" >> "$GITHUB_ENV"
 
           EMU_CACHE="$HOME/.cache/citrine/pcsx2-wasm"
-          if [ ! -f "$EMU_CACHE/pcsx2-wasm.wasm" ] || [ ! -f "$EMU_CACHE/host.html" ]; then
+          if [ ! -f "$EMU_CACHE/pcsx2-wasm.wasm" ] || [ ! -f "$EMU_CACHE/host.html" ] || [ "$(cat "$EMU_CACHE/.emu_tag" 2>/dev/null || true)" != "${{ steps.meta.outputs.emu_tag }}" ]; then
+            rm -rf "$EMU_CACHE"
             mkdir -p "$EMU_CACHE"
             gh release download "${{ steps.meta.outputs.emu_tag }}" \
               --repo "${{ steps.meta.outputs.emu_repo }}" \
               --pattern "${{ steps.meta.outputs.emu_asset }}" \
               --dir "$RUNNER_TEMP" --clobber
             unzip -oq "$RUNNER_TEMP/${{ steps.meta.outputs.emu_asset }}" -d "$EMU_CACHE"
+            printf '%s' "${{ steps.meta.outputs.emu_tag }}" > "$EMU_CACHE/.emu_tag"
           fi
           test -f "$EMU_CACHE/pcsx2-wasm.wasm"
           test -f "$EMU_CACHE/host.html"
