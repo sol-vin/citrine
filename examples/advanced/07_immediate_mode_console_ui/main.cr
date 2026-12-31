@@ -81,7 +81,7 @@ Citrine.main_loop do
     ui.label("Live Mana Regen Preview:", 42, 256, 10)
     ui.progress_bar(mana, MAX_MANA_PCT, 42, 274, 312, 16)
 
-    if ui.button("Apply & Save", 42, 316, 148, 30)
+    if ui.button("Save Config", 42, 316, 148, 30)
       dialog_status = "Saved: Vol=#{(sound_vol * 100.0_f32).round.to_i}% Tier=#{difficulty}"
       if rumble_enabled
         Citrine.set_rumble(0, CONFIRM_RUMBLE_POWER, 0_u8)
@@ -90,7 +90,7 @@ Citrine.main_loop do
       Citrine.set_rumble(0, 0_u8, 0_u8)
     end
 
-    if ui.button("Reset Defaults", 206, 316, 148, 30)
+    if ui.button("Reset All", 206, 316, 148, 30)
       sound_vol = DEFAULT_VOLUME
       rumble_enabled = true
       widescreen_enabled = false

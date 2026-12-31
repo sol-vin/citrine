@@ -7,17 +7,38 @@ module Citrine
           emitter.lui(T0, 0x7000)
           emitter.ori(T1, ZERO, 1)
           emitter.sw(T1, 0x100, T0) # mode3d_active = 1
-          emitter.lui(T1, 0x4387)   # base focal_len = 270.0f
+          emitter.move(T9, A0)
+          emitter.lui(T1, 0x4387) # default base focal_len = 270.0f (at fovy = 45 deg)
+          emitter.mtc1(T1, F1)
+
+          # Scale base focal_len dynamically by cam.fovy (12(T9)) when valid: focal = 12150.0f / clamp(fovy, 12..135)
+          emitter.lui(T2, 0x0010)
+          emitter.sltu(T3, T9, T2)
+          emitter.bnez(T3, "bm3d_foc_vp")
+          emitter.nop
+          emitter.lwc1(F3, 12, T9)
+          emitter.lui(T4, 0x4140) # min fovy = 12.0f
+          emitter.mtc1(T4, F4)
+          emitter.c_lt_s(F3, F4)
+          emitter.bc1t("bm3d_foc_vp")
+          emitter.nop
+          emitter.lui(T4, 0x4307) # max fovy = 135.0f
+          emitter.mtc1(T4, F4)
+          emitter.c_lt_s(F4, F3)
+          emitter.bc1t("bm3d_foc_vp")
+          emitter.nop
+          emitter.li(T4, 0x463DD800_u32) # 270.0f * 45.0f = 12150.0f
+          emitter.mtc1(T4, F4)
+          emitter.div_s_fpu(F1, F4, F3)
+
+          emitter.label("bm3d_foc_vp")
           emitter.lw(T2, MM::SPRAM_VP_ACTIVE, T0)
           emitter.beqz(T2, "bm3d_foc_st")
           emitter.nop
-          emitter.mtc1(T1, F1)
           emitter.lwc1(F2, MM::SPRAM_VP_FOCAL_SCALE, T0)
           emitter.mul_s(F1, F1, F2)
-          emitter.mfc1(T1, F1)
           emitter.label("bm3d_foc_st")
-          emitter.sw(T1, 0x134, T0)
-          emitter.move(T9, A0)
+          emitter.swc1(F1, 0x134, T0)
 
           # Default camera up = (0, 1, 0) in F8, F9, F10
           emitter.mtc1(ZERO, F8)
@@ -388,14 +409,14 @@ module Citrine
           emitter.jr(RA)
           emitter.nop
         when "Citrine_DrawGrid" # A0 = slices (Int32), A1 = spacing (Float32)
-          emitter.addiu(SP, SP, -64)
-          emitter.sw(RA, 60, SP)
-          emitter.sw(S0, 56, SP) # i
-          emitter.sw(S1, 52, SP) # half
-          emitter.sw(S2, 48, SP) # spacing_f32
-          emitter.sw(S3, 44, SP) # extent_f32
-          emitter.sw(S4, 40, SP) # p1_x
-          emitter.sw(S5, 36, SP) # p1_y
+          emitter.addiu(SP, SP, -48)
+          emitter.sw(RA, 44, SP)
+          emitter.sw(S0, 40, SP) # i
+          emitter.sw(S1, 36, SP) # half
+          emitter.sw(S2, 32, SP) # spacing_f32
+          emitter.sw(S3, 28, SP) # extent_f32
+          emitter.sw(S4, 24, SP) # neg_extent_f32
+          emitter.sw(S5, 20, SP) # coord_f32
 
           emitter.sra(S1, A0, 1) # half = slices / 2
           emitter.bgtz(S1, "dg_half_ok")
@@ -411,7 +432,19 @@ module Citrine
           emitter.cvt_s_w(F1, F1)
           emitter.mtc1(S2, F2)
           emitter.mul_s(F3, F1, F2)
-          emitter.mfc1(S3, F3) # extent
+          emitter.mfc1(S3, F3) # +extent
+          emitter.neg_s(F4, F3)
+          emitter.mfc1(S4, F4) # -extent
+
+          # Hardware Z-buffered, near-plane-clipped 3D grid lines via Citrine::GL
+          emitter.ori(A0, ZERO, 4); emitter.move(A1, ZERO); emitter.move(A2, ZERO); emitter.call("Citrine_GLStateControl")
+          emitter.ori(A0, ZERO, 8); emitter.move(A1, ZERO); emitter.ori(A2, ZERO, 0x80); emitter.call("Citrine_GLStateControl")
+          emitter.ori(A0, ZERO, 1); emitter.ori(A1, ZERO, 1); emitter.move(A2, ZERO); emitter.call("Citrine_GLStateControl")
+          emitter.ori(A0, ZERO, 9); emitter.move(A1, ZERO); emitter.move(A2, ZERO); emitter.call("Citrine_GLStateControl")
+          emitter.ori(A0, ZERO, 1) # GL::LINES
+          emitter.call("Citrine_GLBegin")
+          emitter.li(A0, 0xFF554538_u32)
+          emitter.call("Citrine_GLColor")
 
           emitter.subu(S0, ZERO, S1) # i = -half
           emitter.label("dg_loop")
@@ -422,78 +455,38 @@ module Citrine
           emitter.cvt_s_w(F1, F1)
           emitter.mtc1(S2, F2)
           emitter.mul_s(F0, F1, F2)
-          emitter.mfc1(T1, F0)
-          emitter.sw(T1, 28, SP) # coord = i * spacing
+          emitter.mfc1(S5, F0) # coord = i * spacing
 
           # Line 1: (-extent, 0, coord) -> (+extent, 0, coord)
-          emitter.mtc1(S3, F1)
-          emitter.neg_s(F1, F1)
-          emitter.mtc1(ZERO, F2)
-          emitter.lwc1(F3, 28, SP)
-          emitter.call("Citrine_Project3D")
-          emitter.beqz(T7, "dg_line2")
-          emitter.move(S4, V0)
-          emitter.move(S5, V1)
-          emitter.mtc1(S3, F1)
-          emitter.mtc1(ZERO, F2)
-          emitter.lwc1(F3, 28, SP)
-          emitter.call("Citrine_Project3D")
-          emitter.beqz(T7, "dg_line2")
-          emitter.nop
-          emitter.move(A0, S4)
-          emitter.move(A1, S5)
-          emitter.move(A2, V0)
-          emitter.move(A3, V1)
-          emitter.li(T0, 0xFF554538_u32)
-          emitter.sw(T0, 16, SP)
-          emitter.call("Citrine_DrawLine")
+          emitter.move(A0, S4); emitter.move(A1, ZERO); emitter.move(A2, S5); emitter.call("Citrine_GLVertex")
+          emitter.move(A0, S3); emitter.move(A1, ZERO); emitter.move(A2, S5); emitter.call("Citrine_GLVertex")
 
-          emitter.label("dg_line2")
           # Line 2: (coord, 0, -extent) -> (coord, 0, +extent)
-          emitter.lwc1(F1, 28, SP)
-          emitter.mtc1(ZERO, F2)
-          emitter.mtc1(S3, F3)
-          emitter.neg_s(F3, F3)
-          emitter.call("Citrine_Project3D")
-          emitter.beqz(T7, "dg_next")
-          emitter.move(S4, V0)
-          emitter.move(S5, V1)
-          emitter.lwc1(F1, 28, SP)
-          emitter.mtc1(ZERO, F2)
-          emitter.mtc1(S3, F3)
-          emitter.call("Citrine_Project3D")
-          emitter.beqz(T7, "dg_next")
-          emitter.nop
-          emitter.move(A0, S4)
-          emitter.move(A1, S5)
-          emitter.move(A2, V0)
-          emitter.move(A3, V1)
-          emitter.li(T0, 0xFF554538_u32)
-          emitter.sw(T0, 16, SP)
-          emitter.call("Citrine_DrawLine")
+          emitter.move(A0, S5); emitter.move(A1, ZERO); emitter.move(A2, S4); emitter.call("Citrine_GLVertex")
+          emitter.move(A0, S5); emitter.move(A1, ZERO); emitter.move(A2, S3); emitter.call("Citrine_GLVertex")
 
-          emitter.label("dg_next")
           emitter.addiu(S0, S0, 1)
           emitter.jump("dg_loop")
 
           emitter.label("dg_done")
+          emitter.call("Citrine_GLEnd")
           emitter.move(V0, ZERO)
-          emitter.lw(S5, 36, SP)
-          emitter.lw(S4, 40, SP)
-          emitter.lw(S3, 44, SP)
-          emitter.lw(S2, 48, SP)
-          emitter.lw(S1, 52, SP)
-          emitter.lw(S0, 56, SP)
-          emitter.lw(RA, 60, SP)
+          emitter.lw(S5, 20, SP)
+          emitter.lw(S4, 24, SP)
+          emitter.lw(S3, 28, SP)
+          emitter.lw(S2, 32, SP)
+          emitter.lw(S1, 36, SP)
+          emitter.lw(S0, 40, SP)
+          emitter.lw(RA, 44, SP)
           emitter.jr(RA)
-          emitter.addiu(SP, SP, 64)
+          emitter.addiu(SP, SP, 48)
         when "Citrine_DrawCube", "Citrine_DrawCubeWires" # A0 = arg_ptr
           is_wires = (sname == "Citrine_DrawCubeWires")
           lbl_p = is_wires ? "dcw" : "dcs"
-          emitter.addiu(SP, SP, -144)
-          emitter.sw(RA, 140, SP)
-          emitter.sw(S0, 136, SP) # color
-          emitter.sw(S1, 132, SP)
+          emitter.addiu(SP, SP, -80)
+          emitter.sw(RA, 76, SP)
+          emitter.sw(S0, 72, SP) # base color
+          emitter.sw(S1, 68, SP) # alpha mask
 
           # Check if 0(A0) is a Vector3 struct pointer (5-arg overload) vs 7-arg scalar overload
           emitter.lw(T0, 0, A0)
@@ -517,7 +510,7 @@ module Citrine
           emitter.lwc1(F5, 8, A0)  # h
           emitter.lwc1(F6, 12, A0) # l
           emitter.lw(S0, 16, A0)   # color
-          emitter.jump("#{lbl_p}_proj")
+          emitter.jump("#{lbl_p}_bounds")
 
           emitter.label("#{lbl_p}_7arg")
           emitter.lwc1(F1, 0, A0)
@@ -528,106 +521,99 @@ module Citrine
           emitter.lwc1(F6, 20, A0)
           emitter.lw(S0, 24, A0)
 
-          emitter.label("#{lbl_p}_proj")
+          emitter.label("#{lbl_p}_bounds")
           emitter.lui(T0, 0x3F00) # 0.5f
           emitter.mtc1(T0, F7)
           emitter.mul_s(F4, F4, F7) # hw
           emitter.mul_s(F5, F5, F7) # hh
           emitter.mul_s(F6, F6, F7) # hl
-          # Store x0..z1 at 96..116(SP)
-          emitter.sub_s(F0, F1, F4)
-          emitter.swc1(F0, 96, SP)
-          emitter.add_s(F0, F1, F4)
-          emitter.swc1(F0, 100, SP)
-          emitter.sub_s(F0, F2, F5)
-          emitter.swc1(F0, 104, SP)
-          emitter.add_s(F0, F2, F5)
-          emitter.swc1(F0, 108, SP)
-          emitter.sub_s(F0, F3, F6)
-          emitter.swc1(F0, 112, SP)
-          emitter.add_s(F0, F3, F6)
-          emitter.swc1(F0, 116, SP)
+          # Store x0..z1 at 24..44(SP)
+          emitter.sub_s(F0, F1, F4); emitter.swc1(F0, 24, SP) # x0
+          emitter.add_s(F0, F1, F4); emitter.swc1(F0, 28, SP) # x1
+          emitter.sub_s(F0, F2, F5); emitter.swc1(F0, 32, SP) # y0
+          emitter.add_s(F0, F2, F5); emitter.swc1(F0, 36, SP) # y1
+          emitter.sub_s(F0, F3, F6); emitter.swc1(F0, 40, SP) # z0
+          emitter.add_s(F0, F3, F6); emitter.swc1(F0, 44, SP) # z1
 
-          # Project 8 corners into 32..92(SP) (leaving 16..28(SP) free for Citrine_DrawTriangle!)
-          8.times do |ci|
-            xo = (ci & 1) != 0 ? 100 : 96
-            yo = (ci & 2) != 0 ? 108 : 104
-            zo = (ci & 4) != 0 ? 116 : 112
-            emitter.lwc1(F1, xo, SP)
-            emitter.lwc1(F2, yo, SP)
-            emitter.lwc1(F3, zo, SP)
-            emitter.call("Citrine_Project3D")
-            emitter.beqz(T7, "#{lbl_p}_exit")
-            emitter.nop
-            emitter.sw(V0, 32 + ci * 8, SP)
-            emitter.sw(V1, 36 + ci * 8, SP)
-          end
+          # Program clean untextured Z-buffered 3D GL state (with 5-plane Sutherland-Hodgman near-plane clipping!)
+          emitter.ori(A0, ZERO, 4); emitter.move(A1, ZERO); emitter.move(A2, ZERO); emitter.call("Citrine_GLStateControl")
+          emitter.ori(A0, ZERO, 6); emitter.move(A1, ZERO); emitter.move(A2, ZERO); emitter.call("Citrine_GLStateControl")
+          emitter.ori(A0, ZERO, 8); emitter.move(A1, ZERO); emitter.ori(A2, ZERO, 0x80); emitter.call("Citrine_GLStateControl")
+          emitter.ori(A0, ZERO, 1); emitter.ori(A1, ZERO, 1); emitter.move(A2, ZERO); emitter.call("Citrine_GLStateControl")
+          emitter.ori(A0, ZERO, 9); emitter.move(A1, ZERO); emitter.move(A2, ZERO); emitter.call("Citrine_GLStateControl")
 
           if is_wires
+            emitter.ori(A0, ZERO, 1) # GL::LINES
+            emitter.call("Citrine_GLBegin")
+            emitter.move(A0, S0)
+            emitter.call("Citrine_GLColor")
             edges = [
               {0, 1}, {1, 3}, {3, 2}, {2, 0},
               {4, 5}, {5, 7}, {7, 6}, {6, 4},
               {0, 4}, {1, 5}, {2, 6}, {3, 7},
             ]
             edges.each do |e0, e1|
-              emitter.lw(A0, 32 + e0 * 8, SP)
-              emitter.lw(A1, 36 + e0 * 8, SP)
-              emitter.lw(A2, 32 + e1 * 8, SP)
-              emitter.lw(A3, 36 + e1 * 8, SP)
-              emitter.sw(S0, 16, SP)
-              emitter.call("Citrine_DrawLine")
+              [e0, e1].each do |ci|
+                xo = (ci & 1) != 0 ? 28 : 24
+                yo = (ci & 2) != 0 ? 36 : 32
+                zo = (ci & 4) != 0 ? 44 : 40
+                emitter.lw(A0, xo, SP)
+                emitter.lw(A1, yo, SP)
+                emitter.lw(A2, zo, SP)
+                emitter.call("Citrine_GLVertex")
+              end
             end
+            emitter.call("Citrine_GLEnd")
           else
-            faces = [
-              {4, 5, 7, 6}, # Front (+Z)
-              {1, 0, 2, 3}, # Back (-Z)
-              {5, 1, 3, 7}, # Right (+X)
-              {0, 4, 6, 2}, # Left (-X)
-              {2, 3, 7, 6}, # Top (+Y)
-              {0, 1, 5, 4}, # Bottom (-Y)
+            emitter.ori(A0, ZERO, 7) # GL::QUADS
+            emitter.call("Citrine_GLBegin")
+            emitter.li(T0, 0xFF000000_u32)
+            emitter.and_(S1, S0, T0) # preserve alpha byte
+
+            # 6 faces with subtle directional shading (8.8 fixed-point factor) for crisp 3D depth readability
+            shaded_faces = [
+              {2, 3, 7, 6, 256}, # Top (+Y):    100%
+              {4, 5, 7, 6, 234}, # Front (+Z):   91%
+              {5, 1, 3, 7, 214}, # Right (+X):   84%
+              {0, 4, 6, 2, 198}, # Left (-X):    77%
+              {1, 0, 2, 3, 182}, # Back (-Z):    71%
+              {0, 1, 5, 4, 156}, # Bottom (-Y):  61%
             ]
-            faces.each do |c0, c1, c2, c3|
-              # Tri 1: c0, c1, c2
-              emitter.lw(A0, 32 + c0 * 8, SP)
-              emitter.lw(A1, 36 + c0 * 8, SP)
-              emitter.lw(A2, 32 + c1 * 8, SP)
-              emitter.lw(A3, 36 + c1 * 8, SP)
-              emitter.lw(T0, 32 + c2 * 8, SP)
-              emitter.lw(T1, 36 + c2 * 8, SP)
-              emitter.sw(T0, 16, SP)
-              emitter.sw(T1, 20, SP)
-              emitter.sw(S0, 24, SP)
-              emitter.call("Citrine_DrawTriangle")
-              # Tri 2: c0, c2, c3
-              emitter.lw(A0, 32 + c0 * 8, SP)
-              emitter.lw(A1, 36 + c0 * 8, SP)
-              emitter.lw(A2, 32 + c2 * 8, SP)
-              emitter.lw(A3, 36 + c2 * 8, SP)
-              emitter.lw(T0, 32 + c3 * 8, SP)
-              emitter.lw(T1, 36 + c3 * 8, SP)
-              emitter.sw(T0, 16, SP)
-              emitter.sw(T1, 20, SP)
-              emitter.sw(S0, 24, SP)
-              emitter.call("Citrine_DrawTriangle")
+            shaded_faces.each do |c0, c1, c2, c3, shade_256|
+              if shade_256 == 256
+                emitter.move(A0, S0)
+              else
+                emitter.ori(T3, ZERO, shade_256)
+                emitter.andi(T0, S0, 0xFF); emitter.multu(T0, T3); emitter.mflo(T0); emitter.srl(T0, T0, 8); emitter.andi(T0, T0, 0xFF)
+                emitter.srl(T1, S0, 8); emitter.andi(T1, T1, 0xFF); emitter.multu(T1, T3); emitter.mflo(T1); emitter.srl(T1, T1, 8); emitter.andi(T1, T1, 0xFF); emitter.sll(T1, T1, 8); emitter.or_(T0, T0, T1)
+                emitter.srl(T2, S0, 16); emitter.andi(T2, T2, 0xFF); emitter.multu(T2, T3); emitter.mflo(T2); emitter.srl(T2, T2, 8); emitter.andi(T2, T2, 0xFF); emitter.sll(T2, T2, 16); emitter.or_(T0, T0, T2)
+                emitter.or_(A0, T0, S1)
+              end
+              emitter.call("Citrine_GLColor")
+              [c0, c1, c2, c3].each do |ci|
+                xo = (ci & 1) != 0 ? 28 : 24
+                yo = (ci & 2) != 0 ? 36 : 32
+                zo = (ci & 4) != 0 ? 44 : 40
+                emitter.lw(A0, xo, SP)
+                emitter.lw(A1, yo, SP)
+                emitter.lw(A2, zo, SP)
+                emitter.call("Citrine_GLVertex")
+              end
             end
+            emitter.call("Citrine_GLEnd")
           end
 
-          emitter.label("#{lbl_p}_exit")
           emitter.move(V0, ZERO)
-          emitter.lw(S1, 132, SP)
-          emitter.lw(S0, 136, SP)
-          emitter.lw(RA, 140, SP)
+          emitter.lw(S1, 68, SP)
+          emitter.lw(S0, 72, SP)
+          emitter.lw(RA, 76, SP)
           emitter.jr(RA)
-          emitter.addiu(SP, SP, 144)
+          emitter.addiu(SP, SP, 80)
         when "Citrine_DrawTriangle3D" # A0 = arg_ptr (either 4 args [v1,v2,v3,col] or 10 args [x1..z3,col])
           emitter.addiu(SP, SP, -64)
           emitter.sw(RA, 60, SP)
           emitter.sw(S0, 56, SP) # arg_ptr
           emitter.sw(S1, 52, SP) # color
-          emitter.sw(S2, 48, SP) # x1
-          emitter.sw(S3, 44, SP) # y1
-          emitter.sw(S4, 40, SP) # x2
-          emitter.sw(S5, 36, SP) # y2
           emitter.move(S0, A0)
 
           emitter.lw(T0, 0, S0)
@@ -644,75 +630,48 @@ module Citrine
           emitter.li(T3, 0xC172A11E_u32)
           emitter.bne(T2, T3, "dt3d_10arg")
           emitter.nop
-          # 4-arg overload: v1=0(S0), v2=4(S0), v3=8(S0), color=12(S0)
+          # 4-arg overload: v1=0(S0), v2=4(S0), v3=8(S0), color=12(S0) -> unpack x1..z3 into 16..51(SP)
           emitter.lw(S1, 12, S0)
-          emitter.lwc1(F1, 0, T0)
-          emitter.lwc1(F2, 4, T0)
-          emitter.lwc1(F3, 8, T0)
-          emitter.call("Citrine_Project3D")
-          emitter.beqz(T7, "dt3d_done")
-          emitter.move(S2, V0)
-          emitter.move(S3, V1)
-          emitter.lw(T0, 4, S0)
-          emitter.beqz(T0, "dt3d_done")
-          emitter.nop
-          emitter.lwc1(F1, 0, T0)
-          emitter.lwc1(F2, 4, T0)
-          emitter.lwc1(F3, 8, T0)
-          emitter.call("Citrine_Project3D")
-          emitter.beqz(T7, "dt3d_done")
-          emitter.move(S4, V0)
-          emitter.move(S5, V1)
-          emitter.lw(T0, 8, S0)
-          emitter.beqz(T0, "dt3d_done")
-          emitter.nop
-          emitter.lwc1(F1, 0, T0)
-          emitter.lwc1(F2, 4, T0)
-          emitter.lwc1(F3, 8, T0)
-          emitter.call("Citrine_Project3D")
-          emitter.beqz(T7, "dt3d_done")
-          emitter.nop
+          emitter.lw(T1, 4, S0); emitter.beqz(T1, "dt3d_done"); emitter.nop
+          emitter.lw(T2, 8, S0); emitter.beqz(T2, "dt3d_done"); emitter.nop
+          emitter.lw(T3, 0, T0); emitter.sw(T3, 16, SP)
+          emitter.lw(T3, 4, T0); emitter.sw(T3, 20, SP)
+          emitter.lw(T3, 8, T0); emitter.sw(T3, 24, SP)
+          emitter.lw(T3, 0, T1); emitter.sw(T3, 28, SP)
+          emitter.lw(T3, 4, T1); emitter.sw(T3, 32, SP)
+          emitter.lw(T3, 8, T1); emitter.sw(T3, 36, SP)
+          emitter.lw(T3, 0, T2); emitter.sw(T3, 40, SP)
+          emitter.lw(T3, 4, T2); emitter.sw(T3, 44, SP)
+          emitter.lw(T3, 8, T2); emitter.sw(T3, 48, SP)
           emitter.jump("dt3d_emit")
 
           emitter.label("dt3d_10arg")
           emitter.lw(S1, 36, S0)
-          emitter.lwc1(F1, 0, S0)
-          emitter.lwc1(F2, 4, S0)
-          emitter.lwc1(F3, 8, S0)
-          emitter.call("Citrine_Project3D")
-          emitter.beqz(T7, "dt3d_done")
-          emitter.move(S2, V0)
-          emitter.move(S3, V1)
-          emitter.lwc1(F1, 12, S0)
-          emitter.lwc1(F2, 16, S0)
-          emitter.lwc1(F3, 20, S0)
-          emitter.call("Citrine_Project3D")
-          emitter.beqz(T7, "dt3d_done")
-          emitter.move(S4, V0)
-          emitter.move(S5, V1)
-          emitter.lwc1(F1, 24, S0)
-          emitter.lwc1(F2, 28, S0)
-          emitter.lwc1(F3, 32, S0)
-          emitter.call("Citrine_Project3D")
-          emitter.beqz(T7, "dt3d_done")
-          emitter.nop
+          9.times do |fi|
+            emitter.lw(T3, fi * 4, S0)
+            emitter.sw(T3, 16 + fi * 4, SP)
+          end
 
           emitter.label("dt3d_emit")
-          emitter.move(A0, S2)
-          emitter.move(A1, S3)
-          emitter.move(A2, S4)
-          emitter.move(A3, S5)
-          emitter.sw(V0, 16, SP)
-          emitter.sw(V1, 20, SP)
-          emitter.sw(S1, 24, SP)
-          emitter.call("Citrine_DrawTriangle")
+          emitter.ori(A0, ZERO, 4); emitter.move(A1, ZERO); emitter.move(A2, ZERO); emitter.call("Citrine_GLStateControl")
+          emitter.ori(A0, ZERO, 6); emitter.move(A1, ZERO); emitter.move(A2, ZERO); emitter.call("Citrine_GLStateControl")
+          emitter.ori(A0, ZERO, 8); emitter.move(A1, ZERO); emitter.ori(A2, ZERO, 0x80); emitter.call("Citrine_GLStateControl")
+          emitter.ori(A0, ZERO, 1); emitter.ori(A1, ZERO, 1); emitter.move(A2, ZERO); emitter.call("Citrine_GLStateControl")
+          emitter.ori(A0, ZERO, 9); emitter.move(A1, ZERO); emitter.move(A2, ZERO); emitter.call("Citrine_GLStateControl")
+          emitter.ori(A0, ZERO, 4) # GL::TRIANGLES
+          emitter.call("Citrine_GLBegin")
+          emitter.move(A0, S1)
+          emitter.call("Citrine_GLColor")
+          3.times do |vi|
+            emitter.lw(A0, 16 + vi * 12, SP)
+            emitter.lw(A1, 20 + vi * 12, SP)
+            emitter.lw(A2, 24 + vi * 12, SP)
+            emitter.call("Citrine_GLVertex")
+          end
+          emitter.call("Citrine_GLEnd")
 
           emitter.label("dt3d_done")
           emitter.move(V0, ZERO)
-          emitter.lw(S5, 36, SP)
-          emitter.lw(S4, 40, SP)
-          emitter.lw(S3, 44, SP)
-          emitter.lw(S2, 48, SP)
           emitter.lw(S1, 52, SP)
           emitter.lw(S0, 56, SP)
           emitter.lw(RA, 60, SP)

@@ -70,6 +70,12 @@ module Citrine
             IO::ByteFormat::LittleEndian.encode(0x3C060000_u32 | pad_buf_hi, decoded[lui_off, 4])
           end
         end
+        # Patch SifWriteBackDCache / iFlushCache stub at 0x37a0 from thread-only FlushCache (+0x64 = 0x24030064)
+        # to interrupt-safe iFlushCache (-0x64 = 0x2403FF9C) so _SifCmdIntHandler / _request_rdata during fioWrite
+        # never clobbers the Sony PS2 BIOS DMAC interrupt dispatcher's callee-saved $s4 register.
+        if IO::ByteFormat::LittleEndian.decode(UInt32, decoded[0x37a0, 4]) == 0x24030064_u32
+          IO::ByteFormat::LittleEndian.encode(0x2403FF9C_u32, decoded[0x37a0, 4])
+        end
         @@cached_bytes = decoded
       end
     end

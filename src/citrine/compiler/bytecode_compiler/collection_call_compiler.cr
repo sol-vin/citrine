@@ -228,6 +228,26 @@ module Citrine
         return dest
       end
 
+      if (obj_str == "StaticArray" || obj_str.starts_with?("StaticArray(") || obj_str == "::StaticArray") && node.name == "[]"
+        cap = node.args.size > 0 ? node.args.size : 4
+        cap_reg = emit_int32_const_reg(cap, allocator, instructions)
+        instructions << Instruction.new(Instruction.call_native_raw(dest, cap_reg, NativeId::ArrayNew))
+        allocator.free_temp(cap_reg)
+        node.args.each do |el|
+          el_reg = compile_node(el, allocator, instructions, fn)
+          seq_p = allocator.alloc_contiguous(2)
+          instructions << Instruction.encode_abc(Opcode::Move, seq_p, dest, 0_u8)
+          instructions << Instruction.encode_abc(Opcode::Move, (seq_p + 1).to_u8, el_reg, 0_u8)
+          dummy = allocator.alloc_temp
+          instructions << Instruction.new(Instruction.call_native_raw(dummy, seq_p, NativeId::ArrayPush))
+          allocator.free_temp(dummy)
+          allocator.free_temp(el_reg)
+          allocator.free_temp(seq_p)
+          allocator.free_temp((seq_p + 1).to_u8)
+        end
+        return dest
+      end
+
       # --- 3. Slice#to_unsafe / Array#to_unsafe ---
       if node.name == "to_unsafe" && node.obj && node.args.empty?
         s_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)

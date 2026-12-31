@@ -226,6 +226,25 @@ if [ -f "${PCSX2_WASM_SRC}/pcsx2-wasm.wasm" ] && [ -f "${PCSX2_WASM_SRC}/host.ht
   rm -rf "${WEB_DIR}/emulator"
   mkdir -p "${WEB_DIR}/emulator"
   cp -R "${PCSX2_WASM_SRC}/"* "${WEB_DIR}/emulator/"
+  if [ -f "${WEB_DIR}/emulator/host.js" ]; then
+    node -e '
+      const fs = require("fs");
+      const p = process.argv[1];
+      let txt = fs.readFileSync(p, "utf8").replace(/\r\n/g, "\n");
+      if (!txt.includes("PS2_RAW_CARD_BYTES")) {
+        const oldMc = "      if (existing && existing.byteLength >= 8 * 1024 * 1024) {\n        M.FS.writeFile(`/memcards/${MEMCARD_FILE}`, new Uint8Array(existing));\n      }\n    } catch (_) {}";
+        const newMc = "      if (existing && existing.byteLength === 8650752) {\n        M.FS.writeFile(`/memcards/${MEMCARD_FILE}`, new Uint8Array(existing));\n      } else {\n        const PS2_RAW_CARD_BYTES = 8650752;\n        M.FS.writeFile(`/memcards/${MEMCARD_FILE}`, new Uint8Array(PS2_RAW_CARD_BYTES).fill(0xff));\n      }\n    } catch (_) {\n      M.FS.writeFile(`/memcards/${MEMCARD_FILE}`, new Uint8Array(8650752).fill(0xff));\n    }";
+        if (txt.includes(oldMc)) {
+          txt = txt.replace(oldMc, newMc);
+          txt = txt.replace(
+            "          clearTimeout(memcardSyncTimer);\n          memcardSyncTimer = setTimeout(() => flushSlot1MemoryCard(), 1500);",
+            "          if (!memcardSyncTimer) { memcardSyncTimer = setTimeout(() => { memcardSyncTimer = 0; flushSlot1MemoryCard(); }, 1500); }"
+          );
+          fs.writeFileSync(p, txt);
+        }
+      }
+    ' "${WEB_DIR}/emulator/host.js"
+  fi
 else
   echo "Warning: TabStationToo pcsx2-wasm bundle not found at ${PCSX2_WASM_SRC}; skipping web/emulator staging." >&2
 fi

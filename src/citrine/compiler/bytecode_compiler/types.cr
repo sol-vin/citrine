@@ -136,6 +136,7 @@ module Citrine
     getter caller_class : ClassInfo?
     getter call_break_scope : BreakScope
     getter caller_inline_return_scopes : Array(BreakScope)
+    getter caller_namespace : String?
 
     def initialize(
       @block : Crystal::Block,
@@ -144,6 +145,7 @@ module Citrine
       @caller_class : ClassInfo?,
       @call_break_scope : BreakScope,
       @caller_inline_return_scopes : Array(BreakScope),
+      @caller_namespace : String? = nil,
     )
     end
   end

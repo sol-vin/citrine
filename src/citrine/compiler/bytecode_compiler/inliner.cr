@@ -12,6 +12,13 @@ module Citrine
     end
 
     def transform(node : Crystal::Var)
+      if node.name == "self"
+        if mpath = @self_module_path
+          return mpath.clone
+        elsif sname = @self_var_name
+          return Crystal::Var.new(sname)
+        end
+      end
       if new_name = @param_map[node.name]?
         Crystal::Var.new(new_name)
       else
@@ -69,6 +76,13 @@ module Citrine
 
     def transform(node : Crystal::Var)
       node.name == @var_name ? @module_path.clone : node
+    end
+
+    def transform(node : Crystal::Call)
+      if node.obj.nil? && node.args.empty? && node.block.nil? && node.name == @var_name
+        return @module_path.clone
+      end
+      super
     end
 
     def transform(node : Crystal::Block)
@@ -228,8 +242,9 @@ module Citrine
       self_var_name : String? = nil
       old_self_reg = @current_self_reg
       old_class = @current_class
+      old_namespace = @current_namespace
 
-      # Evaluate receiver and arguments in caller's context BEFORE changing @current_class / @current_self_reg
+      # Evaluate receiver and arguments in caller's context BEFORE changing @current_class / @current_self_reg / @current_namespace
       effective_args = bind_call_arguments(call_node, def_node)
       real_args = def_node.args.reject { |a| a.name == "self" }
 
@@ -262,10 +277,18 @@ module Citrine
       if call_node.obj
         recv_type = infer_expr_type(call_node.obj)
         cand_mod = recv_type || call_node.obj.to_s.gsub(/^::/, "")
-        if @modules.has_key?(cand_mod)
-          self_mod_path = Crystal::Path.new(cand_mod.split("::"))
-        elsif @modules.has_key?("Citrine::#{cand_mod}")
-          self_mod_path = Crystal::Path.new(["Citrine", cand_mod])
+        resolved_mod : String? = nil
+        if @modules.has_key?(cand_mod) && !@classes.has_key?(cand_mod)
+          resolved_mod = cand_mod
+        elsif @modules.has_key?("Citrine::#{cand_mod}") && !@classes.has_key?("Citrine::#{cand_mod}")
+          resolved_mod = "Citrine::#{cand_mod}"
+        elsif (cur_ns = @current_namespace) && @modules.has_key?("#{cur_ns}::#{cand_mod}") && !@classes.has_key?("#{cur_ns}::#{cand_mod}")
+          resolved_mod = "#{cur_ns}::#{cand_mod}"
+        end
+
+        if rmod = resolved_mod
+          self_mod_path = Crystal::Path.new(rmod.split("::"))
+          @current_namespace = rmod
         else
           self_var_name = "#{prefix}_self"
           allocator.allocate_local(self_var_name)
@@ -278,6 +301,7 @@ module Citrine
           cls_name = recv_type.try(&.split("(").first.strip) || call_node.obj.to_s
           if target_cls = (@classes[cls_name]? || @classes[cls_name.split("::").last]?)
             @current_class = target_cls
+            @current_namespace = target_cls.name
             @var_types[self_var_name] = target_cls.name
           end
         end
@@ -288,7 +312,10 @@ module Citrine
         instructions << Instruction.encode_abc(Opcode::Move, sreg, cur_sreg, 0_u8)
         @current_self_reg = sreg
         target_cls = cur_cls
+        @current_namespace = cur_cls.name
         @var_types[self_var_name] = cur_cls.name
+      elsif (cur_ns = @current_namespace) && @modules.has_key?(cur_ns)
+        self_mod_path = Crystal::Path.new(cur_ns.split("::"))
       end
 
       # Hygienically alpha-rename all local variables assigned inside def_node.body
@@ -308,7 +335,7 @@ module Citrine
       caller_inline_returns = @inline_return_scopes.dup
       inl_ret_scope = BreakScope.new(inline_res_reg, @unwind_stack.size)
       call_brk_scope = BreakScope.new(inline_res_reg, @unwind_stack.size)
-      yctx = YieldContext.new(block, self_var_name, old_self_reg, old_class, call_brk_scope, caller_inline_returns)
+      yctx = YieldContext.new(block, self_var_name, old_self_reg, old_class, call_brk_scope, caller_inline_returns, old_namespace)
 
       @inline_return_scopes.push(inl_ret_scope)
       @yield_contexts.push(yctx)
@@ -330,6 +357,7 @@ module Citrine
 
       @current_self_reg = old_self_reg
       @current_class = old_class
+      @current_namespace = old_namespace
       inline_res_reg
     end
 
@@ -412,6 +440,11 @@ module Citrine
         collect_free_vars(node.exp, outer_allocator, bound_vars, result)
       when Crystal::ArrayLiteral, Crystal::TupleLiteral
         node.elements.each { |e| collect_free_vars(e, outer_allocator, bound_vars, result) }
+      when Crystal::StringInterpolation
+        node.expressions.each { |e| collect_free_vars(e, outer_allocator, bound_vars, result) }
+      when Crystal::RangeLiteral
+        collect_free_vars(node.from, outer_allocator, bound_vars, result)
+        collect_free_vars(node.to, outer_allocator, bound_vars, result)
       when Crystal::HashLiteral
         node.entries.each { |en| collect_free_vars(en.key, outer_allocator, bound_vars, result); collect_free_vars(en.value, outer_allocator, bound_vars, result) }
       when Crystal::NamedTupleLiteral

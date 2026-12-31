@@ -116,6 +116,15 @@ module Citrine
         node.elements.each { |e| scan_boxed_locals(e, candidate_locals, out_boxed, inside_proc, proc_bound) }
       when Crystal::TupleLiteral
         node.elements.each { |e| scan_boxed_locals(e, candidate_locals, out_boxed, inside_proc, proc_bound) }
+      when Crystal::StringInterpolation
+        node.expressions.each { |e| scan_boxed_locals(e, candidate_locals, out_boxed, inside_proc, proc_bound) }
+      when Crystal::RangeLiteral
+        scan_boxed_locals(node.from, candidate_locals, out_boxed, inside_proc, proc_bound)
+        scan_boxed_locals(node.to, candidate_locals, out_boxed, inside_proc, proc_bound)
+      when Crystal::IsA
+        scan_boxed_locals(node.obj, candidate_locals, out_boxed, inside_proc, proc_bound)
+      when Crystal::Cast, Crystal::NilableCast
+        scan_boxed_locals(node.obj, candidate_locals, out_boxed, inside_proc, proc_bound)
       when Crystal::HashLiteral
         node.entries.each { |en| scan_boxed_locals(en.key, candidate_locals, out_boxed, inside_proc, proc_bound); scan_boxed_locals(en.value, candidate_locals, out_boxed, inside_proc, proc_bound) }
       when Crystal::NamedTupleLiteral
@@ -191,6 +200,8 @@ module Citrine
         uses_self_or_ivar?(node.cond) || uses_self_or_ivar?(node.body)
       when Crystal::BinaryOp
         uses_self_or_ivar?(node.left) || uses_self_or_ivar?(node.right)
+      when Crystal::StringInterpolation
+        node.expressions.any? { |e| uses_self_or_ivar?(e) }
       when Crystal::Call
         if node.obj.nil? && @current_self_reg != nil && @current_class != nil
           cname = @current_class.not_nil!.name

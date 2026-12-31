@@ -724,6 +724,10 @@ module Citrine
   # 3D Model & Mesh Engine Methods
   # =========================================================================
 
+  @@shared_model_tex_paths = [] of String
+  @@shared_model_tex_vals = [] of Texture
+  @@shared_model_tex_refs = [] of Int32
+
   # Loads a 3D model (`CBM2` or `CBM1` `.cbm`) from optical disc, `.PAK`, HDD cache, or host filesystem,
   # automatically streaming multi-mesh geometry and uploading referenced `.cbt` material textures into GS VRAM.
   def self.load_model(path : String) : Model
@@ -922,12 +926,33 @@ module Citrine
 
             if existing_tex
               materials[mi].texture = existing_tex
-            elsif ::File.exists?(cand)
-              loaded_t = Texture.load(cand)
-              if loaded_t.handle > 0
+            else
+              shared_idx = -1
+              sci = 0
+              while sci < @@shared_model_tex_paths.size
+                if @@shared_model_tex_paths[sci] == cand && @@shared_model_tex_vals[sci].handle > 0
+                  shared_idx = sci
+                  break
+                end
+                sci += 1
+              end
+
+              if shared_idx >= 0
+                stex = @@shared_model_tex_vals[shared_idx]
+                @@shared_model_tex_refs[shared_idx] = @@shared_model_tex_refs[shared_idx] + 1
                 loaded_paths << cand
-                loaded_texs << loaded_t
-                materials[mi].texture = loaded_t
+                loaded_texs << stex
+                materials[mi].texture = stex
+              elsif ::File.exists?(cand)
+                loaded_t = Texture.load(cand)
+                if loaded_t.handle > 0
+                  @@shared_model_tex_paths << cand
+                  @@shared_model_tex_vals << loaded_t
+                  @@shared_model_tex_refs << 1
+                  loaded_paths << cand
+                  loaded_texs << loaded_t
+                  materials[mi].texture = loaded_t
+                end
               end
             end
           end
@@ -1020,7 +1045,28 @@ module Citrine
           end
           if !already
             freed_handles << th
-            tex.unload
+            shared_idx = -1
+            sci = 0
+            while sci < @@shared_model_tex_vals.size
+              if @@shared_model_tex_vals[sci].handle == th
+                shared_idx = sci
+                break
+              end
+              sci += 1
+            end
+            if shared_idx >= 0
+              rem_refs = @@shared_model_tex_refs[shared_idx] - 1
+              if rem_refs <= 0
+                tex.unload
+                @@shared_model_tex_paths.delete_at(shared_idx)
+                @@shared_model_tex_vals.delete_at(shared_idx)
+                @@shared_model_tex_refs.delete_at(shared_idx)
+              else
+                @@shared_model_tex_refs[shared_idx] = rem_refs
+              end
+            else
+              tex.unload
+            end
           end
         end
         mat.texture = nil

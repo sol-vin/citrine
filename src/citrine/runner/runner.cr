@@ -234,6 +234,7 @@ module Citrine
         next unless File.file?(full_file)
         norm_full = full_file.gsub('\\', '/')
         rel_in_assets = norm_full[(abs_assets.size + 1)..-1]
+        next if rel_in_assets.starts_with?("original/")
         ext = File.extname(rel_in_assets).downcase
         stem_rel = rel_in_assets[0...(rel_in_assets.size - ext.size)]
 

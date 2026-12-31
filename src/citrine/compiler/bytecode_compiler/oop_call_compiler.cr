@@ -299,7 +299,18 @@ module Citrine
             end
           end
           if block_target_name.nil? && !obj_str.empty?
-            ["#{obj_str}.#{node.name}", "#{obj_str}::#{node.name}", "#{obj_str}##{node.name}"].each do |cand|
+            cands = [
+              "#{obj_str}.#{node.name}",
+              "#{obj_str}::#{node.name}",
+              "#{obj_str}##{node.name}",
+              "Citrine::#{obj_str}.#{node.name}",
+              "Citrine::#{obj_str}::#{node.name}",
+            ]
+            if ns = @current_namespace
+              cands << "#{ns}::#{obj_str}.#{node.name}"
+              cands << "#{ns}::#{obj_str}::#{node.name}"
+            end
+            cands.each do |cand|
               if @program_defs.has_key?(cand)
                 block_target_name = cand
                 break
@@ -326,6 +337,20 @@ module Citrine
               break
             end
             curr_c = @classes[curr_c]?.try(&.superclass_name)
+          end
+        end
+        if block_target_name.nil? && node.obj.nil? && (ns = @current_namespace)
+          parts = ns.split("::")
+          parts.size.times do |i|
+            cand_prefix = parts[0..(parts.size - 1 - i)].join("::")
+            [".", "::"].each do |sep|
+              cand_name = "#{cand_prefix}#{sep}#{node.name}"
+              if @program_defs.has_key?(cand_name)
+                block_target_name = cand_name
+                break
+              end
+            end
+            break if block_target_name
           end
         end
         block_target_name ||= node.name if @program_defs.has_key?(node.name)

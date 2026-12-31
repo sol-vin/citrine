@@ -888,34 +888,93 @@ module Citrine
           return dest
         end
 
-        exp_types = node.exps.map { |e| infer_expr_type(e) }
-        exp_regs = node.exps.map { |e| compile_node(e, allocator, instructions, fn) }
+        peek_yctx = @yield_contexts.last
+        mod_aliases = Hash(Int32, Crystal::Path).new
+        node.exps.each_with_index do |exp, idx|
+          next unless idx < peek_yctx.block.args.size
+          b_arg_name = peek_yctx.block.args[idx].name
+          next if b_arg_name.empty?
+          if exp.is_a?(Crystal::Path)
+            cand = exp.names.join("::")
+            resolved_mod = if @modules.has_key?(cand) && !@classes.has_key?(cand)
+                             cand
+                           elsif @modules.has_key?("Citrine::#{cand}") && !@classes.has_key?("Citrine::#{cand}")
+                             "Citrine::#{cand}"
+                           elsif (cur_ns = @current_namespace) && @modules.has_key?("#{cur_ns}::#{cand}") && !@classes.has_key?("#{cur_ns}::#{cand}")
+                             "#{cur_ns}::#{cand}"
+                           else
+                             nil
+                           end
+            if rmod = resolved_mod
+              mod_aliases[idx] = Crystal::Path.new(rmod.split("::"))
+            end
+          end
+        end
+
+        exp_types = Array(String?).new(node.exps.size, nil)
+        exp_regs = Array(UInt8?).new(node.exps.size, nil)
+        node.exps.each_with_index do |e, idx|
+          next if mod_aliases.has_key?(idx)
+          exp_types[idx] = infer_expr_type(e)
+          exp_regs[idx] = compile_node(e, allocator, instructions, fn)
+        end
+
         scope_reg : UInt8? = nil
         scope_cls : ClassInfo? = nil
+        scope_mod_path : Crystal::Path? = nil
         if sc_node = node.scope
-          sc_t = infer_expr_type(sc_node)
-          scope_reg = compile_node(sc_node, allocator, instructions, fn)
-          if sc_t
-            base_sc = sc_t.split("(").first.strip
-            scope_cls = @classes[base_sc]? || @classes[base_sc.split("::").last]?
+          if sc_node.is_a?(Crystal::Path)
+            cand_sc = sc_node.names.join("::")
+            res_sc_mod = if @modules.has_key?(cand_sc) && !@classes.has_key?(cand_sc)
+                           cand_sc
+                         elsif @modules.has_key?("Citrine::#{cand_sc}") && !@classes.has_key?("Citrine::#{cand_sc}")
+                           "Citrine::#{cand_sc}"
+                         else
+                           nil
+                         end
+            if rsm = res_sc_mod
+              scope_mod_path = Crystal::Path.new(rsm.split("::"))
+            end
+          end
+          unless scope_mod_path
+            sc_t = infer_expr_type(sc_node)
+            scope_reg = compile_node(sc_node, allocator, instructions, fn)
+            if sc_t
+              base_sc = sc_t.split("(").first.strip
+              scope_cls = @classes[base_sc]? || @classes[base_sc.split("::").last]?
+            end
           end
         end
 
         yctx = @yield_contexts.pop
         saved_self_reg = @current_self_reg
         saved_class = @current_class
+        saved_namespace = @current_namespace
         saved_inl_rets = @inline_return_scopes
 
         @current_self_reg = scope_reg || yctx.caller_self_reg
         @current_class = scope_cls || yctx.caller_class
+        @current_namespace = yctx.caller_namespace
         @inline_return_scopes = yctx.caller_inline_return_scopes.dup
 
-        if scope_reg && exp_regs.empty? && yctx.block.args.size > 0
+        eff_block_body = yctx.block.body
+        if !mod_aliases.empty? || (scope_mod_path && node.exps.empty? && yctx.block.args.size > 0)
+          eff_block_body = eff_block_body.clone
+          if (smp = scope_mod_path) && node.exps.empty? && yctx.block.args.size > 0 && !yctx.block.args[0].name.empty?
+            eff_block_body = eff_block_body.transform(ModuleAliasSubstituter.new(yctx.block.args[0].name, smp))
+          end
+          mod_aliases.each do |idx, mpath|
+            eff_block_body = eff_block_body.transform(ModuleAliasSubstituter.new(yctx.block.args[idx].name, mpath))
+          end
+        end
+
+        if scope_reg && node.exps.empty? && yctx.block.args.size > 0
           bind_block_arg(yctx.block, 0, scope_reg, scope_cls.try(&.name), allocator, instructions, fn)
-        else
+        elsif !(scope_mod_path && node.exps.empty?)
           yctx.block.args.each_with_index do |_, idx|
-            if idx < exp_regs.size
-              bind_block_arg(yctx.block, idx, exp_regs[idx], exp_types[idx]?, allocator, instructions, fn)
+            next if mod_aliases.has_key?(idx)
+            if idx < exp_regs.size && (ereg = exp_regs[idx])
+              bind_block_arg(yctx.block, idx, ereg, exp_types[idx]?, allocator, instructions, fn)
             else
               nil_r = allocator.alloc_temp
               instructions << Instruction.encode_load_nil(nil_r)
@@ -926,15 +985,16 @@ module Citrine
         end
 
         @break_scopes.push(yctx.call_break_scope)
-        res = compile_block_body(yctx.block.body, allocator, instructions, fn)
+        res = compile_block_body(eff_block_body, allocator, instructions, fn)
         @break_scopes.pop
 
         @inline_return_scopes = saved_inl_rets
+        @current_namespace = saved_namespace
         @current_class = saved_class
         @current_self_reg = saved_self_reg
         @yield_contexts.push(yctx)
 
-        exp_regs.each { |r| allocator.free_temp(r) }
+        exp_regs.each { |r| allocator.free_temp(r) if r }
         allocator.free_temp(scope_reg) if scope_reg
         res
       else

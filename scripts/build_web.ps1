@@ -490,6 +490,25 @@ if (Test-Path $WebEmulatorDir) { Remove-Item -Recurse -Force $WebEmulatorDir }
 New-Item -ItemType Directory -Force -Path $WebEmulatorDir | Out-Null
 Copy-Item -Force -Recurse "$Pcsx2SourceDir\*" "$WebEmulatorDir\"
 
+# Ensure Slot 1 8 MB PS2 Memory Card (`8,650,752` bytes with ECC = 0xFF) is pre-allocated in MEMFS before `pcsx2web_memcard`
+$HostJsPath = Join-Path $WebEmulatorDir "host.js"
+if (Test-Path $HostJsPath) {
+  $HostJsTxt = [System.IO.File]::ReadAllText($HostJsPath)
+  if (-not $HostJsTxt.Contains("PS2_RAW_CARD_BYTES")) {
+    $OldMcBlock = "      if (existing && existing.byteLength >= 8 * 1024 * 1024) {`n        M.FS.writeFile(``/memcards/`${MEMCARD_FILE}``, new Uint8Array(existing));`n      }`n    } catch (_) {}"
+    $NewMcBlock = "      if (existing && existing.byteLength === 8650752) {`n        M.FS.writeFile(``/memcards/`${MEMCARD_FILE}``, new Uint8Array(existing));`n      } else {`n        const PS2_RAW_CARD_BYTES = 8650752;`n        M.FS.writeFile(``/memcards/`${MEMCARD_FILE}``, new Uint8Array(PS2_RAW_CARD_BYTES).fill(0xff));`n      }`n    } catch (_) {`n      M.FS.writeFile(``/memcards/`${MEMCARD_FILE}``, new Uint8Array(8650752).fill(0xff));`n    }"
+    $HostJsNorm = $HostJsTxt.Replace("`r`n", "`n")
+    if ($HostJsNorm.Contains($OldMcBlock)) {
+      $HostJsNorm = $HostJsNorm.Replace($OldMcBlock, $NewMcBlock)
+      $HostJsNorm = $HostJsNorm.Replace(
+        "          clearTimeout(memcardSyncTimer);`n          memcardSyncTimer = setTimeout(() => flushSlot1MemoryCard(), 1500);",
+        "          if (!memcardSyncTimer) { memcardSyncTimer = setTimeout(() => { memcardSyncTimer = 0; flushSlot1MemoryCard(); }, 1500); }"
+      )
+      [System.IO.File]::WriteAllText($HostJsPath, $HostJsNorm)
+    }
+  }
+}
+
 # 8. Stage `dist/studio/` and package `dist/citrine-web.zip`
 if (Test-Path $DistDir) { Remove-Item -Recurse -Force $DistDir }
 New-Item -ItemType Directory -Force -Path $DistDir | Out-Null

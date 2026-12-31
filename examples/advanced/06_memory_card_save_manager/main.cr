@@ -8,7 +8,7 @@ require "citrine/hardware/memcard"
 # Demonstrates:
 # - Live Sony 8 MB MagicGate Memory Card (`mc0:`) detection, formatting, and free-space auditing
 # - Automatic Sony PS2D 964-byte `icon.sys` save directory creation via `MemoryCard.save`
-# - Checksum-verified RPG party profile serialization with RAM fallback when booted without `mc0:`
+# - Checksum-verified RPG party profile serialization & full Hero/Class/Level/Gold recall
 
 SCREEN_WIDTH  = 640
 SCREEN_HEIGHT = 448
@@ -21,6 +21,15 @@ enum HeroJob
   Dragoon
   Chronomancer
   Shadowblade
+end
+
+HERO_NAMES = ["VALEN", "LYRA", "KAEL", "SERAPH"]
+
+def hero_name_index(name : String) : Int32
+  return 1 if name == "LYRA"
+  return 2 if name == "KAEL"
+  return 3 if name == "SERAPH"
+  0
 end
 
 struct SaveProfile
@@ -53,7 +62,14 @@ struct SaveProfile
   end
 
   def compute_checksum : Int32
-    ((@slot_num * 733) + (@level * 97) + (@gold * 13) + (@job.value * 251) + (@hero_name.bytesize * 199)) & 0x7FFFFF
+    name_hash = 0
+    bi = 0
+    blen = @hero_name.bytesize
+    while bi < blen
+      name_hash = (name_hash * 31 + @hero_name.byte_at(bi).to_i32) & 0x7FFFFF
+      bi += 1
+    end
+    ((@slot_num * 733) + (@level * 97) + (@gold * 13) + (@job.value * 251) + (name_hash * 17)) & 0x7FFFFF
   end
 
   def serialize : String
@@ -88,7 +104,23 @@ struct SaveProfile
   end
 end
 
-HERO_NAMES = ["VALEN", "LYRA", "KAEL", "SERAPH"]
+def load_all_mc_slots(slots : Array(SaveProfile)) : Int32
+  loaded_cnt = 0
+  idx = 0
+  while idx < 3
+    fname = "slot#{idx + 1}.sav"
+    if MemoryCard.exists?(SAVE_DIR, fname, 0)
+      if raw = MemoryCard.load(SAVE_DIR, fname, 0)
+        if !raw.empty?
+          slots[idx] = SaveProfile.deserialize(raw, idx + 1)
+          loaded_cnt += 1
+        end
+      end
+    end
+    idx += 1
+  end
+  loaded_cnt
+end
 
 Citrine.init_window(SCREEN_WIDTH, SCREEN_HEIGHT, "Memory Card Save Manager - Citrine PS2")
 Citrine.set_target_fps(TARGET_FPS)
@@ -100,7 +132,7 @@ SLOT_IDLE_BG = Color.new(22_u8, 28_u8, 46_u8, 255_u8)
 SLOT_SEL_BG  = Color.new(34_u8, 52_u8, 88_u8, 255_u8)
 BORDER_MUTED = Color.new(64_u8, 82_u8, 118_u8, 255_u8)
 
-# Probe mc0: once on startup (and refresh only on explicit card actions so 60 FPS UI stays butter-smooth)
+# Probe mc0: on startup (and re-probe once shortly after boot in case async host card insertion completes on frame 1..10)
 mc_present = MemoryCard.present?(0)
 mc_formatted = mc_present ? MemoryCard.formatted?(0) : false
 mc_free_kb = mc_formatted ? (MemoryCard.free_bytes(0) // 1024) : 0
@@ -111,28 +143,52 @@ slots = [
   SaveProfile.new(false, 3),
 ]
 
-# Pre-populate any existing saves from mc0: if formatted
-if mc_formatted
-  3.times do |idx|
-    fname = "slot#{idx + 1}.sav"
-    if MemoryCard.exists?(SAVE_DIR, fname, 0)
-      if raw = MemoryCard.load(SAVE_DIR, fname, 0)
-        slots[idx] = SaveProfile.deserialize(raw, idx + 1)
-      end
-    end
-  end
-end
-
 selected_slot = 0
 edit_name_idx = 0
 edit_job_idx = 0
 edit_level = 12
 edit_gold = 1500
-status_msg = mc_present ? (mc_formatted ? "mc0: READY (#{mc_free_kb} KB FREE)" : "mc0: UNFORMATTED - PRESS TRIANGLE TO FORMAT") : "NO CARD IN SLOT 1 (USING RAM MIRROR)"
+boot_rescan_done = mc_present
+
+if mc_formatted
+  if load_all_mc_slots(slots) > 0 && slots[0].occupied
+    edit_name_idx = hero_name_index(slots[0].hero_name)
+    edit_job_idx = slots[0].job.value
+    edit_level = slots[0].level
+    edit_gold = slots[0].gold
+  end
+end
+
+status_msg = mc_present ? (mc_formatted ? "mc0: READY (#{mc_free_kb} KB FREE)" : "mc0: UNFORMATTED - PRESS TRIANGLE OR CROSS TO FORMAT & SAVE") : "NO CARD IN SLOT 1 (USING RAM MIRROR)"
 status_col = mc_formatted ? Color::Green : Color::Yellow
+frame_tick = 0
 
 Citrine.main_loop do
   pad = Citrine.player(0)
+  frame_tick += 1
+
+  # Catch async memory card mount within first ~20 frames after boot
+  if !boot_rescan_done && frame_tick == 12
+    boot_rescan_done = true
+    if MemoryCard.present?(0)
+      mc_present = true
+      mc_formatted = MemoryCard.formatted?(0)
+      if mc_formatted
+        mc_free_kb = MemoryCard.free_bytes(0) // 1024
+        if load_all_mc_slots(slots) > 0 && slots[0].occupied
+          edit_name_idx = hero_name_index(slots[0].hero_name)
+          edit_job_idx = slots[0].job.value
+          edit_level = slots[0].level
+          edit_gold = slots[0].gold
+        end
+        status_msg = "mc0: READY (#{mc_free_kb} KB FREE)"
+        status_col = Color::Green
+      else
+        status_msg = "mc0: UNFORMATTED - PRESS TRIANGLE OR CROSS TO FORMAT & SAVE"
+        status_col = Color::Yellow
+      end
+    end
+  end
 
   # Slot Selection (Up / Down)
   if pad.button_pressed?(Button::Down)
@@ -141,13 +197,18 @@ Citrine.main_loop do
     selected_slot = (selected_slot + 2) % 3
   end
 
-  # Character Builder Controls (Left/Right: Job & Name, L1/R1: Level & Gold)
+  # Character Builder Controls:
+  # Left/Right: Cycle Hero Name | L2/R2: Cycle Job Class independently | L1/R1: Level & Gold
   if pad.button_pressed?(Button::Right)
-    edit_job_idx = (edit_job_idx + 1) % 4
-    edit_name_idx = (edit_name_idx + 1) % 4
+    edit_name_idx = (edit_name_idx + 1) % HERO_NAMES.size
   elsif pad.button_pressed?(Button::Left)
+    edit_name_idx = (edit_name_idx + HERO_NAMES.size - 1) % HERO_NAMES.size
+  end
+
+  if pad.button_pressed?(Button::R2)
+    edit_job_idx = (edit_job_idx + 1) % 4
+  elsif pad.button_pressed?(Button::L2)
     edit_job_idx = (edit_job_idx + 3) % 4
-    edit_name_idx = (edit_name_idx + 3) % 4
   end
 
   if pad.button_pressed?(Button::R1)
@@ -158,7 +219,7 @@ Citrine.main_loop do
     edit_gold = edit_gold > 750 ? (edit_gold - 750) : 0
   end
 
-  # Triangle: Format mc0: (or re-scan Slot 1)
+  # Triangle: Format mc0: (or re-scan Slot 1 & reload slots)
   if pad.button_pressed?(Button::Triangle)
     mc_present = MemoryCard.present?(0)
     if mc_present
@@ -175,6 +236,7 @@ Citrine.main_loop do
       else
         mc_formatted = true
         mc_free_kb = MemoryCard.free_bytes(0) // 1024
+        load_all_mc_slots(slots)
         status_msg = "mc0: VERIFIED (#{mc_free_kb} KB FREE)"
         status_col = Color::Cyan
       end
@@ -185,7 +247,7 @@ Citrine.main_loop do
     debug_puts "[MC0] #{status_msg}"
   end
 
-  # Cross: Save active profile into selected slot (mc0: + PS2D icon.sys, or RAM mirror)
+  # Cross: Save active profile into selected slot (auto-formats blank mc0: if needed!)
   if pad.button_pressed?(Button::Cross)
     job_val = case edit_job_idx
               when 1 then HeroJob::Dragoon
@@ -193,16 +255,24 @@ Citrine.main_loop do
               when 3 then HeroJob::Shadowblade
               else        HeroJob::Paladin
               end
-    new_prof = SaveProfile.new(true, selected_slot + 1, HERO_NAMES[edit_name_idx], job_val, edit_level, edit_gold, 0)
+    hero_str = HERO_NAMES[edit_name_idx]
+    new_prof = SaveProfile.new(true, selected_slot + 1, hero_str, job_val, edit_level, edit_gold, 0)
     new_prof.checksum = new_prof.compute_checksum
     payload = new_prof.serialize
     fname = "slot#{selected_slot + 1}.sav"
+
+    mc_present = MemoryCard.present?(0) if !mc_present
+    if mc_present && !mc_formatted
+      if MemoryCard.formatted?(0) || MemoryCard.format(0)
+        mc_formatted = true
+      end
+    end
 
     if mc_present && mc_formatted
       if MemoryCard.save(SAVE_DIR, fname, payload, SAVE_TITLE, 0)
         slots[selected_slot] = new_prof
         mc_free_kb = MemoryCard.free_bytes(0) // 1024
-        status_msg = "SAVED mc0:/#{SAVE_DIR}/#{fname} + PS2D icon.sys!"
+        status_msg = "SAVED mc0:/#{SAVE_DIR}/#{fname} + PS2D icon.sys! (#{hero_str})"
         status_col = Color::Green
       else
         status_msg = "WRITE ERROR ON mc0:/#{SAVE_DIR}/#{fname}"
@@ -210,31 +280,36 @@ Citrine.main_loop do
       end
     else
       slots[selected_slot] = new_prof
-      status_msg = "SAVED SLOT #{selected_slot + 1} TO RAM MIRROR (CRC #{new_prof.checksum})"
+      status_msg = "SAVED SLOT #{selected_slot + 1} (#{hero_str}) TO RAM MIRROR (CRC #{new_prof.checksum})"
       status_col = Color::Cyan
     end
     debug_puts "[MC0] #{status_msg}"
   end
 
-  # Square: Load & verify selected slot
+  # Square: Load & verify selected slot (restoring Hero Name, Class, Level & Gold!)
   if pad.button_pressed?(Button::Square)
     fname = "slot#{selected_slot + 1}.sav"
+    mc_present = MemoryCard.present?(0) if !mc_present
+    mc_formatted = MemoryCard.formatted?(0) if mc_present && !mc_formatted
+
     if mc_present && mc_formatted && MemoryCard.exists?(SAVE_DIR, fname, 0)
       if raw = MemoryCard.load(SAVE_DIR, fname, 0)
         loaded = SaveProfile.deserialize(raw, selected_slot + 1)
         slots[selected_slot] = loaded
+        edit_name_idx = hero_name_index(loaded.hero_name)
+        edit_job_idx = loaded.job.value
         edit_level = loaded.level
         edit_gold = loaded.gold
-        edit_job_idx = loaded.job.value
-        status_msg = loaded.checksum >= 0 ? "LOADED #{fname} FROM mc0: (CRC OK)" : "CRC MISMATCH IN #{fname}!"
+        status_msg = loaded.checksum >= 0 ? "LOADED #{fname} FROM mc0: (CRC OK) - #{loaded.hero_name}" : "CRC MISMATCH IN #{fname}!"
         status_col = loaded.checksum >= 0 ? Color::Green : Color::Red
       end
     elsif slots[selected_slot].occupied
       loaded = slots[selected_slot]
+      edit_name_idx = hero_name_index(loaded.hero_name)
+      edit_job_idx = loaded.job.value
       edit_level = loaded.level
       edit_gold = loaded.gold
-      edit_job_idx = loaded.job.value
-      status_msg = "LOADED SLOT #{selected_slot + 1} (#{loaded.hero_name} LV.#{loaded.level})"
+      status_msg = "LOADED SLOT #{selected_slot + 1} (#{loaded.hero_name} - #{loaded.job_name} LV.#{loaded.level})"
       status_col = Color::Cyan
     else
       status_msg = "SLOT #{selected_slot + 1} IS EMPTY"
@@ -270,7 +345,7 @@ Citrine.main_loop do
   card_badge = if !mc_present
                  "SLOT 1: NO CARD (RAM MIRROR)"
                elsif !mc_formatted
-                 "SLOT 1: 8MB UNFORMATTED"
+                 "SLOT 1: 8MB UNFORMATTED (AUTO-FMT ON SAVE)"
                else
                  "SLOT 1: 8MB MAGICGATE (#{mc_free_kb} KB FREE)"
                end
@@ -319,15 +394,16 @@ Citrine.main_loop do
                 else        "PALADIN"
                 end
 
-  Citrine.draw_text("HERO:  #{HERO_NAMES[edit_name_idx]}", 412, 142, 12, Color::White)
-  Citrine.draw_text("CLASS: #{preview_job}", 412, 170, 10, Color::Cyan)
-  Citrine.draw_text("LEVEL: #{edit_level}", 412, 196, 10, Color::Green)
-  Citrine.draw_text("GOLD:  #{edit_gold} G", 412, 222, 10, Color::Yellow)
+  Citrine.draw_text("HERO:  < #{HERO_NAMES[edit_name_idx]} >", 412, 140, 12, Color::White)
+  Citrine.draw_text("CLASS: < #{preview_job} >", 412, 168, 10, Color::Cyan)
+  Citrine.draw_text("LEVEL: #{edit_level}", 412, 194, 10, Color::Green)
+  Citrine.draw_text("GOLD:  #{edit_gold} G", 412, 220, 10, Color::Yellow)
 
-  Citrine.draw_line(412, 248, 604, 248, BORDER_MUTED)
-  Citrine.draw_text("LEFT/RIGHT: Cycle Hero", 412, 262, 10, Color::LightGray)
-  Citrine.draw_text("L1 / R1:    Level & Gold", 412, 282, 10, Color::LightGray)
-  Citrine.draw_text("PS2D ICON:  964 Bytes", 412, 312, 10, Color::Cyan)
+  Citrine.draw_line(412, 244, 604, 244, BORDER_MUTED)
+  Citrine.draw_text("LEFT/RIGHT: Hero Name", 412, 258, 10, Color::LightGray)
+  Citrine.draw_text("L2 / R2:    Job Class", 412, 276, 10, Color::LightGray)
+  Citrine.draw_text("L1 / R1:    Level & Gold", 412, 294, 10, Color::LightGray)
+  Citrine.draw_text("PS2D ICON:  964 Bytes", 412, 320, 10, Color::Cyan)
 
   # Status & Controls Footer
   Citrine.draw_rectangle(20, 362, 600, 72, CARD_BG)

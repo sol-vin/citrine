@@ -252,6 +252,8 @@ function processCategory(category, subDirName, metaTable) {
                          rel.startsWith('fonts_src/citrine_arcade') ||
                          rel.startsWith('fonts_src/citrine_term');
         if (!keepLean) isOptionalExtra = true;
+      } else if (id === 'advanced/09_open_world_zone_streaming' && rel.startsWith('assets/original/')) {
+        isOptionalExtra = true;
       }
 
       if (TEXT_EXTS.has(ext)) {

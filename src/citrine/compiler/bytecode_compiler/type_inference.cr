@@ -752,6 +752,9 @@ module Citrine
         return "TCPSocket"
       elsif (obj_s == "Random" || obj_s == "Citrine::Random") && node.name == "rand"
         return node.args.size == 1 && !is_float_type?(infer_expr_type(node.args[0], depth)) ? "Int32" : "Float32"
+      elsif (obj_s == "StaticArray" || obj_s.starts_with?("StaticArray(") || obj_s == "::StaticArray") && node.name == "[]"
+        elem_t = node.args.size > 0 ? (infer_expr_type(node.args[0], depth + 1) || "Int32") : "Int32"
+        return "Array(#{elem_t})"
       end
 
       if node.obj

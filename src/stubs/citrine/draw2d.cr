@@ -114,10 +114,30 @@ module Citrine
       end
     end
 
-    @@current_style = Style.new
-    @@style_stack = Array(Style).new(16)
-    @@current_transform = Transform2D.identity
-    @@transform_stack = Array(Transform2D).new(16)
+    @@fill_enabled : Bool = true
+    @@fill_color : Color = Color::White
+    @@stroke_enabled : Bool = false
+    @@stroke_color : Color = Color::Black
+    @@stroke_weight : Float32 = 1.0_f32
+    @@style_bool_stack = Array(Bool).new(64)
+    @@style_color_stack = Array(Color).new(64)
+    @@style_weight_stack = Array(Float32).new(32)
+
+    @@mat_a : Float32 = 1.0_f32
+    @@mat_b : Float32 = 0.0_f32
+    @@mat_c : Float32 = 0.0_f32
+    @@mat_d : Float32 = 1.0_f32
+    @@mat_tx : Float32 = 0.0_f32
+    @@mat_ty : Float32 = 0.0_f32
+    @@mat_stack = Array(Float32).new(192)
+
+    private def self.xf_x(x : Number, y : Number) : Float32
+      @@mat_a * x.to_f32 + @@mat_c * y.to_f32 + @@mat_tx
+    end
+
+    private def self.xf_y(x : Number, y : Number) : Float32
+      @@mat_b * x.to_f32 + @@mat_d * y.to_f32 + @@mat_ty
+    end
 
     # =========================================================================
     # Styling DSL
@@ -125,30 +145,30 @@ module Citrine
 
     # Sets active solid fill color.
     def self.fill(color : Color)
-      @@current_style.fill_enabled = true
-      @@current_style.fill_color = color
+      @@fill_enabled = true
+      @@fill_color = color
     end
 
     # Disables filling interior of subsequent primitives.
     def self.no_fill
-      @@current_style.fill_enabled = false
+      @@fill_enabled = false
     end
 
     # Sets active outline stroke color and optional line weight.
     def self.stroke(color : Color, weight : Number? = nil)
-      @@current_style.stroke_enabled = true
-      @@current_style.stroke_color = color
-      @@current_style.stroke_weight = weight.to_f32 if weight
+      @@stroke_enabled = true
+      @@stroke_color = color
+      @@stroke_weight = weight.to_f32 if weight
     end
 
     # Disables outline drawing for subsequent primitives.
     def self.no_stroke
-      @@current_style.stroke_enabled = false
+      @@stroke_enabled = false
     end
 
     # Sets active outline stroke line thickness in pixels.
     def self.stroke_weight(weight : Number)
-      @@current_style.stroke_weight = weight.to_f32
+      @@stroke_weight = weight.to_f32
     end
 
     # Executes a block with temporary styling, automatically restoring previous style on exit.
@@ -160,28 +180,36 @@ module Citrine
       no_stroke : Bool = false,
       &block
     )
-      @@style_stack.push(@@current_style)
+      @@style_bool_stack.push(@@fill_enabled)
+      @@style_bool_stack.push(@@stroke_enabled)
+      @@style_color_stack.push(@@fill_color)
+      @@style_color_stack.push(@@stroke_color)
+      @@style_weight_stack.push(@@stroke_weight)
       if no_fill
-        @@current_style.fill_enabled = false
+        @@fill_enabled = false
       elsif fill
-        @@current_style.fill_enabled = true
-        @@current_style.fill_color = fill
+        @@fill_enabled = true
+        @@fill_color = fill
       end
 
       if no_stroke
-        @@current_style.stroke_enabled = false
+        @@stroke_enabled = false
       elsif stroke
-        @@current_style.stroke_enabled = true
-        @@current_style.stroke_color = stroke
+        @@stroke_enabled = true
+        @@stroke_color = stroke
       end
 
-      @@current_style.stroke_weight = weight.to_f32 if weight
+      @@stroke_weight = weight.to_f32 if weight
 
       begin
         yield
       ensure
-        if @@style_stack.size > 0
-          @@current_style = @@style_stack.pop
+        if @@style_weight_stack.size > 0
+          @@stroke_weight = @@style_weight_stack.pop
+          @@stroke_color = @@style_color_stack.pop
+          @@fill_color = @@style_color_stack.pop
+          @@stroke_enabled = @@style_bool_stack.pop
+          @@fill_enabled = @@style_bool_stack.pop
         end
       end
     end
@@ -190,36 +218,88 @@ module Citrine
     # Affine Transformation Matrix Stack
     # =========================================================================
 
-    # Pushes active affine transformation matrix onto the stack.
+    # Pushes active affine transformation matrix onto the stack with 0 heap allocations.
     def self.push_matrix
-      @@transform_stack.push(@@current_transform)
+      @@mat_stack.push(@@mat_a)
+      @@mat_stack.push(@@mat_b)
+      @@mat_stack.push(@@mat_c)
+      @@mat_stack.push(@@mat_d)
+      @@mat_stack.push(@@mat_tx)
+      @@mat_stack.push(@@mat_ty)
     end
 
-    # Restores previous transformation matrix from the stack.
+    # Restores previous transformation matrix from the stack with 0 heap allocations.
     def self.pop_matrix
-      if @@transform_stack.size > 0
-        @@current_transform = @@transform_stack.pop
+      if @@mat_stack.size >= 6
+        @@mat_ty = @@mat_stack.pop
+        @@mat_tx = @@mat_stack.pop
+        @@mat_d = @@mat_stack.pop
+        @@mat_c = @@mat_stack.pop
+        @@mat_b = @@mat_stack.pop
+        @@mat_a = @@mat_stack.pop
       end
     end
 
     # Resets the transformation matrix to identity.
     def self.load_identity
-      @@current_transform = Transform2D.identity
+      @@mat_a = 1.0_f32
+      @@mat_b = 0.0_f32
+      @@mat_c = 0.0_f32
+      @@mat_d = 1.0_f32
+      @@mat_tx = 0.0_f32
+      @@mat_ty = 0.0_f32
     end
 
-    # Applies a 2D translation offset.
+    # Applies a 2D translation offset in-place with 0 heap allocations.
     def self.translate(x : Number, y : Number)
-      @@current_transform = @@current_transform * Transform2D.translation(x, y)
+      fx = x.to_f32
+      fy = y.to_f32
+      @@mat_tx = @@mat_a * fx + @@mat_c * fy + @@mat_tx
+      @@mat_ty = @@mat_b * fx + @@mat_d * fy + @@mat_ty
     end
 
-    # Applies a 2D rotation (in degrees) around an optional pivot origin (ox, oy).
+    # Applies a 2D rotation (in degrees) around an optional pivot origin (ox, oy) in-place with 0 heap allocations.
     def self.rotate(deg : Number, ox : Number = 0.0, oy : Number = 0.0)
-      @@current_transform = @@current_transform * Transform2D.rotation(deg, ox, oy)
+      rad = deg.to_f32 * (Math::PI.to_f32 / 180.0_f32)
+      c = Math.cos(rad).to_f32
+      s = Math.sin(rad).to_f32
+      fox = ox.to_f32
+      foy = oy.to_f32
+      rtx = fox - fox * c + foy * s
+      rty = foy - fox * s - foy * c
+
+      na = @@mat_a * c + @@mat_c * s
+      nb = @@mat_b * c + @@mat_d * s
+      nc = -@@mat_a * s + @@mat_c * c
+      nd = -@@mat_b * s + @@mat_d * c
+      ntx = @@mat_a * rtx + @@mat_c * rty + @@mat_tx
+      nty = @@mat_b * rtx + @@mat_d * rty + @@mat_ty
+
+      @@mat_a = na
+      @@mat_b = nb
+      @@mat_c = nc
+      @@mat_d = nd
+      @@mat_tx = ntx
+      @@mat_ty = nty
     end
 
-    # Applies a 2D scale factor with optional origin pivot.
+    # Applies a 2D scale factor with optional origin pivot in-place with 0 heap allocations.
     def self.scale(sx : Number, sy : Number, ox : Number = 0.0, oy : Number = 0.0)
-      @@current_transform = @@current_transform * Transform2D.scaling(sx, sy, ox, oy)
+      fsx = sx.to_f32
+      fsy = sy.to_f32
+      fox = ox.to_f32
+      foy = oy.to_f32
+      stx = fox - fox * fsx
+      sty = foy - foy * fsy
+
+      ntx = @@mat_a * stx + @@mat_c * sty + @@mat_tx
+      nty = @@mat_b * stx + @@mat_d * sty + @@mat_ty
+      @@mat_a = @@mat_a * fsx
+      @@mat_b = @@mat_b * fsx
+      @@mat_c = @@mat_c * fsy
+      @@mat_d = @@mat_d * fsy
+      @@mat_tx = ntx
+      @@mat_ty = nty
     end
 
     # Executes a block within a scoped transformation, guaranteed to restore the matrix on exit.
@@ -280,11 +360,11 @@ module Citrine
       color : Color? = nil,
       weight : Number? = nil,
     )
-      tx1 = @@current_transform.transform_x(x1, y1)
-      ty1 = @@current_transform.transform_y(x1, y1)
-      tx2 = @@current_transform.transform_x(x2, y2)
-      ty2 = @@current_transform.transform_y(x2, y2)
-      col = color || (@@current_style.stroke_enabled ? @@current_style.stroke_color : @@current_style.fill_color)
+      tx1 = xf_x(x1, y1)
+      ty1 = xf_y(x1, y1)
+      tx2 = xf_x(x2, y2)
+      ty2 = xf_y(x2, y2)
+      col = color || (@@stroke_enabled ? @@stroke_color : @@fill_color)
       Citrine.draw_line(tx1.to_i32, ty1.to_i32, tx2.to_i32, ty2.to_i32, col)
     end
 
@@ -297,19 +377,19 @@ module Citrine
       stroke : Color? = nil,
       weight : Number? = nil,
     )
-      tx1 = @@current_transform.transform_x(x1, y1)
-      ty1 = @@current_transform.transform_y(x1, y1)
-      tx2 = @@current_transform.transform_x(x2, y2)
-      ty2 = @@current_transform.transform_y(x2, y2)
-      tx3 = @@current_transform.transform_x(x3, y3)
-      ty3 = @@current_transform.transform_y(x3, y3)
+      tx1 = xf_x(x1, y1)
+      ty1 = xf_y(x1, y1)
+      tx2 = xf_x(x2, y2)
+      ty2 = xf_y(x2, y2)
+      tx3 = xf_x(x3, y3)
+      ty3 = xf_y(x3, y3)
 
-      f_col = fill || (@@current_style.fill_enabled ? @@current_style.fill_color : nil)
+      f_col = fill || (@@fill_enabled ? @@fill_color : nil)
       if f_col
         Citrine.draw_triangle(tx1, ty1, tx2, ty2, tx3, ty3, f_col)
       end
 
-      s_col = stroke || (@@current_style.stroke_enabled ? @@current_style.stroke_color : nil)
+      s_col = stroke || (@@stroke_enabled ? @@stroke_color : nil)
       if s_col
         Citrine.draw_line(tx1.to_i32, ty1.to_i32, tx2.to_i32, ty2.to_i32, s_col)
         Citrine.draw_line(tx2.to_i32, ty2.to_i32, tx3.to_i32, ty3.to_i32, s_col)
@@ -326,22 +406,22 @@ module Citrine
       fill : Color? = nil,
       stroke : Color? = nil,
     )
-      tx1 = @@current_transform.transform_x(x1, y1)
-      ty1 = @@current_transform.transform_y(x1, y1)
-      tx2 = @@current_transform.transform_x(x2, y2)
-      ty2 = @@current_transform.transform_y(x2, y2)
-      tx3 = @@current_transform.transform_x(x3, y3)
-      ty3 = @@current_transform.transform_y(x3, y3)
-      tx4 = @@current_transform.transform_x(x4, y4)
-      ty4 = @@current_transform.transform_y(x4, y4)
+      tx1 = xf_x(x1, y1)
+      ty1 = xf_y(x1, y1)
+      tx2 = xf_x(x2, y2)
+      ty2 = xf_y(x2, y2)
+      tx3 = xf_x(x3, y3)
+      ty3 = xf_y(x3, y3)
+      tx4 = xf_x(x4, y4)
+      ty4 = xf_y(x4, y4)
 
-      f_col = fill || (@@current_style.fill_enabled ? @@current_style.fill_color : nil)
+      f_col = fill || (@@fill_enabled ? @@fill_color : nil)
       if f_col
         Citrine.draw_triangle(tx1, ty1, tx2, ty2, tx3, ty3, f_col)
         Citrine.draw_triangle(tx1, ty1, tx3, ty3, tx4, ty4, f_col)
       end
 
-      s_col = stroke || (@@current_style.stroke_enabled ? @@current_style.stroke_color : nil)
+      s_col = stroke || (@@stroke_enabled ? @@stroke_color : nil)
       if s_col
         Citrine.draw_line(tx1.to_i32, ty1.to_i32, tx2.to_i32, ty2.to_i32, s_col)
         Citrine.draw_line(tx2.to_i32, ty2.to_i32, tx3.to_i32, ty3.to_i32, s_col)
@@ -368,15 +448,16 @@ module Citrine
       fh = h.to_f32
       frad = radius.to_f32
 
-      f_col = fill || (@@current_style.fill_enabled ? @@current_style.fill_color : nil)
-      s_col = stroke || (@@current_style.stroke_enabled ? @@current_style.stroke_color : nil)
-      sw = (weight || @@current_style.stroke_weight).to_f32
+      f_col = fill || (@@fill_enabled ? @@fill_color : nil)
+      s_col = stroke || (@@stroke_enabled ? @@stroke_color : nil)
+      sw = (weight || @@stroke_weight).to_f32
 
       if rotation != 0.0 || origin
         # Calculate local transform with rotation around origin (zero heap tuple allocations)
         ox = origin ? origin.x : 0.0_f32
         oy = origin ? origin.y : 0.0_f32
-        combined = @@current_transform * Transform2D.rotation(rotation, ox, oy)
+        cur_m = Transform2D.new(@@mat_a, @@mat_b, @@mat_c, @@mat_d, @@mat_tx, @@mat_ty)
+        combined = cur_m * Transform2D.rotation(rotation, ox, oy)
         p0x = combined.transform_x(fx, fy)
         p0y = combined.transform_y(fx, fy)
         p1x = combined.transform_x(fx + fw, fy)
@@ -407,14 +488,14 @@ module Citrine
       end
 
       # Axis-aligned with matrix stack transform (zero heap tuple allocations)
-      p0x = @@current_transform.transform_x(fx, fy)
-      p0y = @@current_transform.transform_y(fx, fy)
-      p1x = @@current_transform.transform_x(fx + fw, fy)
-      p1y = @@current_transform.transform_y(fx + fw, fy)
-      p2x = @@current_transform.transform_x(fx + fw, fy + fh)
-      p2y = @@current_transform.transform_y(fx + fw, fy + fh)
-      p3x = @@current_transform.transform_x(fx, fy + fh)
-      p3y = @@current_transform.transform_y(fx, fy + fh)
+      p0x = xf_x(fx, fy)
+      p0y = xf_y(fx, fy)
+      p1x = xf_x(fx + fw, fy)
+      p1y = xf_y(fx + fw, fy)
+      p2x = xf_x(fx + fw, fy + fh)
+      p2y = xf_y(fx + fw, fy + fh)
+      p3x = xf_x(fx, fy + fh)
+      p3y = xf_y(fx, fy + fh)
 
       if f_col
         Citrine.draw_triangle(p0x, p0y, p1x, p1y, p2x, p2y, f_col)
@@ -499,12 +580,14 @@ module Citrine
     )
       rx = w.to_f32 * 0.5_f32
       ry = h.to_f32 * 0.5_f32
-      tcx = @@current_transform.transform_x(cx, cy)
-      tcy = @@current_transform.transform_y(cx, cy)
-      f_col = fill || (@@current_style.fill_enabled ? @@current_style.fill_color : nil)
+      tcx = xf_x(cx, cy)
+      tcy = xf_y(cx, cy)
+      f_col = fill || (@@fill_enabled ? @@fill_color : nil)
       if f_col
-        # Dispatched to native circle rasterizer with scaled radius
-        avg_r = (rx + ry) * 0.5_f32 * ((@@current_transform.a.abs + @@current_transform.d.abs) * 0.5_f32)
+        # Dispatched to native circle rasterizer with rotation-invariant Euclidean basis scale
+        sx = Math.sqrt(@@mat_a * @@mat_a + @@mat_b * @@mat_b).to_f32
+        sy = Math.sqrt(@@mat_c * @@mat_c + @@mat_d * @@mat_d).to_f32
+        avg_r = (rx * sx + ry * sy) * 0.5_f32
         Citrine.draw_circle(tcx.to_i32, tcy.to_i32, avg_r, f_col)
       end
     end
@@ -528,18 +611,18 @@ module Citrine
       step = (Math::PI.to_f32 * 2.0_f32) / total_verts.to_f32
       half_pi = Math::PI.to_f32 * 0.5_f32
 
-      f_col = fill || (@@current_style.fill_enabled ? @@current_style.fill_color : nil)
-      s_col = stroke || (@@current_style.stroke_enabled ? @@current_style.stroke_color : nil)
+      f_col = fill || (@@fill_enabled ? @@fill_color : nil)
+      s_col = stroke || (@@stroke_enabled ? @@stroke_color : nil)
       return unless f_col || s_col
 
-      tcx = @@current_transform.transform_x(fcx, fcy)
-      tcy = @@current_transform.transform_y(fcx, fcy)
+      tcx = xf_x(fcx, fcy)
+      tcy = xf_y(fcx, fcy)
 
       ang0 = -half_pi
       px0 = fcx + Math.cos(ang0).to_f32 * rout
       py0 = fcy + Math.sin(ang0).to_f32 * rout
-      first_tx = @@current_transform.transform_x(px0, py0)
-      first_ty = @@current_transform.transform_y(px0, py0)
+      first_tx = xf_x(px0, py0)
+      first_ty = xf_y(px0, py0)
       prev_tx = first_tx
       prev_ty = first_ty
 
@@ -553,8 +636,8 @@ module Citrine
           angle = i.to_f32 * step - half_pi
           px = fcx + Math.cos(angle).to_f32 * r
           py = fcy + Math.sin(angle).to_f32 * r
-          cur_tx = @@current_transform.transform_x(px, py)
-          cur_ty = @@current_transform.transform_y(px, py)
+          cur_tx = xf_x(px, py)
+          cur_ty = xf_y(px, py)
         end
 
         if f_col
@@ -579,19 +662,19 @@ module Citrine
       n = points.size
       return if n < 3
 
-      f_col = fill || (@@current_style.fill_enabled ? @@current_style.fill_color : nil)
+      f_col = fill || (@@fill_enabled ? @@fill_color : nil)
       if f_col
         p0 = points[0]
-        tx0 = @@current_transform.transform_x(p0.x, p0.y)
-        ty0 = @@current_transform.transform_y(p0.x, p0.y)
+        tx0 = xf_x(p0.x, p0.y)
+        ty0 = xf_y(p0.x, p0.y)
         p_prev = points[1]
-        prev_x = @@current_transform.transform_x(p_prev.x, p_prev.y)
-        prev_y = @@current_transform.transform_y(p_prev.x, p_prev.y)
+        prev_x = xf_x(p_prev.x, p_prev.y)
+        prev_y = xf_y(p_prev.x, p_prev.y)
         i = 2
         while i < n
           pi = points[i]
-          cur_x = @@current_transform.transform_x(pi.x, pi.y)
-          cur_y = @@current_transform.transform_y(pi.x, pi.y)
+          cur_x = xf_x(pi.x, pi.y)
+          cur_y = xf_y(pi.x, pi.y)
           Citrine.draw_triangle(tx0, ty0, prev_x, prev_y, cur_x, cur_y, f_col)
           prev_x = cur_x
           prev_y = cur_y
@@ -599,17 +682,17 @@ module Citrine
         end
       end
 
-      s_col = stroke || (@@current_style.stroke_enabled ? @@current_style.stroke_color : nil)
+      s_col = stroke || (@@stroke_enabled ? @@stroke_color : nil)
       if s_col
         i = 0
         while i < n
           next_i = (i + 1) % n
           pa = points[i]
           pb = points[next_i]
-          ax = @@current_transform.transform_x(pa.x, pa.y).to_i32
-          ay = @@current_transform.transform_y(pa.x, pa.y).to_i32
-          bx = @@current_transform.transform_x(pb.x, pb.y).to_i32
-          by = @@current_transform.transform_y(pb.x, pb.y).to_i32
+          ax = xf_x(pa.x, pa.y).to_i32
+          ay = xf_y(pa.x, pa.y).to_i32
+          bx = xf_x(pb.x, pb.y).to_i32
+          by = xf_y(pb.x, pb.y).to_i32
           Citrine.draw_line(ax, ay, bx, by, s_col)
           i += 1
         end
@@ -644,40 +727,39 @@ module Citrine
               else              fx
               end
 
-      if rotation == 0.0 && !origin && @@current_transform.b == 0.0_f32 && @@current_transform.c == 0.0_f32
+      if rotation == 0.0 && !origin && @@mat_b == 0.0_f32 && @@mat_c == 0.0_f32
         # Simple axis-aligned text
-        tx = @@current_transform.transform_x(adj_x, fy)
-        ty = @@current_transform.transform_y(adj_x, fy)
+        tx = xf_x(adj_x, fy)
+        ty = xf_y(adj_x, fy)
         Citrine.draw_text(string, tx.to_i32, ty.to_i32, size, color)
         return
       end
 
       # Rotated text rendering via affine transformed glyph quads
+      rot_adv = size.to_f32 * 0.86_f32
+      rot_str_w = string.bytesize.to_f32 * rot_adv
+      rot_adj_x = case align
+                  when :center then fx - (rot_str_w * 0.5_f32)
+                  when :right  then fx - rot_str_w
+                  else              fx
+                  end
       ox = origin ? origin.x : 0.0_f32
       oy = origin ? origin.y : 0.0_f32
       rot_mat = Transform2D.rotation(rotation, ox, oy)
-      combined = @@current_transform * Transform2D.translation(adj_x, fy) * rot_mat
+      cur_m = Transform2D.new(@@mat_a, @@mat_b, @@mat_c, @@mat_d, @@mat_tx, @@mat_ty)
+      combined = cur_m * Transform2D.translation(rot_adj_x, fy) * rot_mat
 
-      # Decompose string glyph quads along baseline
-      string.each_char_with_index do |ch, i|
-        next if ch == ' '
-        gx = i.to_f32 * char_w
-        gy = 0.0_f32
-        gw = char_w * 0.9_f32
-        gh = size.to_f32
-
-        p0x = combined.transform_x(gx, gy)
-        p0y = combined.transform_y(gx, gy)
-        p1x = combined.transform_x(gx + gw, gy)
-        p1y = combined.transform_y(gx + gw, gy)
-        p2x = combined.transform_x(gx + gw, gy + gh)
-        p2y = combined.transform_y(gx + gw, gy + gh)
-        p3x = combined.transform_x(gx, gy + gh)
-        p3y = combined.transform_y(gx, gy + gh)
-
-        # Emit glyph quad as 2 GS triangles
-        Citrine.draw_triangle(p0x, p0y, p1x, p1y, p2x, p2y, color)
-        Citrine.draw_triangle(p0x, p0y, p2x, p2y, p3x, p3y, color)
+      # Render each ASCII glyph along the affine-rotated baseline
+      ci = 0
+      slen = string.bytesize
+      while ci < slen
+        if string.byte_at(ci) != 32_u8
+          gx = ci.to_f32 * rot_adv
+          px = combined.transform_x(gx, 0.0_f32)
+          py = combined.transform_y(gx, 0.0_f32)
+          Citrine.draw_text(string[ci, 1], (px - size.to_f32 * 0.35_f32).to_i32, (py - size.to_f32 * 0.45_f32).to_i32, size, color)
+        end
+        ci += 1
       end
     end
 
@@ -811,9 +893,9 @@ module Citrine
       # Hardware Fast-Path Check:
       # If no rotation, no skew in matrix stack, no flip, and no scaling:
       # Emit as axis-aligned GS_PRIM_SPRITE via draw_texture_rec!
-      if rot == 0.0_f32 && @@current_transform.b == 0.0_f32 && @@current_transform.c == 0.0_f32 && !flip_x && !flip_y && fw == sw && fh == sh && @@current_transform.a == 1.0_f32 && @@current_transform.d == 1.0_f32
-        tx = @@current_transform.transform_x(dx - ox, dy - oy)
-        ty = @@current_transform.transform_y(dx - ox, dy - oy)
+      if rot == 0.0_f32 && @@mat_b == 0.0_f32 && @@mat_c == 0.0_f32 && !flip_x && !flip_y && fw == sw && fh == sh && @@mat_a == 1.0_f32 && @@mat_d == 1.0_f32
+        tx = xf_x(dx - ox, dy - oy)
+        ty = xf_y(dx - ox, dy - oy)
         Citrine.draw_texture_rec(tex_handle, sx, sy, sw, sh, tx, ty, tint)
         return
       end
@@ -825,15 +907,15 @@ module Citrine
       flip_flags |= 2_u8 if flip_y
 
       # If matrix stack has transform, combine destination with matrix stack
-      if @@current_transform.a != 1.0_f32 || @@current_transform.d != 1.0_f32 ||
-         @@current_transform.tx != 0.0_f32 || @@current_transform.ty != 0.0_f32 ||
-         @@current_transform.b != 0.0_f32 || @@current_transform.c != 0.0_f32
-        tx = @@current_transform.transform_x(dx, dy)
-        ty = @@current_transform.transform_y(dx, dy)
+      if @@mat_a != 1.0_f32 || @@mat_d != 1.0_f32 ||
+         @@mat_tx != 0.0_f32 || @@mat_ty != 0.0_f32 ||
+         @@mat_b != 0.0_f32 || @@mat_c != 0.0_f32
+        tx = xf_x(dx, dy)
+        ty = xf_y(dx, dy)
         Citrine.draw_texture_pro(
           tex_handle,
           sx, sy, sw, sh,
-          tx, ty, fw * @@current_transform.a.abs, fh * @@current_transform.d.abs,
+          tx, ty, fw * @@mat_a.abs, fh * @@mat_d.abs,
           rot, ox, oy,
           tint, flip_flags
         )
@@ -880,9 +962,9 @@ module Citrine
       size : Number? = nil,
       color : Color? = nil,
     ) : Nil
-      tx = @@current_transform.transform_x(x, y)
-      ty = @@current_transform.transform_y(x, y)
-      col = color || @@current_style.fill_color
+      tx = xf_x(x, y)
+      ty = xf_y(x, y)
+      col = color || @@fill_color
       eff_sz = size ? size.to_i32 : font.size
       font.draw(text, tx.to_i32, ty.to_i32, eff_sz, col)
     end

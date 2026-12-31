@@ -74,7 +74,7 @@ Citrine.main_loop do
     end
 
     # 3. Dynamic Rotated Text Orbiting the Center
-    d.text("ROTATED TEXT DSL", CENTER_X, CENTER_Y, size: 14, color: Color::Yellow, rotation: -angle * 1.5_f32, origin: Vector2.new(70, 7), align: :center)
+    d.text("ROTATED TEXT DSL", CENTER_X, CENTER_Y, size: 12, color: Color::Cyan, rotation: -angle * 1.5_f32, origin: Vector2.new(82, 0), align: :center)
 
     # 4. Orbital Satellite Primitives
     rad = Citrine::Math.deg2rad(angle)
@@ -93,8 +93,8 @@ Citrine.main_loop do
 
     # 5. Telemetry Footer with Card Container
     d.card(20, 395, 600, 38, radius: 6.0, fill: BANNER_BG, stroke: COLOR_BORDER) do
-      d.text("Draw2D: transform(rot: #{angle.to_i32} deg) | Card & Star Primitives", 15, 12, size: 12, color: Color::Yellow)
-      d.text("D-Pad Left/Right: Adjust Speed", 360, 12, size: 12, color: Color::White)
+      d.text("DRAW2D: TRANSFORM(ROT: #{angle.to_i32} DEG)", 14, 13, size: 10, color: Color::Yellow)
+      d.text("D-PAD LEFT/RIGHT: ADJUST SPEED", 362, 13, size: 10, color: Color::White)
     end
   end
 end

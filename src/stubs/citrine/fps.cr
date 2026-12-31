@@ -513,7 +513,7 @@ module Citrine
         @min_pitch = -1.48_f32
         @max_pitch = 1.48_f32
         @roll_deg = 0.0_f32
-        @fov = 90.0_f32
+        @fov = 55.0_f32
 
         @hx = 0.4065_f32
         @hy = 0.9145_f32
