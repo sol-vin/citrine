@@ -445,7 +445,7 @@ module Citrine
               if parts[0].empty?
                 if suffix = parts[1].to_i64?
                   if suffix > 0
-                    start_pos = Math.max(0_i64, total_size - suffix)
+                    start_pos = ::Math.max(0_i64, total_size - suffix)
                     end_pos = total_size - 1
                   end
                 end
@@ -454,7 +454,7 @@ module Citrine
                   e = parts[1].empty? ? (total_size - 1) : parts[1].to_i64?
                   if e && s >= 0 && e >= s && s < total_size
                     start_pos = s
-                    end_pos = Math.min(e, total_size - 1)
+                    end_pos = ::Math.min(e, total_size - 1)
                   end
                 end
               end

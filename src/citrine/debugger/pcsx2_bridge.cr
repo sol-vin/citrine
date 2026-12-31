@@ -41,9 +41,9 @@ module Citrine
 
       def self.valid_ps2_bios_file?(path : String) : Bool
         return false unless File.file?(path)
-        size = File.size(path)
-        return false if size < 4_194_304
-        scan_len = Math.min(size, 524_288_i64).to_i
+        size = File.size(path).to_i64
+        return false if size < 4_194_304_i64
+        scan_len = ::Math.min(size, 524_288_i64).to_i
         buf = Bytes.new(scan_len)
         read_n = File.open(path, "rb") { |f| f.read_fully?(buf) ? scan_len : f.read(buf) }
         i = 0
