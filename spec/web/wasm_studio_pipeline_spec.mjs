@@ -273,7 +273,7 @@ async function main() {
   const { CITRINE_EXAMPLES, CITRINE_CC0_LIBRARY } = await import(
     `file:///${catalogPath.replace(/\\/g, '/')}`
   );
-  assert.equal(CITRINE_EXAMPLES.length, 85, `Expected all 85 examples (59 basic + 26 advanced), got ${CITRINE_EXAMPLES.length}`);
+  assert.equal(CITRINE_EXAMPLES.length, 93, `Expected all 93 examples (67 basic + 26 advanced), got ${CITRINE_EXAMPLES.length}`);
   assert.ok(CITRINE_CC0_LIBRARY.length >= 20, `Expected >= 20 CC0 library entries, got ${CITRINE_CC0_LIBRARY.length}`);
   for (const item of CITRINE_CC0_LIBRARY) {
     assert.equal(item.license, 'CC0-1.0', `Non-CC0 asset in starter library: ${item.id} (${item.license})`);
@@ -290,7 +290,7 @@ async function main() {
   assert.ok(CITRINE_SDK_GUIDES.length >= 25, `Expected >= 25 Citrine SDK guides, got ${CITRINE_SDK_GUIDES.length}`);
   assert.ok(CITRINE_SDK_TYPES.length >= 220, `Expected >= 220 Citrine PS2 API types, got ${CITRINE_SDK_TYPES.length}`);
   console.log(
-    `[1/8] PASS — Verified all 85 examples (59 basic + 26 advanced), ${CITRINE_CC0_LIBRARY.length} CC0-1.0 assets, ${CITRINE_SDK_GUIDES.length} SDK guides & ${CITRINE_SDK_TYPES.length} PS2 API types.`
+    `[1/8] PASS — Verified all 93 examples (67 basic + 26 advanced), ${CITRINE_CC0_LIBRARY.length} CC0-1.0 assets, ${CITRINE_SDK_GUIDES.length} SDK guides & ${CITRINE_SDK_TYPES.length} PS2 API types.`
   );
 
   // ---------------------------------------------------------------------------
@@ -510,8 +510,8 @@ async function main() {
   // ---------------------------------------------------------------------------
   // 4. Standard Example Compile + R5900/GIF Audit + ISO Build (`basic/01_the_program`)
   // ---------------------------------------------------------------------------
-  assert.equal(CITRINE_EXAMPLES.length, 85, `Expected 85 catalog examples (59 basic + 26 advanced), got ${CITRINE_EXAMPLES.length}`);
-  assert.equal(CITRINE_EXAMPLES.filter((e) => e.category === 'basic').length, 59);
+  assert.equal(CITRINE_EXAMPLES.length, 93, `Expected 93 catalog examples (67 basic + 26 advanced), got ${CITRINE_EXAMPLES.length}`);
+  assert.equal(CITRINE_EXAMPLES.filter((e) => e.category === 'basic').length, 67);
   assert.equal(CITRINE_EXAMPLES.filter((e) => e.category === 'advanced').length, 26);
 
   const ex01 = CITRINE_EXAMPLES.find((e) => e.id === 'basic/01_the_program');
@@ -624,7 +624,7 @@ async function main() {
     return ex;
   };
 
-  // 5a. Full 81 non-macro-tool examples (`59 basic + 22 direct advanced`) WASM compile sweep + `14_dynamic_overlay_screensaver_menu` 11-overlay ISO!
+  // 5a. Full 89 non-macro-tool examples (`67 basic + 22 direct advanced`) WASM compile sweep + `14_dynamic_overlay_screensaver_menu` 11-overlay ISO!
   let directCompiledCount = 0;
   for (const ex of CITRINE_EXAMPLES) {
     if (ex.usesMacroTools) continue;
@@ -639,7 +639,7 @@ async function main() {
     assert.equal(compRes.elf_audit.valid, true, `ELF memory map audit failed for ${ex.id}: ${JSON.stringify(compRes.elf_audit)}`);
     directCompiledCount += 1;
   }
-  assert.equal(directCompiledCount, 81, `Expected 81 direct WASM example compiles (59 basic + 22 direct advanced), got ${directCompiledCount}`);
+  assert.equal(directCompiledCount, 89, `Expected 89 direct WASM example compiles (67 basic + 22 direct advanced), got ${directCompiledCount}`);
 
   // Verify self-contained 11-overlay `advanced/14_dynamic_overlay_screensaver_menu` ISO build in WASM
   stageExampleWorkspace('advanced/14_dynamic_overlay_screensaver_menu');
@@ -651,7 +651,7 @@ async function main() {
   assert.equal(isoOvl.ok, true, JSON.stringify(isoOvl));
   const tocOvlPaths = (isoOvl.toc_entries || []).map((t) => t.logical_path);
   assert.ok(tocOvlPaths.some((p) => p.toUpperCase().includes('EX01.OVL')) && tocOvlPaths.some((p) => p.toUpperCase().includes('EX11.OVL')), `Expected EX01..EX11.OVL in overlay menu ISO, got ${JSON.stringify(tocOvlPaths)}`);
-  console.log(`[5b/8] PASS — All ${directCompiledCount} direct examples (59 Basic + 22 Advanced) compiled & 11-overlay COV1 ISO mastered in WASM.`);
+  console.log(`[5b/8] PASS — All ${directCompiledCount} direct examples (67 Basic + 22 Advanced) compiled & 11-overlay COV1 ISO mastered in WASM.`);
 
   // 5b. `advanced/08_crystal_vanguard_shmup` (`assets/boom.vag`, `assets/laser.vag` auto-ingestion)
   stageExampleWorkspace('advanced/08_crystal_vanguard_shmup');
@@ -715,7 +715,7 @@ async function main() {
   const iso10Bytes = studioMod.FS.readFile('/tmp/ex01_music_player_wasm.iso');
   assert.ok(iso10Bytes.byteLength >= 10 * 1024 * 1024 && iso10Bytes.byteLength % 2048 === 0, `Expected >= 10 MB Moonrise DVD ISO, got ${iso10Bytes.byteLength}`);
   console.log(
-    `[6/8] PASS — All 85 examples compiled in WASM (59 Basic + 26 Advanced) & Dual-Engine mastered Moonrise (${iso10.iso_bytes} B)!`
+    `[6/8] PASS — All 93 examples compiled in WASM (67 Basic + 26 Advanced) & Dual-Engine mastered Moonrise (${iso10.iso_bytes} B)!`
   );
 
   // ---------------------------------------------------------------------------
@@ -736,7 +736,7 @@ async function main() {
       fs.rmSync(tmpHostDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 200 });
     } catch (_) {}
   }
-  console.log('[8/8] ALL V8 WEBASSEMBLY (85 EXAMPLES) + LIVE DOCS + PCSX2 HARDWARE PIPELINE CHECKS PASSED!');
+  console.log('[8/8] ALL V8 WEBASSEMBLY (93 EXAMPLES) + LIVE DOCS + PCSX2 HARDWARE PIPELINE CHECKS PASSED!');
 }
 
 async function runToolWorkerThread() {

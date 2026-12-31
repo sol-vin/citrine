@@ -1,5 +1,5 @@
 # ==============================================================================
-# Basic 57 — `sizeof`, `instance_sizeof`, `alignof`, `offsetof`, & `uninitialized`
+# Basic 65 — `sizeof`, `instance_sizeof`, `alignof`, `offsetof`, & `uninitialized`
 # Crystal 1.22 Book: Syntax and Semantics -> Low-level primitives -> Memory Layout
 # ==============================================================================
 # Crystal evaluates memory layout queries statically at compile time:
@@ -30,7 +30,7 @@ end
 raw_uv = uninitialized UvCoord
 raw_uv = UvCoord.new(DEFAULT_VERTEX_U, DEFAULT_VERTEX_V)
 
-puts "[57_sizeof_alignof_offsetof] sizeof(Int32)=#{sizeof(Int32)}, sizeof(UvCoord)=#{sizeof(UvCoord)}"
-puts "[57_sizeof_alignof_offsetof] alignof(UvCoord)=#{alignof(UvCoord)}, offsetof(UvCoord, @v)=#{offsetof(UvCoord, @v)}"
-puts "[57_sizeof_alignof_offsetof] instance_sizeof(HeapNode)=#{instance_sizeof(HeapNode)}"
-puts "[57_sizeof_alignof_offsetof] Initialized raw_uv: u=#{raw_uv.u}, v=#{raw_uv.v}"
+puts "[65_sizeof_alignof_offsetof] sizeof(Int32)=#{sizeof(Int32)}, sizeof(UvCoord)=#{sizeof(UvCoord)}"
+puts "[65_sizeof_alignof_offsetof] alignof(UvCoord)=#{alignof(UvCoord)}, offsetof(UvCoord, @v)=#{offsetof(UvCoord, @v)}"
+puts "[65_sizeof_alignof_offsetof] instance_sizeof(HeapNode)=#{instance_sizeof(HeapNode)}"
+puts "[65_sizeof_alignof_offsetof] Initialized raw_uv: u=#{raw_uv.u}, v=#{raw_uv.v}"

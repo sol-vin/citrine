@@ -1,5 +1,5 @@
 # ==============================================================================
-# Basic 56 — Pointers and `pointerof`
+# Basic 64 — Pointers and `pointerof`
 # Crystal 1.22 Book: Syntax and Semantics -> Low-level primitives -> pointerof
 # ==============================================================================
 # `pointerof(var)` obtains a typed `Pointer(T)` to a variable's memory slot,
@@ -15,5 +15,5 @@ ptr : Pointer(Int32) = pointerof(register_shadow)
 before_write = ptr.value
 ptr.value = UPDATED_REGISTER_WORD
 
-puts "[56_pointers_and_pointerof] Before pointer write: #{before_write}"
-puts "[56_pointers_and_pointerof] Variable after ptr.value=: #{register_shadow}"
+puts "[64_pointers_and_pointerof] Before pointer write: #{before_write}"
+puts "[64_pointers_and_pointerof] Variable after ptr.value=: #{register_shadow}"

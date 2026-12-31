@@ -776,6 +776,10 @@ module Citrine
       case node.name
       when "to_s", "strip", "downcase", "upcase", "chomp", "replace", "gsub", "sub", "join", "sprintf", "read_string"
         return "String"
+      when "inspect"
+        if infer_expr_type(node.obj, depth + 1).try(&.starts_with?("Array")) == true
+          return "String"
+        end
       when "chr"
         return "Char"
       when "split"
@@ -839,8 +843,10 @@ module Citrine
       when "stats"
         return "GC::Stats" if obj_s == "GC" || obj_s.ends_with?("::GC")
         return "Int32" unless user_type_defines_method?(node.obj, node.name, depth)
-      when "==", "!=", "<", "<=", ">", ">=", "===", "!", "nil?", "empty?", "includes?", "has_key?", "any?", "all?", "none?", "excludes_end?", "even?", "odd?", "zero?", "positive?", "negative?", "ascii_number?", "ascii_letter?", "ascii_whitespace?", "starts_with?", "ends_with?", "matches?", "button_down?", "button_pressed?", "button_released?", "is_pressed?", "is_down?", "is_released?", "window_open?", "window_should_close?"
-        return "Bool"
+      when "==", "!=", "<", "<=", ">", ">=", "==="
+        return "Bool" unless user_type_defines_method?(node.obj, node.name, depth)
+      when "!", "nil?", "empty?", "includes?", "has_key?", "any?", "all?", "none?", "excludes_end?", "even?", "odd?", "zero?", "positive?", "negative?", "ascii_number?", "ascii_letter?", "ascii_whitespace?", "starts_with?", "ends_with?", "matches?", "button_down?", "button_pressed?", "button_released?", "is_pressed?", "is_down?", "is_released?", "window_open?", "window_should_close?"
+        return "Bool" unless user_type_defines_method?(node.obj, node.name, depth)
       when "sin", "cos", "tan", "sqrt", "atan2", "hypot",
            "get_frame_time", "delta_time", "sound_duration"
         return "Float32"
@@ -1002,21 +1008,25 @@ module Citrine
           return rt || "Array"
         end
       when "+", "-", "*", "/"
-        if node.args.empty?
-          return infer_expr_type(node.obj, depth)
+        unless user_type_defines_method?(node.obj, node.name, depth)
+          if node.args.empty?
+            return infer_expr_type(node.obj, depth)
+          end
+          lt = infer_expr_type(node.obj, depth)
+          rt = infer_expr_type(node.args.first?, depth)
+          if lt == "Vector2"
+            return "Vector2"
+          end
+          if node.name == "+" && (is_string_type?(lt) || is_string_type?(rt))
+            return "String"
+          end
+          if is_float_type?(lt) || is_float_type?(rt)
+            return "Float32"
+          end
+          return lt || rt || "Int32"
         end
-        lt = infer_expr_type(node.obj, depth)
-        rt = infer_expr_type(node.args.first?, depth)
-        if lt == "Vector2"
-          return "Vector2"
-        end
-        if node.name == "+" && (is_string_type?(lt) || is_string_type?(rt))
-          return "String"
-        end
-        if is_float_type?(lt) || is_float_type?(rt)
-          return "Float32"
-        end
-        return lt || rt || "Int32"
+      when "~"
+        return "Int32" unless user_type_defines_method?(node.obj, node.name, depth)
       when "//", "%"
         unless user_type_defines_method?(node.obj, node.name)
           lt = infer_expr_type(node.obj, depth)
@@ -1066,6 +1076,17 @@ module Citrine
           seen_cls << curr
           cls_info = resolve_class_info(curr)
           if cls_info
+            if node.args.size > 0
+              arg_tags = node.args.map { |a| overload_param_tag(infer_expr_type(a, depth + 1)) }
+              exact_ovl = "#{cls_info.name}##{lookup_method_name}$#{node.args.size}$#{arg_tags.join("_")}"
+              arity_ovl = "#{cls_info.name}##{lookup_method_name}$#{node.args.size}"
+              if ovl_def = (@program_defs[exact_ovl]? || @program_defs[arity_ovl]?)
+                if ort = ovl_def.return_type
+                  ort_s = normalize_type_name(ort.to_s)
+                  return resolve_class_info(ort_s).try(&.name) || ort_s
+                end
+              end
+            end
             if mrt = cls_info.method_return_types[lookup_method_name]?
               return normalize_type_name(mrt)
             end

@@ -51,6 +51,14 @@ module Citrine
       # - src/citrine/parser/dsl_parser.cr
       # - examples/basic/53_macros/main.cr
       # - examples/basic/54_macro_hooks_and_hygiene/main.cr
+      # - examples/basic/56_macro_ivar_introspection/main.cr
+      # - examples/basic/57_macro_method_introspection/main.cr
+      # - examples/basic/58_annotated_fields_recovery/main.cr
+      # - examples/basic/59_annotated_methods_recovery/main.cr
+      # - examples/basic/60_macro_compile_time_accumulators/main.cr
+      # - examples/basic/61_nested_macro_block_dsl_peeling/main.cr
+      # - examples/basic/62_macro_rpc_service_generator/main.cr
+      # - examples/basic/63_operator_overloading_and_tilde_ast_dsl/main.cr
       #
       module METAPROGRAMMING
         # **Custom Crystal Macros**: Inlining math, coordinate clamping, and custom code generation.

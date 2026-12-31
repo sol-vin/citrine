@@ -1,5 +1,5 @@
 # ==============================================================================
-# Basic 58 — Inline MIPS R5900 Assembly (`asm`)
+# Basic 66 — Inline MIPS R5900 Assembly (`asm`)
 # Crystal 1.22 Book: Syntax and Semantics -> Low-level primitives -> asm
 # ==============================================================================
 # `asm("...")` embeds raw target machine instructions directly into the generated
@@ -15,5 +15,5 @@ computed_v0 = asm("
   addu  $v0, $t0, $t1
 ")
 
-puts "[58_inline_assembly] MIPS R5900 $v0 result (19 + 23): #{computed_v0}"
-puts "[58_inline_assembly] Matches expected #{EXPECTED_ASM_SUM}?: #{computed_v0 == EXPECTED_ASM_SUM}"
+puts "[66_inline_assembly] MIPS R5900 $v0 result (19 + 23): #{computed_v0}"
+puts "[66_inline_assembly] Matches expected #{EXPECTED_ASM_SUM}?: #{computed_v0 == EXPECTED_ASM_SUM}"

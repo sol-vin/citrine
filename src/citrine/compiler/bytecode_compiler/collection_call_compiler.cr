@@ -1145,6 +1145,101 @@ module Citrine
         return dest
       end
 
+      if (node.name == "inspect" || node.name == "to_s") && node.obj && node.args.empty? && recv_type.try(&.starts_with?("Array")) == true
+        arr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+        sep_reg = allocator.alloc_temp
+        sep_c = add_constant(ConstValue.new(ConstType::String, int_val: add_string(", "), str_val: ", "))
+        instructions << Instruction.encode_ab_imm(Opcode::LoadConst, sep_reg, sep_c.to_u16)
+
+        lbr_reg = allocator.alloc_temp
+        lbr_c = add_constant(ConstValue.new(ConstType::String, int_val: add_string("["), str_val: "["))
+        instructions << Instruction.encode_ab_imm(Opcode::LoadConst, lbr_reg, lbr_c.to_u16)
+
+        rbr_reg = allocator.alloc_temp
+        rbr_c = add_constant(ConstValue.new(ConstType::String, int_val: add_string("]"), str_val: "]"))
+        instructions << Instruction.encode_ab_imm(Opcode::LoadConst, rbr_reg, rbr_c.to_u16)
+
+        elem_t = unwrap_element_type(recv_type)
+        io_r = allocator.alloc_temp
+        cap_r = allocator.alloc_temp
+        instructions << Instruction.encode_load_int(cap_r, 64_u16)
+        instructions << Instruction.new(Instruction.call_native_raw(io_r, cap_r, NativeId::MemoryIONew))
+        allocator.free_temp(cap_r)
+
+        seq_open = allocator.alloc_contiguous(2)
+        dummy_open = allocator.alloc_temp
+        instructions << Instruction.encode_abc(Opcode::Move, seq_open, io_r, 0_u8)
+        instructions << Instruction.encode_abc(Opcode::Move, (seq_open + 1).to_u8, lbr_reg, 0_u8)
+        instructions << Instruction.new(Instruction.call_native_raw(dummy_open, seq_open, NativeId::MemoryIOWrite))
+        [dummy_open, seq_open, (seq_open + 1).to_u8, lbr_reg].each { |r| allocator.free_temp(r) }
+
+        sz_r = allocator.alloc_temp
+        i_r = allocator.alloc_temp
+        zero_r = allocator.alloc_temp
+        one_r = allocator.alloc_temp
+        cond_r = allocator.alloc_temp
+        el_r = allocator.alloc_temp
+        instructions << Instruction.new(Instruction.call_native_raw(sz_r, arr_reg, NativeId::ArraySize))
+        instructions << Instruction.encode_load_int(i_r, 0_u16)
+        instructions << Instruction.encode_load_int(zero_r, 0_u16)
+        instructions << Instruction.encode_load_int(one_r, 1_u16)
+        l_st = instructions.size
+        instructions << Instruction.encode_cmp(CompareSubOp::Lt, cond_r, i_r, sz_r)
+        j_ex = instructions.size
+        instructions << Instruction.encode_jump_if_false(cond_r, 0_i16)
+
+        instructions << Instruction.encode_cmp(CompareSubOp::Gt, cond_r, i_r, zero_r)
+        j_nosep = instructions.size
+        instructions << Instruction.encode_jump_if_false(cond_r, 0_i16)
+        seq_w = allocator.alloc_contiguous(2)
+        dummy_w = allocator.alloc_temp
+        instructions << Instruction.encode_abc(Opcode::Move, seq_w, io_r, 0_u8)
+        instructions << Instruction.encode_abc(Opcode::Move, (seq_w + 1).to_u8, sep_reg, 0_u8)
+        instructions << Instruction.new(Instruction.call_native_raw(dummy_w, seq_w, NativeId::MemoryIOWrite))
+        [dummy_w, seq_w, (seq_w + 1).to_u8].each { |r| allocator.free_temp(r) }
+        instructions[j_nosep] = Instruction.encode_jump_if_false(cond_r, (instructions.size - j_nosep - 1).to_i16)
+
+        seq_g = allocator.alloc_contiguous(2)
+        instructions << Instruction.encode_abc(Opcode::Move, seq_g, arr_reg, 0_u8)
+        instructions << Instruction.encode_abc(Opcode::Move, (seq_g + 1).to_u8, i_r, 0_u8)
+        instructions << Instruction.new(Instruction.call_native_raw(el_r, seq_g, NativeId::ArrayGet))
+        [seq_g, (seq_g + 1).to_u8].each { |r| allocator.free_temp(r) }
+
+        str_el = if is_string_type?(elem_t)
+                   sr = allocator.alloc_temp
+                   instructions << Instruction.encode_abc(Opcode::Move, sr, el_r, 0_u8)
+                   sr
+                 else
+                   hint = is_bool_type?(elem_t) ? 2_u16 : (is_float_type?(elem_t) ? 1_u16 : 0_u16)
+                   val_copy = allocator.alloc_temp
+                   instructions << Instruction.encode_abc(Opcode::Move, val_copy, el_r, 0_u8)
+                   emit_to_string(val_copy, hint, allocator, instructions)
+                 end
+        seq_w2 = allocator.alloc_contiguous(2)
+        dummy_w2 = allocator.alloc_temp
+        instructions << Instruction.encode_abc(Opcode::Move, seq_w2, io_r, 0_u8)
+        instructions << Instruction.encode_abc(Opcode::Move, (seq_w2 + 1).to_u8, str_el, 0_u8)
+        instructions << Instruction.new(Instruction.call_native_raw(dummy_w2, seq_w2, NativeId::MemoryIOWrite))
+        [dummy_w2, str_el, seq_w2, (seq_w2 + 1).to_u8].each { |r| allocator.free_temp(r) }
+
+        instructions << Instruction.encode_abc(Opcode::Add, i_r, i_r, one_r)
+        instructions << Instruction.encode_branch(Opcode::Jump, 0_u8, (l_st - instructions.size - 1).to_i16)
+        instructions[j_ex] = Instruction.encode_jump_if_false(cond_r, (instructions.size - j_ex - 1).to_i16)
+
+        seq_close = allocator.alloc_contiguous(2)
+        dummy_close = allocator.alloc_temp
+        instructions << Instruction.encode_abc(Opcode::Move, seq_close, io_r, 0_u8)
+        instructions << Instruction.encode_abc(Opcode::Move, (seq_close + 1).to_u8, rbr_reg, 0_u8)
+        instructions << Instruction.new(Instruction.call_native_raw(dummy_close, seq_close, NativeId::MemoryIOWrite))
+        [dummy_close, seq_close, (seq_close + 1).to_u8, rbr_reg].each { |r| allocator.free_temp(r) }
+
+        instructions << Instruction.new(Instruction.call_native_raw(dest, io_r, NativeId::MemoryIOToS))
+        free_d = allocator.alloc_temp
+        instructions << Instruction.new(Instruction.call_native_raw(free_d, io_r, NativeId::PointerFree))
+        [arr_reg, sep_reg, io_r, sz_r, i_r, zero_r, one_r, cond_r, el_r, free_d].each { |r| allocator.free_temp(r) }
+        return dest
+      end
+
       compile_enumerable_call(node, allocator, instructions, fn, dest, obj_str, recv_type, clean_obj_str)
     end
   end

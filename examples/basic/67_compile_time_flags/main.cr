@@ -1,5 +1,5 @@
 # ==============================================================================
-# Basic 59 — Compile-Time Flags (`flag?`)
+# Basic 67 — Compile-Time Flags (`flag?`)
 # Crystal 1.22 Book: Syntax and Semantics -> Compile-time flags
 # ==============================================================================
 # `{% if flag?(:name) %}` selects architecture- and build-mode-specific code at
@@ -18,5 +18,5 @@ build_profile = {% if flag?(:release) %}
                   "DEBUG_SYMBOLS"
                 {% end %}
 
-puts "[59_compile_time_flags] Active target flag branch: #{target_arch}"
-puts "[59_compile_time_flags] Active build flag branch: #{build_profile}"
+puts "[67_compile_time_flags] Active target flag branch: #{target_arch}"
+puts "[67_compile_time_flags] Active build flag branch: #{build_profile}"

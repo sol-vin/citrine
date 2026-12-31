@@ -10,30 +10,626 @@ require "../iso/disc_manifest"
 require "../iso/pak_builder"
 
 module Citrine
+  class AnnotationInfo
+    getter name : String
+    getter short_name : String
+    getter args : Array(Crystal::ASTNode)
+    getter named_args : Hash(String, Crystal::ASTNode)
+    getter named_entries : Array(Tuple(String, Crystal::ASTNode))
+    getter raw_node : Crystal::Annotation
+
+    def initialize(
+      @name : String,
+      @args : Array(Crystal::ASTNode),
+      @named_args : Hash(String, Crystal::ASTNode),
+      @named_entries : Array(Tuple(String, Crystal::ASTNode)),
+      @raw_node : Crystal::Annotation,
+    )
+      @short_name = @name.split("::").last
+    end
+
+    def self.from_ast(ann : Crystal::Annotation) : AnnotationInfo
+      full = ann.path.names.join("::")
+      nmap = {} of String => Crystal::ASTNode
+      nentries = [] of Tuple(String, Crystal::ASTNode)
+      ann.named_args.try(&.each do |na|
+        nmap[na.name] = na.value
+        nentries << {na.name, na.value}
+      end)
+      AnnotationInfo.new(full, ann.args.dup, nmap, nentries, ann)
+    end
+
+    def matches?(query : String) : Bool
+      clean = query.strip.gsub(/^::/, "")
+      return false if clean.empty?
+      @name == clean || @short_name == clean || @name.ends_with?("::#{clean}")
+    end
+  end
+
+  class ArgInfo
+    getter name : String
+    getter internal_name : String
+    getter restriction : String
+    getter restriction_node : Crystal::ASTNode?
+    getter default_value : Crystal::ASTNode?
+
+    def initialize(
+      @name : String,
+      @internal_name : String,
+      @restriction : String = "",
+      @restriction_node : Crystal::ASTNode? = nil,
+      @default_value : Crystal::ASTNode? = nil,
+    )
+    end
+
+    def has_default_value? : Bool
+      !@default_value.nil?
+    end
+  end
+
   class VarInfo
     getter name : String
-    getter type_name : String
+    property type_name : String
+    property default_value : Crystal::ASTNode?
+    getter annotations : Array(AnnotationInfo)
 
-    def initialize(@name : String, @type_name : String)
+    def initialize(
+      @name : String,
+      @type_name : String,
+      @default_value : Crystal::ASTNode? = nil,
+      @annotations : Array(AnnotationInfo) = [] of AnnotationInfo,
+    )
+    end
+
+    def has_default_value? : Bool
+      !@default_value.nil?
+    end
+
+    def annotation(query : String) : AnnotationInfo?
+      idx = @annotations.size - 1
+      while idx >= 0
+        return @annotations[idx] if @annotations[idx].matches?(query)
+        idx -= 1
+      end
+      nil
+    end
+
+    def annotations_for(query : String) : Array(AnnotationInfo)
+      @annotations.select(&.matches?(query))
     end
   end
 
   class MethodInfo
     getter name : String
-    getter args : Array(String)
+    getter args : Array(ArgInfo)
+    getter return_type : String
+    getter return_type_node : Crystal::ASTNode?
+    getter visibility : String
+    getter accepts_block : Bool
+    getter body : Crystal::ASTNode?
+    getter annotations : Array(AnnotationInfo)
 
-    def initialize(@name : String, @args : Array(String) = [] of String)
+    def initialize(
+      @name : String,
+      @args : Array(ArgInfo) = [] of ArgInfo,
+      @return_type : String = "",
+      @return_type_node : Crystal::ASTNode? = nil,
+      @visibility : String = "public",
+      @accepts_block : Bool = false,
+      @body : Crystal::ASTNode? = nil,
+      @annotations : Array(AnnotationInfo) = [] of AnnotationInfo,
+    )
+    end
+
+    def annotation(query : String) : AnnotationInfo?
+      idx = @annotations.size - 1
+      while idx >= 0
+        return @annotations[idx] if @annotations[idx].matches?(query)
+        idx -= 1
+      end
+      nil
+    end
+
+    def annotations_for(query : String) : Array(AnnotationInfo)
+      @annotations.select(&.matches?(query))
     end
   end
 
   class TypeInfo
     getter name : String
+    property is_struct : Bool
+    property superclass_name : String?
     getter instance_vars : Array(VarInfo)
     getter methods : Array(MethodInfo)
+    getter constants : Array(String)
+    getter annotations : Array(AnnotationInfo)
+    getter finished_hooks : Array(Crystal::Macro)
 
-    def initialize(@name : String)
+    def initialize(
+      @name : String,
+      @is_struct : Bool = false,
+      @superclass_name : String? = nil,
+      @annotations : Array(AnnotationInfo) = [] of AnnotationInfo,
+    )
       @instance_vars = [] of VarInfo
       @methods = [] of MethodInfo
+      @constants = [] of String
+      @finished_hooks = [] of Crystal::Macro
+    end
+
+    def annotation(query : String) : AnnotationInfo?
+      idx = @annotations.size - 1
+      while idx >= 0
+        return @annotations[idx] if @annotations[idx].matches?(query)
+        idx -= 1
+      end
+      nil
+    end
+
+    def annotations_for(query : String) : Array(AnnotationInfo)
+      @annotations.select(&.matches?(query))
+    end
+  end
+
+  # Structured compile-time value representation for Crystal macro evaluation (`{{ ... }}` & `{% ... %}`).
+  class MacroValue
+    enum Kind
+      NilVal
+      BoolVal
+      IntVal
+      StringVal
+      SymbolVal
+      IdVal
+      ArrayVal
+      HashVal
+      NamedArgVal
+      AstVal
+      TypeVal
+      VarMetaVal
+      MethodMetaVal
+      ArgMetaVal
+      AnnotationVal
+    end
+
+    getter kind : Kind
+    getter bool_val : Bool = false
+    getter int_val : Int64 = 0_i64
+    getter str_val : String = ""
+    getter raw_lit : String = ""
+    getter array_items : Array(MacroValue) = [] of MacroValue
+    getter hash_entries : Array(Tuple(String, MacroValue)) = [] of Tuple(String, MacroValue)
+    getter ast_node : Crystal::ASTNode? = nil
+    getter type_info : TypeInfo? = nil
+    getter var_info : VarInfo? = nil
+    getter method_info : MethodInfo? = nil
+    getter arg_info : ArgInfo? = nil
+    getter ann_info : AnnotationInfo? = nil
+
+    def initialize(@kind : Kind)
+    end
+
+    def self.nil_val : MacroValue
+      MacroValue.new(Kind::NilVal)
+    end
+
+    def self.bool_val(v : Bool) : MacroValue
+      mv = MacroValue.new(Kind::BoolVal)
+      mv.set_bool!(v)
+      mv
+    end
+
+    def self.int_val(v : Int64, raw : String = "") : MacroValue
+      mv = MacroValue.new(Kind::IntVal)
+      mv.set_int!(v, raw.empty? ? v.to_s : raw)
+      mv
+    end
+
+    def self.string_val(v : String, ast : Crystal::ASTNode? = nil) : MacroValue
+      mv = MacroValue.new(Kind::StringVal)
+      mv.set_str!(v, ast)
+      mv
+    end
+
+    def self.symbol_val(v : String, ast : Crystal::ASTNode? = nil) : MacroValue
+      mv = MacroValue.new(Kind::SymbolVal)
+      mv.set_str!(v, ast)
+      mv
+    end
+
+    def self.id_val(v : String, ast : Crystal::ASTNode? = nil) : MacroValue
+      mv = MacroValue.new(Kind::IdVal)
+      mv.set_str!(v, ast)
+      mv
+    end
+
+    def self.array_val(items : Array(MacroValue)) : MacroValue
+      mv = MacroValue.new(Kind::ArrayVal)
+      mv.set_array!(items)
+      mv
+    end
+
+    def self.hash_val(entries : Array(Tuple(String, MacroValue))) : MacroValue
+      mv = MacroValue.new(Kind::HashVal)
+      mv.set_hash!(entries)
+      mv
+    end
+
+    def self.named_arg_val(name : String, val : MacroValue) : MacroValue
+      mv = MacroValue.new(Kind::NamedArgVal)
+      mv.set_named_arg!(name, val)
+      mv
+    end
+
+    def self.ast_val(node : Crystal::ASTNode) : MacroValue
+      mv = MacroValue.new(Kind::AstVal)
+      mv.set_ast!(node)
+      mv
+    end
+
+    def self.type_val(ti : TypeInfo) : MacroValue
+      mv = MacroValue.new(Kind::TypeVal)
+      mv.set_type!(ti)
+      mv
+    end
+
+    def self.var_meta_val(vi : VarInfo) : MacroValue
+      mv = MacroValue.new(Kind::VarMetaVal)
+      mv.set_var_meta!(vi)
+      mv
+    end
+
+    def self.method_meta_val(mi : MethodInfo) : MacroValue
+      mv = MacroValue.new(Kind::MethodMetaVal)
+      mv.set_method_meta!(mi)
+      mv
+    end
+
+    def self.arg_meta_val(ai : ArgInfo) : MacroValue
+      mv = MacroValue.new(Kind::ArgMetaVal)
+      mv.set_arg_meta!(ai)
+      mv
+    end
+
+    def self.annotation_val(ani : AnnotationInfo) : MacroValue
+      mv = MacroValue.new(Kind::AnnotationVal)
+      mv.set_ann!(ani)
+      mv
+    end
+
+    protected def set_bool!(v : Bool)
+      @bool_val = v
+    end
+
+    protected def set_int!(v : Int64, raw : String)
+      @int_val = v
+      @raw_lit = raw
+    end
+
+    protected def set_str!(v : String, ast : Crystal::ASTNode? = nil)
+      @str_val = v
+      @ast_node = ast
+    end
+
+    protected def set_array!(items : Array(MacroValue))
+      @array_items = items
+    end
+
+    protected def set_hash!(entries : Array(Tuple(String, MacroValue)))
+      @hash_entries = entries
+    end
+
+    protected def set_named_arg!(name : String, val : MacroValue)
+      @str_val = name
+      @array_items = [val]
+    end
+
+    protected def set_ast!(node : Crystal::ASTNode)
+      @ast_node = node
+    end
+
+    protected def set_type!(ti : TypeInfo)
+      @type_info = ti
+    end
+
+    protected def set_var_meta!(vi : VarInfo)
+      @var_info = vi
+    end
+
+    protected def set_method_meta!(mi : MethodInfo)
+      @method_info = mi
+    end
+
+    protected def set_arg_meta!(ai : ArgInfo)
+      @arg_info = ai
+    end
+
+    protected def set_ann!(ani : AnnotationInfo)
+      @ann_info = ani
+    end
+
+    def self.from_ast(node : Crystal::ASTNode?) : MacroValue
+      return nil_val if node.nil? || node.is_a?(Crystal::NilLiteral) || node.is_a?(Crystal::Nop)
+      case node
+      when Crystal::BoolLiteral
+        bool_val(node.value)
+      when Crystal::StringLiteral
+        string_val(node.value, node)
+      when Crystal::CharLiteral
+        string_val(node.value.to_s, node)
+      when Crystal::SymbolLiteral
+        symbol_val(node.value, node)
+      when Crystal::NumberLiteral
+        if iv = parse_int_literal(node.value)
+          if !node.value.includes?(".") && node.kind != :f32 && node.kind != :f64
+            return int_val(iv, node.to_s)
+          end
+        end
+        ast_val(node)
+      when Crystal::ArrayLiteral
+        array_val(node.elements.map { |e| from_ast(e).as(MacroValue) })
+      when Crystal::TupleLiteral
+        array_val(node.elements.map { |e| from_ast(e).as(MacroValue) })
+      when Crystal::NamedTupleLiteral
+        hash_val(node.entries.map { |en| {en.key, from_ast(en.value)} })
+      else
+        ast_val(node)
+      end
+    end
+
+    def self.parse_int_literal(raw : String) : Int64?
+      s = raw.strip
+      s = s.sub(/_?(i8|i16|i32|i64|u8|u16|u32|u64)\z/, "")
+      clean = s.gsub("_", "")
+      return nil if clean.empty? || clean.includes?(".")
+      neg = false
+      if clean.starts_with?("-")
+        neg = true
+        clean = clean[1..]
+      elsif clean.starts_with?("+")
+        clean = clean[1..]
+      end
+      val : Int64? = if clean.starts_with?("0x") || clean.starts_with?("0X")
+        clean[2..].to_i64?(16)
+      elsif clean.starts_with?("0b") || clean.starts_with?("0B")
+        clean[2..].to_i64?(2)
+      elsif clean.starts_with?("0o") || clean.starts_with?("0O")
+        clean[2..].to_i64?(8)
+      else
+        clean.to_i64?
+      end
+      val ? (neg ? -val : val) : nil
+    end
+
+    def truthy? : Bool
+      case @kind
+      when Kind::NilVal  then false
+      when Kind::BoolVal then @bool_val
+      else                    true
+      end
+    end
+
+    def to_i64?(constants : Hash(String, Crystal::ASTNode)? = nil) : Int64?
+      case @kind
+      when Kind::IntVal
+        @int_val
+      when Kind::StringVal, Kind::IdVal, Kind::SymbolVal
+        if iv = MacroValue.parse_int_literal(@str_val)
+          return iv
+        end
+        if constants && (cnode = (constants[@str_val]? || constants[@str_val.split("::").last]?))
+          return MacroValue.from_ast(cnode).to_i64?(nil)
+        end
+        nil
+      when Kind::AstVal
+        if n = @ast_node
+          if iv = MacroValue.parse_int_literal(n.to_s)
+            return iv
+          end
+          if constants && n.is_a?(Crystal::Path)
+            full = n.names.join("::")
+            if cnode = (constants[full]? || constants[n.names.last]?)
+              return MacroValue.from_ast(cnode).to_i64?(nil)
+            end
+          end
+        end
+        nil
+      else
+        nil
+      end
+    end
+
+    # Raw unquoted string representation (for string interpolation, `.id`, comparisons, and tool args).
+    def to_raw_s : String
+      case @kind
+      when Kind::NilVal        then ""
+      when Kind::BoolVal       then @bool_val.to_s
+      when Kind::IntVal        then @int_val.to_s
+      when Kind::StringVal     then @str_val
+      when Kind::SymbolVal     then @str_val
+      when Kind::IdVal         then @str_val
+      when Kind::NamedArgVal   then "#{@str_val}: #{@array_items[0].to_code_s}"
+      when Kind::ArrayVal      then "[" + @array_items.map(&.to_code_s).join(", ") + "]"
+      when Kind::HashVal       then "{" + @hash_entries.map { |(k, v)| "#{k}: #{v.to_code_s}" }.join(", ") + "}"
+      when Kind::AstVal        then @ast_node.try(&.to_s) || ""
+      when Kind::TypeVal       then @type_info.try(&.name) || ""
+      when Kind::VarMetaVal    then @var_info.try(&.name) || ""
+      when Kind::MethodMetaVal then @method_info.try(&.name) || ""
+      when Kind::ArgMetaVal    then @arg_info.try(&.name) || ""
+      when Kind::AnnotationVal then @ann_info.try(&.raw_node.to_s) || ""
+      else                          ""
+      end
+    end
+
+    # Crystal source code representation emitted by `{{ expr }}`.
+    def to_code_s : String
+      case @kind
+      when Kind::NilVal
+        "nil"
+      when Kind::BoolVal
+        @bool_val ? "true" : "false"
+      when Kind::IntVal
+        @raw_lit.empty? ? @int_val.to_s : @raw_lit
+      when Kind::StringVal
+        @str_val.inspect
+      when Kind::SymbolVal
+        @str_val =~ /\A[A-Za-z_]\w*[?!]?\z/ ? ":#{@str_val}" : ":#{@str_val.inspect}"
+      when Kind::IdVal
+        @str_val
+      when Kind::NamedArgVal
+        "#{@str_val}: #{@array_items[0].to_code_s}"
+      when Kind::ArrayVal
+        "[" + @array_items.map(&.to_code_s).join(", ") + "]"
+      when Kind::HashVal
+        "{" + @hash_entries.map { |(k, v)| "#{k.inspect} => #{v.to_code_s}" }.join(", ") + "}"
+      when Kind::AstVal
+        @ast_node.try(&.to_s) || "nil"
+      when Kind::TypeVal
+        @type_info.try(&.name) || ""
+      when Kind::VarMetaVal
+        @var_info.try(&.name) || ""
+      when Kind::MethodMetaVal
+        @method_info.try(&.name) || ""
+      when Kind::ArgMetaVal
+        @arg_info.try(&.name) || ""
+      when Kind::AnnotationVal
+        @ann_info.try(&.raw_node.to_s) || "nil"
+      else
+        "nil"
+      end
+    end
+
+    # String produced by `.stringify` (returned wrapped in a `StringVal` by the evaluator).
+    def to_stringify_s : String
+      case @kind
+      when Kind::StringVal
+        @ast_node ? @str_val.inspect : @str_val
+      when Kind::SymbolVal
+        ":#{@str_val}"
+      when Kind::IntVal
+        @raw_lit.empty? ? @int_val.to_s : @raw_lit
+      when Kind::IdVal
+        @str_val
+      else
+        to_code_s
+      end
+    end
+
+    def macro_class_name : String
+      case @kind
+      when Kind::NilVal        then "NilLiteral"
+      when Kind::BoolVal       then "BoolLiteral"
+      when Kind::IntVal        then "NumberLiteral"
+      when Kind::StringVal     then "StringLiteral"
+      when Kind::SymbolVal     then "SymbolLiteral"
+      when Kind::IdVal         then "MacroId"
+      when Kind::ArrayVal      then "ArrayLiteral"
+      when Kind::HashVal       then "HashLiteral"
+      when Kind::NamedArgVal   then "NamedArgument"
+      when Kind::TypeVal       then "TypeNode"
+      when Kind::VarMetaVal    then "MetaVar"
+      when Kind::MethodMetaVal then "Def"
+      when Kind::ArgMetaVal    then "Arg"
+      when Kind::AnnotationVal then "Annotation"
+      when Kind::AstVal
+        if n = @ast_node
+          n.class.name.split("::").last
+        else
+          "NilLiteral"
+        end
+      else
+        "ASTNode"
+      end
+    end
+
+    def matches_macro_isa?(type_query : String) : Bool
+      clean = type_query.strip.gsub(/^::/, "").gsub(/^Crystal::/, "")
+      return true if clean == "ASTNode"
+      cname = macro_class_name
+      return true if cname == clean
+      case clean
+      when "Nil"
+        @kind == Kind::NilVal
+      when "Bool"
+        @kind == Kind::BoolVal
+      when "NumberLiteral"
+        @kind == Kind::IntVal || (@kind == Kind::AstVal && @ast_node.is_a?(Crystal::NumberLiteral))
+      when "StringLiteral"
+        @kind == Kind::StringVal
+      when "SymbolLiteral"
+        @kind == Kind::SymbolVal
+      when "ArrayLiteral", "TupleLiteral"
+        @kind == Kind::ArrayVal || (@kind == Kind::AstVal && (@ast_node.is_a?(Crystal::ArrayLiteral) || @ast_node.is_a?(Crystal::TupleLiteral)))
+      when "Expressions"
+        if @kind == Kind::AstVal && (n = @ast_node)
+          unwrap_parens(n).is_a?(Crystal::Expressions)
+        else
+          false
+        end
+      else
+        if @kind == Kind::AstVal && (n = @ast_node)
+          unwrap_parens(n).class.name.split("::").last == clean
+        else
+          false
+        end
+      end
+    end
+
+    def unwrap_parens(node : Crystal::ASTNode) : Crystal::ASTNode
+      cur = node
+      while cur.is_a?(Crystal::Expressions) && cur.expressions.size == 1 && cur.keyword.paren?
+        cur = cur.expressions[0]
+      end
+      cur
+    end
+
+    def equals_value?(other : MacroValue, constants : Hash(String, Crystal::ASTNode)? = nil) : Bool
+      if @kind == Kind::NilVal || other.kind == Kind::NilVal
+        return @kind == Kind::NilVal && other.kind == Kind::NilVal
+      end
+      if @kind == Kind::BoolVal || other.kind == Kind::BoolVal
+        return @kind == Kind::BoolVal && other.kind == Kind::BoolVal && @bool_val == other.bool_val
+      end
+      if @kind == Kind::SymbolVal && other.kind == Kind::SymbolVal
+        return @str_val == other.str_val
+      end
+      if (@kind == Kind::IntVal || other.kind == Kind::IntVal)
+        if (li = to_i64?(constants)) && (ri = other.to_i64?(constants))
+          return li == ri
+        end
+      end
+      if text_like? && other.text_like?
+        if @kind == Kind::SymbolVal || other.kind == Kind::SymbolVal
+          # Symbol only equals Symbol (unless compared via .id / .stringify)
+          return @kind == other.kind && @str_val == other.str_val
+        end
+        return to_raw_s == other.to_raw_s
+      end
+      to_code_s == other.to_code_s
+    end
+
+    def text_like? : Bool
+      @kind == Kind::StringVal || @kind == Kind::IdVal || @kind == Kind::SymbolVal ||
+        @kind == Kind::TypeVal || @kind == Kind::VarMetaVal || @kind == Kind::MethodMetaVal || @kind == Kind::ArgMetaVal
+    end
+  end
+
+  class MacroScope
+    getter vars : Hash(String, MacroValue)
+
+    def initialize(parent : MacroScope? = nil)
+      @vars = parent ? parent.vars.dup : ({} of String => MacroValue)
+    end
+
+    def []?(key : String) : MacroValue?
+      @vars[key]?
+    end
+
+    def []=(key : String, val : MacroValue) : MacroValue
+      @vars[key] = val
+    end
+
+    def has_key?(key : String) : Bool
+      @vars.has_key?(key)
     end
   end
 
@@ -43,7 +639,9 @@ module Citrine
     getter scanned_macro_files : Set(String)
     getter inherited_hooks : Hash(String, Crystal::Macro)
     getter included_hooks : Hash(String, Crystal::Macro)
+    getter top_finished_hooks : Array(Crystal::Macro)
     getter constant_arrays : Hash(String, Crystal::ArrayLiteral)
+    getter constant_literals : Hash(String, Crystal::ASTNode)
     property current_type : TypeInfo? = nil
     property current_module_name : String? = nil
     property filename : String? = nil
@@ -67,11 +665,21 @@ module Citrine
       @scanned_macro_files = scanned_macro_files || Set(String).new
       @inherited_hooks = {} of String => Crystal::Macro
       @included_hooks = {} of String => Crystal::Macro
+      @top_finished_hooks = [] of Crystal::Macro
       @constant_arrays = {} of String => Crystal::ArrayLiteral
+      @constant_literals = {} of String => Crystal::ASTNode
       if fn = @filename
         canon = File.expand_path(fn)
         @scanned_macro_files << canon
       end
+    end
+
+    private def make_default_scope : MacroScope
+      sc = MacroScope.new
+      if ct = @current_type
+        sc["@type"] = MacroValue.type_val(ct)
+      end
+      sc
     end
 
     private def parse_macro_generated_code(code_str : String, origin_name : String, call_node : Crystal::ASTNode? = nil) : Crystal::ASTNode
@@ -94,165 +702,160 @@ module Citrine
     end
 
     def expand(node : Crystal::ASTNode) : Crystal::ASTNode
+      expand_node(node, is_top_level: true)
+    end
+
+    private def expand_node(node : Crystal::ASTNode, is_top_level : Bool = false) : Crystal::ASTNode
       case node
       when Crystal::Expressions
         expanded_exprs = [] of Crystal::ASTNode
+        pending_anns = [] of AnnotationInfo
+        shared_scope = make_default_scope
+
         node.expressions.each do |child|
+          if child.is_a?(Crystal::Annotation)
+            pending_anns << AnnotationInfo.from_ast(child)
+            expanded_exprs << child
+            next
+          end
+
+          attached_anns = pending_anns.empty? ? nil : pending_anns.dup
+          pending_anns.clear unless child.is_a?(Crystal::Nop)
+
           if child.is_a?(Crystal::Macro)
-            if child.name == "inherited" && (ct = @current_type)
-              @inherited_hooks[ct.name] = child
-              @inherited_hooks[ct.name.split("::").last] = child
-            elsif child.name == "included" && (cm = @current_module_name)
-              @included_hooks[cm] = child
-              @included_hooks[cm.split("::").last] = child
-            else
-              @macros[child.name] = child
-              if fn = @filename
-                @macro_origins[child.name] = File.expand_path(fn)
-              end
-            end
-            # Strip macro definition node from runtime AST
-            expanded_exprs << Crystal::Nop.new
+            expanded_exprs << register_macro_node(child)
+          elsif child.is_a?(Crystal::ClassDef)
+            exp_cls = expand_class_def(child, attached_anns)
+            expanded_exprs << exp_cls
           elsif child.is_a?(Crystal::Require)
             preload_macros_from_require(child.string)
             expanded_exprs << child
           elsif child.is_a?(Crystal::MacroExpression)
-            exp_node = expand_top_macro_expression(child)
+            exp_node = expand_macro_expression_in_scope(child, shared_scope)
             if exp_node.is_a?(Crystal::Expressions)
-              exp_node.expressions.each { |e| expanded_exprs << expand(e) }
-            else
-              expanded_exprs << expand(exp_node)
+              exp_node.expressions.each { |e| expanded_exprs << expand_node(e) }
+            elsif !exp_node.is_a?(Crystal::Nop)
+              expanded_exprs << expand_node(exp_node)
             end
           elsif child.is_a?(Crystal::Include)
             expanded_exprs << child
-            mod_n = child.name.to_s.gsub(/^::/, "")
-            if (hook = (@included_hooks[mod_n]? || @included_hooks[mod_n.split("::").last]?)) && (ct = @current_type)
-              hook_src = String.build { |io| dump_macro_body(hook.body, {"@type.name" => ct.name, "@type" => ct.name}, io) }
-              hook_ast = expand(parse_macro_generated_code(hook_src, "#{mod_n}::included", child))
-              if hook_ast.is_a?(Crystal::Expressions)
-                hook_ast.expressions.each { |he| expanded_exprs << he }
-              else
-                expanded_exprs << hook_ast
-              end
-            end
+            run_included_hook_for(child.name.to_s.gsub(/^::/, ""), child, expanded_exprs)
           elsif child.is_a?(Crystal::Call) && child.obj.nil? && child.name == "include" && child.args.size == 1
             expanded_exprs << child
-            mod_n = child.args[0].to_s.gsub(/^::/, "")
-            if (hook = (@included_hooks[mod_n]? || @included_hooks[mod_n.split("::").last]?)) && (ct = @current_type)
-              hook_src = String.build { |io| dump_macro_body(hook.body, {"@type.name" => ct.name, "@type" => ct.name}, io) }
-              hook_ast = expand(parse_macro_generated_code(hook_src, "#{mod_n}::included", child))
-              if hook_ast.is_a?(Crystal::Expressions)
-                hook_ast.expressions.each { |he| expanded_exprs << he }
-              else
-                expanded_exprs << hook_ast
-              end
-            end
+            run_included_hook_for(child.args[0].to_s.gsub(/^::/, ""), child, expanded_exprs)
           elsif child.is_a?(Crystal::Call) && is_macro_call?(child)
             expanded = expand_call(child)
             if expanded.same?(child)
               expanded_exprs << expand_call_children(child)
             elsif expanded.is_a?(Crystal::Expressions)
-              expanded.expressions.each { |e| expanded_exprs << expand(e) }
+              expanded.expressions.each do |e|
+                ee = expand_node(e)
+                register_generated_member_on_current_type(ee)
+                expanded_exprs << ee
+              end
             else
-              expanded_exprs << expand(expanded)
+              ee = expand_node(expanded)
+              register_generated_member_on_current_type(ee)
+              expanded_exprs << ee
             end
           elsif child.is_a?(Crystal::MacroFor)
-            expanded = expand_macro_for(child)
+            expanded = expand_macro_for(child, shared_scope)
             if expanded.is_a?(Crystal::Expressions)
-              expanded.expressions.each { |e| expanded_exprs << expand(e) }
+              expanded.expressions.each do |e|
+                ee = expand_node(e)
+                register_generated_member_on_current_type(ee)
+                expanded_exprs << ee
+              end
             else
-              expanded_exprs << expand(expanded)
+              ee = expand_node(expanded)
+              register_generated_member_on_current_type(ee)
+              expanded_exprs << ee
             end
           elsif child.is_a?(Crystal::MacroIf)
-            expanded = expand_macro_if(child)
+            expanded = expand_macro_if(child, shared_scope)
             if expanded.is_a?(Crystal::Expressions)
-              expanded.expressions.each { |e| expanded_exprs << expand(e) }
+              expanded.expressions.each do |e|
+                ee = expand_node(e)
+                register_generated_member_on_current_type(ee)
+                expanded_exprs << ee
+              end
             else
-              expanded_exprs << expand(expanded)
+              ee = expand_node(expanded)
+              register_generated_member_on_current_type(ee)
+              expanded_exprs << ee
             end
           else
-            expanded_exprs << expand(child)
+            expanded_exprs << expand_node(child)
           end
         end
+
+        if is_top_level && !@top_finished_hooks.empty?
+          hooks = @top_finished_hooks.dup
+          @top_finished_hooks.clear
+          hooks.each do |fh|
+            f_scope = make_default_scope
+            f_src = String.build { |io| dump_macro_body(fh.body, f_scope, io) }
+            f_ast = expand_node(parse_macro_generated_code(f_src, "finished", fh))
+            if f_ast.is_a?(Crystal::Expressions)
+              f_ast.expressions.each { |fe| expanded_exprs << fe }
+            else
+              expanded_exprs << f_ast
+            end
+          end
+        end
+
         Crystal::Expressions.new(expanded_exprs)
+      when Crystal::Macro
+        register_macro_node(node)
       when Crystal::ClassDef
-        cls_name = node.name.to_s
-        type_info = TypeInfo.new(cls_name)
-        prescan_class_body(node.body, type_info)
-
-        old_type = @current_type
-        @current_type = type_info
-
-        hook_prepend = [] of Crystal::ASTNode
-        if sc = node.superclass
-          sc_n = sc.to_s.gsub(/^::/, "")
-          if hook = (@inherited_hooks[sc_n]? || @inherited_hooks[sc_n.split("::").last]?)
-            hook_src = String.build { |io| dump_macro_body(hook.body, {"@type.name" => cls_name, "@type" => cls_name}, io) }
-            hook_ast = expand(parse_macro_generated_code(hook_src, "#{sc_n}::inherited", node))
-            if hook_ast.is_a?(Crystal::Expressions)
-              hook_prepend.concat(hook_ast.expressions)
-            else
-              hook_prepend << hook_ast
-            end
-          end
-        end
-
-        if body = node.body
-          norm_body = body.is_a?(Crystal::Expressions) ? body : Crystal::Expressions.new([body])
-          exp_body = expand(norm_body)
-          if !hook_prepend.empty?
-            existing = exp_body.is_a?(Crystal::Expressions) ? exp_body.as(Crystal::Expressions).expressions : [exp_body]
-            node.body = Crystal::Expressions.new(hook_prepend + existing)
-          else
-            node.body = exp_body
-          end
-        elsif !hook_prepend.empty?
-          node.body = Crystal::Expressions.new(hook_prepend)
-        end
-
-        @current_type = old_type
-        node
+        expand_class_def(node, nil)
       when Crystal::ModuleDef
         mod_name = node.name.to_s
         old_mod = @current_module_name
         @current_module_name = mod_name
         if body = node.body
           norm_body = body.is_a?(Crystal::Expressions) ? body : Crystal::Expressions.new([body])
-          node.body = expand(norm_body)
+          node.body = expand_node(norm_body)
         end
         @current_module_name = old_mod
         node
       when Crystal::Def
         saved_vars = @known_vars.dup
-        node.args.each { |a| @known_vars << a.name unless a.name.empty? }
+        node.args.each { |a| @known_vars << a.name.gsub(/^@/, "") unless a.name.empty? }
         if body = node.body
-          node.body = expand(body)
+          node.body = expand_node(body)
         end
         @known_vars = saved_vars
         node
+      when Crystal::VisibilityModifier
+        node.exp = expand_node(node.exp)
+        node
       when Crystal::MacroFor
-        expand_macro_for(node)
+        expand_node(expand_macro_for(node, make_default_scope))
       when Crystal::MacroIf
-        expand(expand_macro_if(node))
+        expand_node(expand_macro_if(node, make_default_scope))
       when Crystal::MacroExpression
-        expand(expand_top_macro_expression(node))
+        expand_node(expand_macro_expression_in_scope(node, make_default_scope))
       when Crystal::MacroVerbatim
         raw_src = String.build { |io| dump_verbatim_body(node.exp, io) }
         return Crystal::Nop.new if raw_src.strip.empty?
-        expand(parse_macro_generated_code(raw_src, "verbatim", node))
+        expand_node(parse_macro_generated_code(raw_src, "verbatim", node))
       when Crystal::Assign
         if (t_var = node.target).is_a?(Crystal::Var)
           @known_vars << t_var.name
         end
-        node.target = expand(node.target)
-        node.value = expand(node.value)
+        node.target = expand_node(node.target)
+        node.value = expand_node(node.value)
         if (t_var2 = node.target).is_a?(Crystal::Var)
           @known_vars << t_var2.name
         end
-        if node.value.is_a?(Crystal::ArrayLiteral)
-          t_str = node.target.to_s
-          if t_str =~ /^[A-Z]/
+        t_str = node.target.to_s
+        if t_str =~ /^[A-Z]/
+          @constant_literals[t_str] = node.value
+          @constant_literals[t_str.split("::").last] = node.value
+          if node.value.is_a?(Crystal::ArrayLiteral)
             @constant_arrays[t_str] = node.value.as(Crystal::ArrayLiteral)
+            @constant_arrays[t_str.split("::").last] = node.value.as(Crystal::ArrayLiteral)
           end
         end
         node
@@ -261,94 +864,95 @@ module Citrine
           @known_vars << td_var.name
         end
         if td_val = node.value
-          node.value = expand(td_val)
+          node.value = expand_node(td_val)
         end
         node
       when Crystal::BinaryOp
-        node.left = expand(node.left)
-        node.right = expand(node.right)
+        node.left = expand_node(node.left)
+        node.right = expand_node(node.right)
         node
       when Crystal::If
-        node.cond = expand(node.cond)
-        node.then = expand(node.then)
+        node.cond = expand_node(node.cond)
+        node.then = expand_node(node.then)
         if node_else = node.else
-          node.else = expand(node_else)
+          node.else = expand_node(node_else)
         end
         node
       when Crystal::Unless
-        node.cond = expand(node.cond)
-        node.then = expand(node.then)
+        node.cond = expand_node(node.cond)
+        node.then = expand_node(node.then)
         if node_else = node.else
-          node.else = expand(node_else)
+          node.else = expand_node(node_else)
         end
         node
       when Crystal::While
-        node.cond = expand(node.cond)
-        node.body = expand(node.body)
+        node.cond = expand_node(node.cond)
+        node.body = expand_node(node.body)
         node
       when Crystal::Until
-        node.cond = expand(node.cond)
-        node.body = expand(node.body)
+        node.cond = expand_node(node.cond)
+        node.body = expand_node(node.body)
         node
       when Crystal::Case
         if c_cond = node.cond
-          node.cond = expand(c_cond)
+          node.cond = expand_node(c_cond)
         end
         node.whens.each do |w|
-          w.conds = w.conds.map { |wc| expand(wc).as(Crystal::ASTNode) }
-          w.body = expand(w.body)
+          w.conds = w.conds.map { |wc| expand_node(wc).as(Crystal::ASTNode) }
+          w.body = expand_node(w.body)
         end
         if c_else = node.else
-          node.else = expand(c_else)
+          node.else = expand_node(c_else)
         end
         node
       when Crystal::ExceptionHandler
-        node.body = expand(node.body)
-        node.rescues.try(&.each { |r| r.body = expand(r.body) })
+        node.body = expand_node(node.body)
+        node.rescues.try(&.each { |r| r.body = expand_node(r.body) })
         if eh_else = node.else
-          node.else = expand(eh_else)
+          node.else = expand_node(eh_else)
         end
         if eh_ens = node.ensure
-          node.ensure = expand(eh_ens)
+          node.else = node.else
+          node.ensure = expand_node(eh_ens)
         end
         node
       when Crystal::OpAssign
-        node.target = expand(node.target)
-        node.value = expand(node.value)
+        node.target = expand_node(node.target)
+        node.value = expand_node(node.value)
         node
       when Crystal::Return, Crystal::Break, Crystal::Next
         if r_exp = node.exp
-          node.exp = expand(r_exp)
+          node.exp = expand_node(r_exp)
         end
         node
       when Crystal::ArrayLiteral
-        node.elements = node.elements.map { |el| expand(el).as(Crystal::ASTNode) }
+        node.elements = node.elements.map { |el| expand_node(el).as(Crystal::ASTNode) }
         node
       when Crystal::TupleLiteral
-        node.elements = node.elements.map { |el| expand(el).as(Crystal::ASTNode) }
+        node.elements = node.elements.map { |el| expand_node(el).as(Crystal::ASTNode) }
         node
       when Crystal::HashLiteral
         node.entries = node.entries.map do |en|
-          Crystal::HashLiteral::Entry.new(expand(en.key), expand(en.value))
+          Crystal::HashLiteral::Entry.new(expand_node(en.key), expand_node(en.value))
         end
         node
       when Crystal::NamedTupleLiteral
         node.entries = node.entries.map do |en|
-          Crystal::NamedTupleLiteral::Entry.new(en.key, expand(en.value))
+          Crystal::NamedTupleLiteral::Entry.new(en.key, expand_node(en.value))
         end
         node
       when Crystal::StringInterpolation
-        node.expressions = node.expressions.map { |ex| expand(ex).as(Crystal::ASTNode) }
+        node.expressions = node.expressions.map { |ex| expand_node(ex).as(Crystal::ASTNode) }
         node
       when Crystal::ProcLiteral
         if p_body = node.def.body
-          node.def.body = expand(p_body)
+          node.def.body = expand_node(p_body)
         end
         node
       when Crystal::Call
         if is_macro_call?(node)
           expanded = expand_call(node)
-          expanded.same?(node) ? expand_call_children(node) : expand(expanded)
+          expanded.same?(node) ? expand_call_children(node) : expand_node(expanded)
         else
           expand_call_children(node)
         end
@@ -357,17 +961,131 @@ module Citrine
       end
     end
 
+    private def register_macro_node(child : Crystal::Macro) : Crystal::ASTNode
+      if child.name == "inherited" && (ct = @current_type)
+        @inherited_hooks[ct.name] = child
+        @inherited_hooks[ct.name.split("::").last] = child
+      elsif child.name == "included" && (cm = @current_module_name)
+        @included_hooks[cm] = child
+        @included_hooks[cm.split("::").last] = child
+      elsif child.name == "finished"
+        if ct = @current_type
+          ct.finished_hooks << child
+        else
+          @top_finished_hooks << child
+        end
+      else
+        @macros[child.name] = child
+        if fn = @filename
+          @macro_origins[child.name] = File.expand_path(fn)
+        end
+      end
+      Crystal::Nop.new
+    end
+
+    private def run_included_hook_for(mod_n : String, site : Crystal::ASTNode, out_exprs : Array(Crystal::ASTNode)) : Nil
+      if (hook = (@included_hooks[mod_n]? || @included_hooks[mod_n.split("::").last]?)) && (ct = @current_type)
+        h_scope = make_default_scope
+        h_scope["@type"] = MacroValue.type_val(ct)
+        hook_src = String.build { |io| dump_macro_body(hook.body, h_scope, io) }
+        hook_ast = expand_node(parse_macro_generated_code(hook_src, "#{mod_n}::included", site))
+        if hook_ast.is_a?(Crystal::Expressions)
+          hook_ast.expressions.each do |he|
+            register_generated_member_on_current_type(he)
+            out_exprs << he
+          end
+        else
+          register_generated_member_on_current_type(hook_ast)
+          out_exprs << hook_ast
+        end
+      end
+      nil
+    end
+
+    private def expand_class_def(node : Crystal::ClassDef, attached_anns : Array(AnnotationInfo)?) : Crystal::ClassDef
+      cls_name = node.name.to_s
+      sc_str = node.superclass.try { |s| s.to_s.gsub(/^::/, "") }
+      type_info = TypeInfo.new(
+        cls_name,
+        is_struct: node.struct?,
+        superclass_name: sc_str,
+        annotations: attached_anns || ([] of AnnotationInfo)
+      )
+      prescan_class_body(node.body, type_info)
+
+      old_type = @current_type
+      @current_type = type_info
+
+      hook_prepend = [] of Crystal::ASTNode
+      if sc_n = sc_str
+        if hook = (@inherited_hooks[sc_n]? || @inherited_hooks[sc_n.split("::").last]?)
+          h_scope = make_default_scope
+          h_scope["@type"] = MacroValue.type_val(type_info)
+          hook_src = String.build { |io| dump_macro_body(hook.body, h_scope, io) }
+          hook_ast = expand_node(parse_macro_generated_code(hook_src, "#{sc_n}::inherited", node))
+          if hook_ast.is_a?(Crystal::Expressions)
+            hook_prepend.concat(hook_ast.expressions)
+          else
+            hook_prepend << hook_ast
+          end
+        end
+      end
+
+      body_exprs = [] of Crystal::ASTNode
+      body_exprs.concat(hook_prepend)
+      if body = node.body
+        norm_body = body.is_a?(Crystal::Expressions) ? body : Crystal::Expressions.new([body])
+        exp_body = expand_node(norm_body)
+        if exp_body.is_a?(Crystal::Expressions)
+          body_exprs.concat(exp_body.expressions)
+        else
+          body_exprs << exp_body
+        end
+      end
+
+      # Execute any `macro finished` hooks registered on this type (directly or via `include`)
+      while !type_info.finished_hooks.empty?
+        f_hooks = type_info.finished_hooks.dup
+        type_info.finished_hooks.clear
+        f_hooks.each do |fh|
+          f_scope = make_default_scope
+          f_scope["@type"] = MacroValue.type_val(type_info)
+          f_src = String.build { |io| dump_macro_body(fh.body, f_scope, io) }
+          f_ast = expand_node(parse_macro_generated_code(f_src, "#{cls_name}::finished", fh))
+          if f_ast.is_a?(Crystal::Expressions)
+            f_ast.expressions.each do |fe|
+              register_generated_member_on_current_type(fe)
+              body_exprs << fe
+            end
+          else
+            register_generated_member_on_current_type(f_ast)
+            body_exprs << f_ast
+          end
+        end
+      end
+
+      node.body = body_exprs.empty? ? Crystal::Nop.new : Crystal::Expressions.new(body_exprs)
+      @current_type = old_type
+      node
+    end
+
+    private def register_generated_member_on_current_type(node : Crystal::ASTNode) : Nil
+      return unless ct = @current_type
+      prescan_single_member(node, ct, [] of AnnotationInfo)
+      nil
+    end
+
     private def expand_call_children(node : Crystal::Call) : Crystal::ASTNode
       if block = node.block
         if body = block.body
-          block.body = expand(body)
+          block.body = expand_node(body)
         end
       end
       if obj = node.obj
-        node.obj = expand(obj)
+        node.obj = expand_node(obj)
       end
-      node.args = node.args.map { |a| expand(a) }
-      node.named_args.try(&.each { |na| na.value = expand(na.value) })
+      node.args = node.args.map { |a| expand_node(a) }
+      node.named_args.try(&.each { |na| na.value = expand_node(na.value) })
 
       # Constant folding for .size / .length on ArrayLiteral
       if (node.name == "size" || node.name == "length") && node.args.empty?
@@ -386,50 +1104,152 @@ module Citrine
       node
     end
 
+    private def infer_literal_type_name(node : Crystal::ASTNode?) : String
+      case node
+      when Crystal::StringLiteral, Crystal::StringInterpolation then "String"
+      when Crystal::BoolLiteral                                 then "Bool"
+      when Crystal::CharLiteral                                 then "Char"
+      when Crystal::SymbolLiteral                               then "Symbol"
+      when Crystal::NumberLiteral
+        if node.kind == :f32 || node.kind == :f64 || node.value.includes?(".")
+          "Float32"
+        else
+          "Int32"
+        end
+      else
+        "Object"
+      end
+    end
+
+    private def upsert_ivar_info(
+      type_info : TypeInfo,
+      vname : String,
+      tname : String,
+      def_val : Crystal::ASTNode? = nil,
+      anns : Array(AnnotationInfo) = [] of AnnotationInfo,
+    ) : Nil
+      if existing = type_info.instance_vars.find { |v| v.name == vname }
+        if (existing.type_name == "Object" || existing.type_name.empty?) && tname != "Object" && !tname.empty?
+          existing.type_name = tname
+        end
+        existing.default_value = def_val if def_val && existing.default_value.nil?
+        anns.each do |a|
+          existing.annotations << a unless existing.annotations.any? { |ea| ea.raw_node.same?(a.raw_node) }
+        end
+      else
+        type_info.instance_vars << VarInfo.new(vname, tname, def_val, anns.dup)
+      end
+      nil
+    end
+
     private def prescan_class_body(node : Crystal::ASTNode?, type_info : TypeInfo)
       return unless node
       nodes = node.is_a?(Crystal::Expressions) ? node.expressions : [node]
+      pending_anns = [] of AnnotationInfo
 
       nodes.each do |child|
-        case child
-        when Crystal::TypeDeclaration
-          if child.var.is_a?(Crystal::InstanceVar)
-            vname = child.var.to_s.gsub(/^@/, "")
-            tname = child.declared_type.to_s
-            type_info.instance_vars << VarInfo.new(vname, tname) unless type_info.instance_vars.any? { |v| v.name == vname }
-          end
-        when Crystal::Assign
-          if child.target.is_a?(Crystal::InstanceVar)
-            vname = child.target.to_s.gsub(/^@/, "")
-            type_info.instance_vars << VarInfo.new(vname, "Object") unless type_info.instance_vars.any? { |v| v.name == vname }
-          end
-        when Crystal::Call
-          if ["property", "getter", "setter", "property?", "getter?", "property!", "getter!"].includes?(child.name) && child.args.size > 0
-            child.args.each do |arg_item|
-              if arg_item.is_a?(Crystal::TypeDeclaration)
-                vname = arg_item.var.to_s.gsub(/^@/, "")
-                tname = arg_item.declared_type.to_s
-                type_info.instance_vars << VarInfo.new(vname, tname) unless type_info.instance_vars.any? { |v| v.name == vname }
-              elsif arg_item.is_a?(Crystal::Assign)
-                vname = arg_item.target.to_s.gsub(/^@/, "")
-                type_info.instance_vars << VarInfo.new(vname, "Object") unless type_info.instance_vars.any? { |v| v.name == vname }
-              else
-                vname = arg_item.to_s.gsub(/^@/, "").gsub(/^:/, "")
-                type_info.instance_vars << VarInfo.new(vname, "Object") unless type_info.instance_vars.any? { |v| v.name == vname }
+        if child.is_a?(Crystal::Annotation)
+          pending_anns << AnnotationInfo.from_ast(child)
+          next
+        end
+        anns = pending_anns.empty? ? ([] of AnnotationInfo) : pending_anns.dup
+        pending_anns.clear unless child.is_a?(Crystal::Nop)
+        prescan_single_member(child, type_info, anns)
+      end
+    end
+
+    private def prescan_single_member(
+      raw_child : Crystal::ASTNode,
+      type_info : TypeInfo,
+      anns : Array(AnnotationInfo),
+    ) : Nil
+      vis = "public"
+      child = raw_child
+      while child.is_a?(Crystal::VisibilityModifier)
+        vis = case child.modifier
+              when .private?   then "private"
+              when .protected? then "protected"
+              else                  "public"
               end
-            end
+        child = child.exp
+      end
+
+      case child
+      when Crystal::TypeDeclaration
+        if child.var.is_a?(Crystal::InstanceVar)
+          vname = child.var.to_s.gsub(/^@/, "")
+          tname = child.declared_type.to_s
+          upsert_ivar_info(type_info, vname, tname, child.value, anns)
+        end
+      when Crystal::Assign
+        if child.target.is_a?(Crystal::InstanceVar)
+          vname = child.target.to_s.gsub(/^@/, "")
+          upsert_ivar_info(type_info, vname, infer_literal_type_name(child.value), child.value, anns)
+        else
+          t_str = child.target.to_s
+          if t_str =~ /\A[A-Z]/
+            type_info.constants << t_str unless type_info.constants.includes?(t_str)
+            @constant_literals[t_str] = child.value
+            @constant_literals["#{type_info.name}::#{t_str}"] = child.value
           end
-        when Crystal::Def
-          type_info.methods << MethodInfo.new(child.name, child.args.map(&.name))
-          child.args.each do |a|
-            if a.name.starts_with?("@")
-              vname = a.name.gsub(/^@/, "")
-              tname = a.restriction.try(&.to_s) || "Object"
-              type_info.instance_vars << VarInfo.new(vname, tname) unless type_info.instance_vars.any? { |v| v.name == vname }
+        end
+      when Crystal::Call
+        if ["property", "getter", "setter", "property?", "getter?", "property!", "getter!"].includes?(child.name) && child.args.size > 0
+          child.args.each do |arg_item|
+            if arg_item.is_a?(Crystal::TypeDeclaration)
+              vname = arg_item.var.to_s.gsub(/^@/, "")
+              tname = arg_item.declared_type.to_s
+              upsert_ivar_info(type_info, vname, tname, arg_item.value, anns)
+            elsif arg_item.is_a?(Crystal::Assign)
+              vname = arg_item.target.to_s.gsub(/^@/, "")
+              upsert_ivar_info(type_info, vname, infer_literal_type_name(arg_item.value), arg_item.value, anns)
+            else
+              vname = arg_item.to_s.gsub(/^@/, "").gsub(/^:/, "")
+              upsert_ivar_info(type_info, vname, "Object", nil, anns)
             end
           end
         end
+      when Crystal::Def
+        return if child.receiver # skip `def self.foo` from instance `@type.methods`
+        arg_infos = child.args.map do |a|
+          clean_int = a.name.gsub(/^@/, "")
+          clean_ext = a.external_name.empty? ? clean_int : a.external_name.gsub(/^@/, "")
+          r_str = a.restriction.try(&.to_s) || ""
+          ArgInfo.new(clean_ext, clean_int, r_str, a.restriction, a.default_value)
+        end
+        ret_str = child.return_type.try(&.to_s) || ""
+        has_blk = !child.block_arg.nil? || !child.block_arity.nil?
+        def_vis = if vis != "public"
+                    vis
+                  else
+                    case child.visibility
+                    when .private?   then "private"
+                    when .protected? then "protected"
+                    else                  "public"
+                    end
+                  end
+        m_info = MethodInfo.new(
+          child.name,
+          arg_infos,
+          ret_str,
+          child.return_type,
+          def_vis,
+          has_blk,
+          child.body,
+          anns.dup
+        )
+        unless type_info.methods.any? { |em| em.name == m_info.name && em.args.size == m_info.args.size && em.body.same?(m_info.body) }
+          type_info.methods << m_info
+        end
+        child.args.each do |a|
+          if a.name.starts_with?("@")
+            vname = a.name.gsub(/^@/, "")
+            tname = a.restriction.try(&.to_s) || infer_literal_type_name(a.default_value)
+            upsert_ivar_info(type_info, vname, tname, a.default_value)
+          end
+        end
       end
+      nil
     end
 
     private def is_macro_call?(call : Crystal::Call) : Bool
@@ -455,7 +1275,7 @@ module Citrine
 
       is_citrine_bake_macro ||
         (call.obj.nil? && (call.name == "record" || call.name == "fsm" || call.name == "fsm!" || call.name == "citrine_ecs" || call.name == "citrine_ecs!")) ||
-        @macros.has_key?(call.name)
+        (call.obj.nil? && @macros.has_key?(call.name))
     end
 
     private def expand_call(call : Crystal::Call) : Crystal::ASTNode
@@ -535,7 +1355,7 @@ module Citrine
           collect_macros_from_ast(b, origin_file)
         end
       when Crystal::Macro
-        if node.name != "inherited" && node.name != "included"
+        if node.name != "inherited" && node.name != "included" && node.name != "finished"
           @macros[node.name] = node
           @macro_origins[node.name] = origin_file
         end
@@ -547,72 +1367,19 @@ module Citrine
       end
     end
 
-    private def extract_raw_arg_string(node : Crystal::ASTNode) : String
-      case node
-      when Crystal::StringLiteral then node.value
-      when Crystal::SymbolLiteral then node.value
-      when Crystal::NumberLiteral then node.value
-      when Crystal::BoolLiteral   then node.value.to_s
-      when Crystal::NilLiteral    then ""
-      else                             node.to_s
-      end
-    end
-
-    private def eval_tool_arg_node(node : Crystal::ASTNode, env : Hash(String, String), raw_env : Hash(String, String)) : String
-      case node
-      when Crystal::StringLiteral
-        node.value
-      when Crystal::SymbolLiteral
-        node.value
-      when Crystal::NumberLiteral
-        node.value
-      when Crystal::BoolLiteral
-        node.value.to_s
-      when Crystal::NilLiteral
-        ""
-      when Crystal::Var
-        if raw_env.has_key?(node.name)
-          raw_env[node.name]
-        elsif v = env[node.name]?
-          unquote_macro_literal(v)
-        else
-          node.name
-        end
-      else
-        key = node.to_s
-        if raw_env.has_key?(key)
-          raw_env[key]
-        elsif v = env[key]?
-          unquote_macro_literal(v)
-        else
-          unquote_macro_literal(key)
-        end
-      end
-    end
-
-    private def unquote_macro_literal(s : String) : String
-      t = s.strip
-      return "" if t == "nil"
-      if t.size >= 2 && t.starts_with?('"') && t.ends_with?('"')
-        begin
-          parsed = Crystal::Parser.new(t).parse
-          return parsed.as(Crystal::StringLiteral).value if parsed.is_a?(Crystal::StringLiteral)
-        rescue
-        end
-        return t[1...-1]
-      end
-      t
+    private def eval_tool_arg_node(node : Crystal::ASTNode, scope : MacroScope) : String
+      val = eval_macro_node(node, scope)
+      val.to_raw_s
     end
 
     private def invoke_compile_time_run(
       run_call : Crystal::Call,
-      env : Hash(String, String),
-      raw_env : Hash(String, String),
+      scope : MacroScope,
       call_site : Crystal::ASTNode? = nil,
     ) : String
       return "" if run_call.args.empty?
-      tool_path = eval_tool_arg_node(run_call.args[0], env, raw_env)
-      tool_args = run_call.args[1..].map { |a| eval_tool_arg_node(a, env, raw_env) }
+      tool_path = eval_tool_arg_node(run_call.args[0], scope)
+      tool_args = run_call.args[1..].map { |a| eval_tool_arg_node(a, scope) }
       ToolRunner.run(
         tool_path,
         tool_args,
@@ -624,36 +1391,27 @@ module Citrine
       )
     end
 
-    private def expand_top_macro_expression(node : Crystal::MacroExpression) : Crystal::ASTNode
-      empty_env = {} of String => String
+    private def expand_macro_expression_in_scope(node : Crystal::MacroExpression, scope : MacroScope) : Crystal::ASTNode
       code_str = String.build do |io|
-        dump_macro_body(node, empty_env, io)
+        dump_macro_body(node, scope, io)
       end
       parse_macro_generated_code(code_str, "macro expression", node)
     end
 
     private def expand_run_tool(call : Crystal::Call) : Crystal::ASTNode
-      empty_env = {} of String => String
-      code_str = invoke_compile_time_run(call, empty_env, empty_env, call)
+      code_str = invoke_compile_time_run(call, make_default_scope, call)
       parse_macro_generated_code(code_str, "Citrine.run_tool", call)
     end
 
-    # Expands user macro by substituting arguments (including named args, default values, and splats) and re-parsing
+    # Expands user macro by binding positional, named, default, splat, and `&block` arguments into a `MacroScope`.
     private def expand_user_macro(mac : Crystal::Macro, call : Crystal::Call) : Crystal::ASTNode
-      arg_map = {} of String => String
-      raw_arg_map = {} of String => String
-      if t = @current_type
-        arg_map["@type.name"] = t.name
-        raw_arg_map["@type.name"] = t.name
-      end
+      scope = make_default_scope
 
       splat_idx = mac.splat_index
       mac.args.each_with_index do |param, idx|
         if splat_idx && idx == splat_idx
           rest = idx < call.args.size ? call.args[idx..] : ([] of Crystal::ASTNode)
-          joined = rest.map(&.to_s).join(", ")
-          arg_map[param.name] = joined
-          raw_arg_map[param.name] = rest.map { |r| extract_raw_arg_string(r) }.join(",")
+          scope[param.name] = MacroValue.array_val(rest.map { |r| MacroValue.from_ast(r).as(MacroValue) })
           next
         end
 
@@ -669,10 +1427,17 @@ module Citrine
           actual_node = param.default_value
         end
 
-        if val_node = actual_node
-          arg_map[param.name] = val_node.to_s
-          raw_arg_map[param.name] = extract_raw_arg_string(val_node)
-        end
+        scope[param.name] = MacroValue.from_ast(actual_node)
+      end
+
+      if barg = mac.block_arg
+        bname = barg.name.empty? ? "block" : barg.name
+        scope[bname] = call.block ? MacroValue.ast_val(call.block.not_nil!) : MacroValue.nil_val
+      elsif cblk = call.block
+        scope["block"] = MacroValue.ast_val(cblk)
+      end
+      if cblk = call.block
+        scope["__yield_block__"] = MacroValue.ast_val(cblk)
       end
 
       prev_origin = @active_macro_origin
@@ -682,7 +1447,7 @@ module Citrine
       fresh_vars = {} of String => String
       code_str = begin
         String.build do |io|
-          dump_macro_body(mac.body, arg_map, io, raw_arg_map, fresh_vars, hygiene_id)
+          dump_macro_body(mac.body, scope, io, fresh_vars, hygiene_id)
         end
       ensure
         @active_macro_origin = prev_origin
@@ -691,181 +1456,801 @@ module Citrine
       parse_macro_generated_code(code_str, mac.name, call)
     end
 
-    private def format_macro_iter_value(item : Crystal::ASTNode) : String
-      case item
-      when Crystal::StringLiteral then item.value
-      when Crystal::SymbolLiteral then item.value
-      else                             item.to_s
-      end
-    end
-
-    private def expand_macro_for(node : Crystal::MacroFor) : Crystal::ASTNode
+    private def expand_macro_for(node : Crystal::MacroFor, scope : MacroScope) : Crystal::ASTNode
       var_name = node.vars.first?.try(&.name) || "item"
       exp_str = node.exp.to_s
       code_str = String.build do |io|
-        dump_macro_for(node, {} of String => String, io, newline_between: true)
+        dump_macro_for(node, scope, io, newline_between: true)
       end
       parse_macro_generated_code(code_str, "for #{var_name} in #{exp_str}", node)
     end
 
     private def dump_macro_for(
       node : Crystal::MacroFor,
-      outer_env : Hash(String, String),
+      outer_scope : MacroScope,
       io : IO,
       newline_between : Bool = false,
       fresh_vars : Hash(String, String)? = nil,
       hygiene_id : Int32 = 0,
     )
-      var_name = node.vars.first?.try(&.name) || "item"
-      idx_var_name = node.vars[1]?.try(&.name)
-      exp_str = node.exp.to_s
+      var0 = node.vars[0]?.try(&.name) || "item"
+      var1 = node.vars[1]?.try(&.name)
+      coll = eval_macro_node(node.exp, outer_scope)
 
-      if (exp_str.includes?("@type.instance_vars") || exp_str.includes?("instance_vars")) && (t = @current_type)
-        t.instance_vars.each_with_index do |iv, idx|
-          env = outer_env.dup
-          env[var_name] = iv.name
-          env["#{var_name}.name"] = iv.name
-          env["#{var_name}.id"] = iv.name
-          env["#{var_name}.type"] = iv.type_name
-          env["@type.name"] = t.name
-          env[idx_var_name] = idx.to_s if idx_var_name
+      if coll.kind == MacroValue::Kind::HashVal
+        coll.hash_entries.each_with_index do |(k, v), idx|
+          iter_scope = MacroScope.new(outer_scope)
+          if var1
+            iter_scope[var0] = MacroValue.id_val(k)
+            iter_scope[var1] = v
+          else
+            iter_scope[var0] = MacroValue.named_arg_val(k, v)
+          end
           io << '\n' if newline_between && idx > 0
-          dump_macro_body(node.body, env, io, {} of String => String, fresh_vars, hygiene_id)
+          dump_macro_body(node.body, iter_scope, io, fresh_vars, hygiene_id)
+          propagate_outer_mutations(outer_scope, iter_scope, var0, var1)
         end
-      elsif (exp_str.includes?("@type.methods") || exp_str.includes?("methods")) && (t = @current_type)
-        t.methods.each_with_index do |m, idx|
-          env = outer_env.dup
-          env[var_name] = m.name
-          env["#{var_name}.name"] = m.name
-          env["#{var_name}.id"] = m.name
-          env["@type.name"] = t.name
-          env[idx_var_name] = idx.to_s if idx_var_name
-          io << '\n' if newline_between && idx > 0
-          dump_macro_body(node.body, env, io, {} of String => String, fresh_vars, hygiene_id)
+        return
+      end
+
+      items : Array(MacroValue) = case coll.kind
+      when MacroValue::Kind::ArrayVal
+        coll.array_items
+      when MacroValue::Kind::AstVal
+        if (an = coll.ast_node) && an.is_a?(Crystal::RangeLiteral)
+          expand_range_items(an, outer_scope)
+        elsif (an = coll.ast_node) && (an.is_a?(Crystal::ArrayLiteral) || an.is_a?(Crystal::TupleLiteral))
+          an.elements.map { |e| MacroValue.from_ast(e).as(MacroValue) }
+        else
+          [] of MacroValue
         end
       else
-        iter_items : Array(Crystal::ASTNode)? = nil
-        exp_node = node.exp
-        case exp_node
-        when Crystal::ArrayLiteral
-          iter_items = exp_node.elements
-        when Crystal::TupleLiteral
-          iter_items = exp_node.elements
-        when Crystal::RangeLiteral
-          if exp_node.from.is_a?(Crystal::NumberLiteral) && exp_node.to.is_a?(Crystal::NumberLiteral)
-            if (f_i = exp_node.from.as(Crystal::NumberLiteral).value.to_i?) && (t_i = exp_node.to.as(Crystal::NumberLiteral).value.to_i?)
-              rng = exp_node.exclusive? ? (f_i...t_i) : (f_i..t_i)
-              iter_items = rng.map { |v| Crystal::NumberLiteral.new(v).as(Crystal::ASTNode) }
-            end
-          end
-        when Crystal::Path
-          if arr = (@constant_arrays[exp_node.to_s]? || @constant_arrays[exp_node.names.last]?)
-            iter_items = arr.elements
-          end
-        when Crystal::Var
-          if arr = @constant_arrays[exp_node.name]?
-            iter_items = arr.elements
-          end
-        end
+        [] of MacroValue
+      end
 
-        if items = iter_items
-          items.each_with_index do |it, idx|
-            id_s = format_macro_iter_value(it)
-            lit_s = it.to_s
-            env = outer_env.dup
-            env[var_name] = lit_s
-            env["#{var_name}.id"] = id_s
-            env["#{var_name}.name"] = id_s
-            env["#{var_name}.stringify"] = id_s.inspect
-            if t = @current_type
-              env["@type.name"] = t.name
-            end
-            env[idx_var_name] = idx.to_s if idx_var_name
-            io << '\n' if newline_between && idx > 0
-            dump_macro_body(node.body, env, io, {} of String => String, fresh_vars, hygiene_id)
-          end
-        end
+      items.each_with_index do |item_val, idx|
+        iter_scope = MacroScope.new(outer_scope)
+        iter_scope[var0] = item_val
+        iter_scope[var1] = MacroValue.int_val(idx.to_i64) if var1
+        io << '\n' if newline_between && idx > 0
+        dump_macro_body(node.body, iter_scope, io, fresh_vars, hygiene_id)
+        propagate_outer_mutations(outer_scope, iter_scope, var0, var1)
       end
     end
 
-    private def eval_macro_cond(cond : Crystal::ASTNode, env : Hash(String, String) = {} of String => String) : Bool
-      case cond
-      when Crystal::BoolLiteral
-        cond.value
-      when Crystal::NilLiteral
-        false
-      when Crystal::Not
-        !eval_macro_cond(cond.exp, env)
-      when Crystal::And
-        eval_macro_cond(cond.left, env) && eval_macro_cond(cond.right, env)
-      when Crystal::Or
-        eval_macro_cond(cond.left, env) || eval_macro_cond(cond.right, env)
-      when Crystal::Call
-        if cond.obj.nil? && cond.name == "flag?" && cond.args.size == 1
-          flg = cond.args[0].to_s.gsub(/^:/, "").gsub(/^"|"$/, "")
-          return @release_mode if flg == "release"
-          return !@release_mode if flg == "debug"
-          return ["ps2", "mips", "r5900", "little_endian", "bits32"].includes?(flg)
-        elsif cond.name == "==" && cond.obj && cond.args.size == 1
-          lhs = eval_macro_atom(cond.obj.not_nil!, env)
-          rhs = eval_macro_atom(cond.args[0], env)
-          return lhs == rhs
-        elsif cond.name == "!=" && cond.obj && cond.args.size == 1
-          lhs = eval_macro_atom(cond.obj.not_nil!, env)
-          rhs = eval_macro_atom(cond.args[0], env)
-          return lhs != rhs
-        elsif cond.name == ">" && cond.obj && cond.args.size == 1
-          l_i = eval_macro_atom(cond.obj.not_nil!, env).to_i? || 0
-          r_i = eval_macro_atom(cond.args[0], env).to_i? || 0
-          return l_i > r_i
-        elsif cond.name == "<" && cond.obj && cond.args.size == 1
-          l_i = eval_macro_atom(cond.obj.not_nil!, env).to_i? || 0
-          r_i = eval_macro_atom(cond.args[0], env).to_i? || 0
-          return l_i < r_i
+    # Propagates updates to outer accumulator variables (`{% bit_cursor = bit_cursor << 1 %}`) across loop iterations!
+    private def propagate_outer_mutations(
+      outer_scope : MacroScope,
+      inner_scope : MacroScope,
+      skip0 : String? = nil,
+      skip1 : String? = nil,
+    ) : Nil
+      inner_scope.vars.each do |k, v|
+        next if k == skip0 || k == skip1
+        if outer_scope.has_key?(k)
+          outer_scope[k] = v
         end
-        true
-      else
-        s = eval_macro_atom(cond, env)
-        s != "false" && s != "nil" && !s.empty?
       end
+      nil
     end
 
-    private def eval_macro_atom(node : Crystal::ASTNode, env : Hash(String, String)) : String
-      key = node.to_s
-      return env[key] if env.has_key?(key)
-      case node
-      when Crystal::StringLiteral then node.value
-      when Crystal::SymbolLiteral then node.value
-      when Crystal::NumberLiteral then node.value
-      when Crystal::BoolLiteral   then node.value.to_s
-      when Crystal::Path          then node.names.join("::")
-      when Crystal::Var           then env[node.name]? || node.name
-      when Crystal::Call
-        if node.obj.to_s == "@type"
-          if node.name == "name"
-            return env["@type.name"]? || @current_type.try(&.name) || ""
-          end
-        elsif node.obj.try(&.to_s) == "@type.instance_vars" && node.name == "size"
-          return (@current_type.try(&.instance_vars.size) || 0).to_s
-        elsif node.obj.try(&.to_s) == "@type.methods" && node.name == "size"
-          return (@current_type.try(&.methods.size) || 0).to_s
-        elsif node.obj.is_a?(Crystal::Var) && (node.name == "name" || node.name == "type")
-          v = node.obj.as(Crystal::Var).name
-          return env["#{v}.#{node.name}"]? || ""
-        end
-        key
-      else
-        key
+    private def expand_range_items(rng : Crystal::RangeLiteral, scope : MacroScope) : Array(MacroValue)
+      f_v = eval_macro_node(rng.from, scope).to_i64?(@constant_literals)
+      t_v = eval_macro_node(rng.to, scope).to_i64?(@constant_literals)
+      return [] of MacroValue unless f_v && t_v
+      out = [] of MacroValue
+      cur = f_v
+      limit = rng.exclusive? ? (t_v - 1) : t_v
+      while cur <= limit && out.size < 4096
+        out << MacroValue.int_val(cur)
+        cur += 1
       end
+      out
     end
 
-    private def expand_macro_if(node : Crystal::MacroIf) : Crystal::ASTNode
-      branch = eval_macro_cond(node.cond) ? node.then : node.else
+    private def expand_macro_if(node : Crystal::MacroIf, scope : MacroScope) : Crystal::ASTNode
+      cond_val = eval_macro_node(node.cond, scope)
+      branch = cond_val.truthy? ? node.then : node.else
       return Crystal::Nop.new if branch.nil? || branch.is_a?(Crystal::Nop)
       code_str = String.build do |io|
-        dump_macro_body(branch, {} of String => String, io)
+        dump_macro_body(branch, scope, io)
       end
       parse_macro_generated_code(code_str, "macro if", node)
+    end
+
+    # Evaluates any Crystal compile-time macro expression inside `{{ ... }}` or `{% ... %}`.
+    private def eval_macro_node(node : Crystal::ASTNode?, scope : MacroScope) : MacroValue
+      return MacroValue.nil_val if node.nil? || node.is_a?(Crystal::NilLiteral) || node.is_a?(Crystal::Nop)
+
+      case node
+      when Crystal::Expressions
+        if node.expressions.size == 1 && node.keyword.paren?
+          return eval_macro_node(node.expressions[0], scope)
+        end
+        last = MacroValue.nil_val
+        node.expressions.each do |e|
+          last = eval_macro_node(e, scope)
+        end
+        last
+      when Crystal::BoolLiteral
+        MacroValue.bool_val(node.value)
+      when Crystal::NumberLiteral
+        MacroValue.from_ast(node)
+      when Crystal::StringLiteral
+        MacroValue.string_val(node.value, node)
+      when Crystal::CharLiteral
+        MacroValue.string_val(node.value.to_s, node)
+      when Crystal::SymbolLiteral
+        MacroValue.symbol_val(node.value, node)
+      when Crystal::StringInterpolation
+        s = String.build do |sb|
+          node.expressions.each do |piece|
+            if piece.is_a?(Crystal::StringLiteral)
+              sb << piece.value
+            else
+              sb << eval_macro_node(piece, scope).to_raw_s
+            end
+          end
+        end
+        MacroValue.string_val(s)
+      when Crystal::ArrayLiteral
+        MacroValue.array_val(node.elements.map { |el| eval_macro_node(el, scope).as(MacroValue) })
+      when Crystal::TupleLiteral
+        MacroValue.array_val(node.elements.map { |el| eval_macro_node(el, scope).as(MacroValue) })
+      when Crystal::NamedTupleLiteral
+        MacroValue.hash_val(node.entries.map { |en| {en.key, eval_macro_node(en.value, scope)} })
+      when Crystal::HashLiteral
+        MacroValue.hash_val(node.entries.map { |en| {eval_macro_node(en.key, scope).to_raw_s, eval_macro_node(en.value, scope)} })
+      when Crystal::RangeLiteral
+        MacroValue.array_val(expand_range_items(node, scope))
+      when Crystal::Var
+        if v = scope[node.name]?
+          v
+        elsif arr = @constant_arrays[node.name]?
+          MacroValue.from_ast(arr)
+        elsif clit = @constant_literals[node.name]?
+          MacroValue.from_ast(clit)
+        else
+          MacroValue.id_val(node.name, node)
+        end
+      when Crystal::InstanceVar
+        if node.name == "@type"
+          if v = scope["@type"]?
+            return v
+          elsif ct = @current_type
+            return MacroValue.type_val(ct)
+          end
+        end
+        MacroValue.id_val(node.name, node)
+      when Crystal::Path
+        full = node.names.join("::")
+        if v = scope[full]?
+          v
+        elsif arr = (@constant_arrays[full]? || @constant_arrays[node.names.last]?)
+          MacroValue.from_ast(arr)
+        elsif clit = (@constant_literals[full]? || @constant_literals[node.names.last]?)
+          MacroValue.from_ast(clit)
+        else
+          MacroValue.id_val(full, node)
+        end
+      when Crystal::Assign
+        val = eval_macro_node(node.value, scope)
+        scope[node.target.to_s] = val
+        val
+      when Crystal::OpAssign
+        cur = eval_macro_node(node.target, scope)
+        rhs = eval_macro_node(node.value, scope)
+        res = eval_macro_binary_op(node.op, cur, rhs)
+        scope[node.target.to_s] = res
+        res
+      when Crystal::Not
+        MacroValue.bool_val(!eval_macro_node(node.exp, scope).truthy?)
+      when Crystal::And
+        lv = eval_macro_node(node.left, scope)
+        lv.truthy? ? eval_macro_node(node.right, scope) : lv
+      when Crystal::Or
+        lv = eval_macro_node(node.left, scope)
+        lv.truthy? ? lv : eval_macro_node(node.right, scope)
+      when Crystal::If
+        if eval_macro_node(node.cond, scope).truthy?
+          eval_macro_node(node.then, scope)
+        elsif el = node.else
+          eval_macro_node(el, scope)
+        else
+          MacroValue.nil_val
+        end
+      when Crystal::Unless
+        if !eval_macro_node(node.cond, scope).truthy?
+          eval_macro_node(node.then, scope)
+        elsif el = node.else
+          eval_macro_node(el, scope)
+        else
+          MacroValue.nil_val
+        end
+      when Crystal::IsA
+        recv_v = eval_macro_node(node.obj, scope)
+        MacroValue.bool_val(recv_v.matches_macro_isa?(node.const.to_s))
+      when Crystal::Splat
+        sv = eval_macro_node(node.exp, scope)
+        if sv.kind == MacroValue::Kind::ArrayVal
+          MacroValue.id_val(sv.array_items.map(&.to_code_s).join(", "))
+        else
+          MacroValue.id_val(sv.to_code_s)
+        end
+      when Crystal::Yield
+        if (yb = scope["__yield_block__"]?) && (bnode = yb.ast_node).is_a?(Crystal::Block)
+          if bbody = bnode.body
+            return MacroValue.id_val(bbody.to_s)
+          end
+        end
+        MacroValue.nil_val
+      when Crystal::Call
+        eval_macro_call(node, scope)
+      else
+        MacroValue.from_ast(node)
+      end
+    end
+
+    private def eval_macro_call(call : Crystal::Call, scope : MacroScope) : MacroValue
+      # Top-level receiverless macro built-ins (`flag?`, `run`, `raise`, `p`, `puts`)
+      if call.obj.nil?
+        case call.name
+        when "flag?"
+          return MacroValue.bool_val(false) if call.args.empty?
+          flg = eval_macro_node(call.args[0], scope).to_raw_s.gsub(/^:/, "")
+          if flg == "release"
+            return MacroValue.bool_val(@release_mode)
+          elsif flg == "debug"
+            return MacroValue.bool_val(!@release_mode)
+          else
+            return MacroValue.bool_val(["ps2", "mips", "r5900", "little_endian", "bits32"].includes?(flg))
+          end
+        when "run"
+          run_out = invoke_compile_time_run(call, scope, call)
+          return MacroValue.id_val(run_out)
+        when "raise"
+          msg = call.args.first? ? eval_macro_node(call.args[0], scope).to_raw_s : "Macro raise"
+          loc = call.location
+          raise ParseError.new(
+            msg,
+            filename: @filename,
+            line_number: loc.try(&.line_number),
+            column_number: loc.try(&.column_number)
+          )
+        end
+      end
+
+      return MacroValue.from_ast(call) unless recv_node = call.obj
+      recv = eval_macro_node(recv_node, scope)
+      mname = call.name
+
+      # Universal methods on any MacroValue
+      case mname
+      when "nil?"
+        return MacroValue.bool_val(recv.kind == MacroValue::Kind::NilVal) if call.args.empty?
+      when "id"
+        return MacroValue.id_val(recv.to_raw_s) if call.args.empty?
+      when "stringify"
+        return MacroValue.string_val(recv.to_stringify_s) if call.args.empty?
+      when "symbolize"
+        return MacroValue.symbol_val(recv.to_raw_s.gsub(/^:/, "")) if call.args.empty?
+      when "class_name"
+        return MacroValue.string_val(recv.macro_class_name) if call.args.empty?
+      when "is_a?"
+        if call.args.size == 1
+          return MacroValue.bool_val(recv.matches_macro_isa?(call.args[0].to_s))
+        end
+      when "=="
+        if call.args.size == 1
+          rhs = eval_macro_node(call.args[0], scope)
+          return MacroValue.bool_val(recv.equals_value?(rhs, @constant_literals))
+        end
+      when "!="
+        if call.args.size == 1
+          rhs = eval_macro_node(call.args[0], scope)
+          return MacroValue.bool_val(!recv.equals_value?(rhs, @constant_literals))
+        end
+      end
+
+      # Unary operators on numeric MacroValue
+      if call.args.empty? && (mname == "-" || mname == "+" || mname == "~")
+        if iv = recv.to_i64?(@constant_literals)
+          return case mname
+          when "-" then MacroValue.int_val(-iv)
+          when "~" then MacroValue.int_val(~iv)
+          else          MacroValue.int_val(iv)
+          end
+        end
+      end
+
+      # Block collection iterators on ArrayVal (`map`, `select`, `reject`, `any?`, `all?`, `none?`, `find`)
+      if (blk = call.block) && recv.kind == MacroValue::Kind::ArrayVal
+        return eval_macro_array_block_call(mname, recv.array_items, blk, scope)
+      end
+
+      # Type-specific methods
+      case recv.kind
+      when MacroValue::Kind::TypeVal
+        ti = recv.type_info.not_nil!
+        case mname
+        when "name"
+          return MacroValue.id_val(ti.name)
+        when "instance_vars"
+          return MacroValue.array_val(ti.instance_vars.map { |iv| MacroValue.var_meta_val(iv).as(MacroValue) })
+        when "methods"
+          return MacroValue.array_val(ti.methods.map { |mi| MacroValue.method_meta_val(mi).as(MacroValue) })
+        when "constants"
+          return MacroValue.array_val(ti.constants.map { |c| MacroValue.id_val(c).as(MacroValue) })
+        when "has_constant?"
+          q = call.args.first? ? eval_macro_node(call.args[0], scope).to_raw_s : ""
+          return MacroValue.bool_val(ti.constants.includes?(q))
+        when "superclass"
+          return ti.superclass_name ? MacroValue.id_val(ti.superclass_name.not_nil!) : MacroValue.nil_val
+        when "struct?"
+          return MacroValue.bool_val(ti.is_struct)
+        when "class?"
+          return MacroValue.bool_val(!ti.is_struct)
+        when "annotation"
+          return MacroValue.nil_val if call.args.empty?
+          found = ti.annotation(call.args[0].to_s)
+          return found ? MacroValue.annotation_val(found) : MacroValue.nil_val
+        when "annotations"
+          if call.args.empty?
+            return MacroValue.array_val(ti.annotations.map { |a| MacroValue.annotation_val(a).as(MacroValue) })
+          end
+          return MacroValue.array_val(ti.annotations_for(call.args[0].to_s).map { |a| MacroValue.annotation_val(a).as(MacroValue) })
+        end
+      when MacroValue::Kind::VarMetaVal
+        vi = recv.var_info.not_nil!
+        case mname
+        when "name"
+          return MacroValue.id_val(vi.name)
+        when "type"
+          return MacroValue.id_val(vi.type_name)
+        when "default_value"
+          return vi.default_value ? MacroValue.from_ast(vi.default_value) : MacroValue.nil_val
+        when "has_default_value?"
+          return MacroValue.bool_val(vi.has_default_value?)
+        when "annotation"
+          return MacroValue.nil_val if call.args.empty?
+          found = vi.annotation(call.args[0].to_s)
+          return found ? MacroValue.annotation_val(found) : MacroValue.nil_val
+        when "annotations"
+          if call.args.empty?
+            return MacroValue.array_val(vi.annotations.map { |a| MacroValue.annotation_val(a).as(MacroValue) })
+          end
+          return MacroValue.array_val(vi.annotations_for(call.args[0].to_s).map { |a| MacroValue.annotation_val(a).as(MacroValue) })
+        end
+      when MacroValue::Kind::MethodMetaVal
+        mi = recv.method_info.not_nil!
+        case mname
+        when "name"
+          return MacroValue.id_val(mi.name)
+        when "args"
+          return MacroValue.array_val(mi.args.map { |ai| MacroValue.arg_meta_val(ai).as(MacroValue) })
+        when "return_type"
+          return mi.return_type.empty? ? MacroValue.nil_val : MacroValue.id_val(mi.return_type)
+        when "visibility"
+          return MacroValue.symbol_val(mi.visibility)
+        when "accepts_block?"
+          return MacroValue.bool_val(mi.accepts_block)
+        when "body"
+          return mi.body ? MacroValue.from_ast(mi.body) : MacroValue.nil_val
+        when "annotation"
+          return MacroValue.nil_val if call.args.empty?
+          found = mi.annotation(call.args[0].to_s)
+          return found ? MacroValue.annotation_val(found) : MacroValue.nil_val
+        when "annotations"
+          if call.args.empty?
+            return MacroValue.array_val(mi.annotations.map { |a| MacroValue.annotation_val(a).as(MacroValue) })
+          end
+          return MacroValue.array_val(mi.annotations_for(call.args[0].to_s).map { |a| MacroValue.annotation_val(a).as(MacroValue) })
+        end
+      when MacroValue::Kind::ArgMetaVal
+        ai = recv.arg_info.not_nil!
+        case mname
+        when "name"
+          return MacroValue.id_val(ai.name)
+        when "internal_name"
+          return MacroValue.id_val(ai.internal_name)
+        when "restriction", "type"
+          return ai.restriction.empty? ? MacroValue.nil_val : MacroValue.id_val(ai.restriction)
+        when "default_value"
+          return ai.default_value ? MacroValue.from_ast(ai.default_value) : MacroValue.nil_val
+        when "has_default_value?"
+          return MacroValue.bool_val(ai.has_default_value?)
+        end
+      when MacroValue::Kind::AnnotationVal
+        ani = recv.ann_info.not_nil!
+        case mname
+        when "[]"
+          return MacroValue.nil_val if call.args.empty?
+          kval = eval_macro_node(call.args[0], scope)
+          if (idx = kval.to_i64?(@constant_literals)) && kval.kind == MacroValue::Kind::IntVal
+            i = idx.to_i
+            i += ani.args.size if i < 0
+            return (i >= 0 && i < ani.args.size) ? MacroValue.from_ast(ani.args[i]) : MacroValue.nil_val
+          else
+            k_s = kval.to_raw_s.gsub(/^:/, "")
+            return ani.named_args.has_key?(k_s) ? MacroValue.from_ast(ani.named_args[k_s]) : MacroValue.nil_val
+          end
+        when "args"
+          return MacroValue.array_val(ani.args.map { |a| MacroValue.from_ast(a).as(MacroValue) })
+        when "named_args"
+          return MacroValue.hash_val(ani.named_entries.map { |(k, v)| {k, MacroValue.from_ast(v)} })
+        when "name"
+          return MacroValue.id_val(ani.name)
+        end
+      when MacroValue::Kind::NamedArgVal
+        case mname
+        when "name"
+          return MacroValue.id_val(recv.str_val)
+        when "value"
+          return recv.array_items[0]
+        end
+      when MacroValue::Kind::ArrayVal
+        items = recv.array_items
+        case mname
+        when "size", "length"
+          return MacroValue.int_val(items.size.to_i64)
+        when "empty?"
+          return MacroValue.bool_val(items.empty?)
+        when "first"
+          return items.first? || MacroValue.nil_val
+        when "last"
+          return items.last? || MacroValue.nil_val
+        when "splat"
+          return MacroValue.id_val(items.map(&.to_code_s).join(", "))
+        when "uniq"
+          seen = Set(String).new
+          acc_out = [] of MacroValue
+          items.each do |it|
+            k = "#{it.kind}:#{it.to_code_s}"
+            unless seen.includes?(k)
+              seen << k
+              acc_out << it
+            end
+          end
+          return MacroValue.array_val(acc_out)
+        when "includes?"
+          return MacroValue.bool_val(false) if call.args.empty?
+          q = eval_macro_node(call.args[0], scope)
+          return MacroValue.bool_val(items.any?(&.equals_value?(q, @constant_literals)))
+        when "join"
+          sep = call.args.first? ? eval_macro_node(call.args[0], scope).to_raw_s : ""
+          return MacroValue.string_val(items.map(&.to_raw_s).join(sep))
+        when "<<"
+          if call.args.size == 1
+            items << eval_macro_node(call.args[0], scope)
+            return recv
+          end
+        when "+"
+          if call.args.size == 1
+            rhs = eval_macro_node(call.args[0], scope)
+            if rhs.kind == MacroValue::Kind::ArrayVal
+              return MacroValue.array_val(items + rhs.array_items)
+            end
+          end
+        when "[]", "[]?"
+          if call.args.size == 1
+            idx_v = eval_macro_node(call.args[0], scope)
+            if i64 = idx_v.to_i64?(@constant_literals)
+              i = i64.to_i
+              i += items.size if i < 0
+              return (i >= 0 && i < items.size) ? items[i] : MacroValue.nil_val
+            end
+          end
+        end
+      when MacroValue::Kind::HashVal
+        entries = recv.hash_entries
+        case mname
+        when "size", "length"
+          return MacroValue.int_val(entries.size.to_i64)
+        when "empty?"
+          return MacroValue.bool_val(entries.empty?)
+        when "keys"
+          return MacroValue.array_val(entries.map { |(k, _)| MacroValue.id_val(k).as(MacroValue) })
+        when "values"
+          return MacroValue.array_val(entries.map { |(_, v)| v })
+        when "has_key?"
+          return MacroValue.bool_val(false) if call.args.empty?
+          k = eval_macro_node(call.args[0], scope).to_raw_s.gsub(/^:/, "")
+          return MacroValue.bool_val(entries.any? { |(ek, _)| ek == k })
+        when "[]", "[]?"
+          return MacroValue.nil_val if call.args.empty?
+          k = eval_macro_node(call.args[0], scope).to_raw_s.gsub(/^:/, "")
+          found = entries.find { |(ek, _)| ek == k }
+          return found ? found[1] : MacroValue.nil_val
+        when "[]="
+          if call.args.size == 2
+            k = eval_macro_node(call.args[0], scope).to_raw_s.gsub(/^:/, "")
+            v = eval_macro_node(call.args[1], scope)
+            existing_i = entries.index { |(ek, _)| ek == k }
+            if existing_i
+              entries[existing_i] = {k, v}
+            else
+              entries << {k, v}
+            end
+            return v
+          end
+        end
+      when MacroValue::Kind::AstVal
+        if ast_res = eval_macro_ast_reflection(recv.ast_node.not_nil!, mname, call, scope)
+          return ast_res
+        end
+      end
+
+      # String / MacroId / Symbol methods
+      if recv.text_like?
+        if str_res = eval_macro_text_method(recv, mname, call, scope)
+          return str_res
+        end
+      end
+
+      # Binary arithmetic / bitwise / comparison operators
+      if call.args.size == 1 && ["+", "-", "*", "/", "//", "%", "<<", ">>", "|", "&", "^", "**", "<", "<=", ">", ">="].includes?(mname)
+        rhs = eval_macro_node(call.args[0], scope)
+        return eval_macro_binary_op(mname, recv, rhs)
+      end
+
+      MacroValue.from_ast(call)
+    end
+
+    private def eval_macro_array_block_call(
+      mname : String,
+      items : Array(MacroValue),
+      blk : Crystal::Block,
+      outer_scope : MacroScope,
+    ) : MacroValue
+      bvar0 = blk.args[0]?.try(&.name) || "it"
+      bvar1 = blk.args[1]?.try(&.name)
+      case mname
+      when "map"
+        acc_out = Array(MacroValue).new(items.size)
+        items.each_with_index do |it, idx|
+          bscope = MacroScope.new(outer_scope)
+          bscope[bvar0] = it
+          bscope[bvar1] = MacroValue.int_val(idx.to_i64) if bvar1
+          acc_out << eval_macro_node(blk.body, bscope)
+        end
+        MacroValue.array_val(acc_out)
+      when "select", "find_all"
+        acc_out = [] of MacroValue
+        items.each_with_index do |it, idx|
+          bscope = MacroScope.new(outer_scope)
+          bscope[bvar0] = it
+          bscope[bvar1] = MacroValue.int_val(idx.to_i64) if bvar1
+          acc_out << it if eval_macro_node(blk.body, bscope).truthy?
+        end
+        MacroValue.array_val(acc_out)
+      when "reject"
+        acc_out = [] of MacroValue
+        items.each_with_index do |it, idx|
+          bscope = MacroScope.new(outer_scope)
+          bscope[bvar0] = it
+          bscope[bvar1] = MacroValue.int_val(idx.to_i64) if bvar1
+          acc_out << it unless eval_macro_node(blk.body, bscope).truthy?
+        end
+        MacroValue.array_val(acc_out)
+      when "any?"
+        res = items.each_with_index.any? do |(it, idx)|
+          bscope = MacroScope.new(outer_scope)
+          bscope[bvar0] = it
+          bscope[bvar1] = MacroValue.int_val(idx.to_i64) if bvar1
+          eval_macro_node(blk.body, bscope).truthy?
+        end
+        MacroValue.bool_val(res)
+      when "all?"
+        res = items.each_with_index.all? do |(it, idx)|
+          bscope = MacroScope.new(outer_scope)
+          bscope[bvar0] = it
+          bscope[bvar1] = MacroValue.int_val(idx.to_i64) if bvar1
+          eval_macro_node(blk.body, bscope).truthy?
+        end
+        MacroValue.bool_val(res)
+      when "none?"
+        res = items.each_with_index.none? do |(it, idx)|
+          bscope = MacroScope.new(outer_scope)
+          bscope[bvar0] = it
+          bscope[bvar1] = MacroValue.int_val(idx.to_i64) if bvar1
+          eval_macro_node(blk.body, bscope).truthy?
+        end
+        MacroValue.bool_val(res)
+      when "find"
+        items.each_with_index do |it, idx|
+          bscope = MacroScope.new(outer_scope)
+          bscope[bvar0] = it
+          bscope[bvar1] = MacroValue.int_val(idx.to_i64) if bvar1
+          return it if eval_macro_node(blk.body, bscope).truthy?
+        end
+        MacroValue.nil_val
+      else
+        MacroValue.array_val(items)
+      end
+    end
+
+    private def eval_macro_ast_reflection(
+      raw_node : Crystal::ASTNode,
+      mname : String,
+      call : Crystal::Call,
+      scope : MacroScope,
+    ) : MacroValue?
+      node = raw_node
+      while node.is_a?(Crystal::Expressions) && node.expressions.size == 1 && node.keyword.paren?
+        node = node.expressions[0]
+      end
+
+      if mname == "expressions" && call.args.empty?
+        if node.is_a?(Crystal::Expressions)
+          return MacroValue.array_val(node.expressions.map { |e| MacroValue.from_ast(e).as(MacroValue) })
+        else
+          return MacroValue.array_val([MacroValue.from_ast(node)])
+        end
+      end
+
+      case node
+      when Crystal::Block
+        case mname
+        when "body"
+          return MacroValue.from_ast(node.body)
+        when "args"
+          return MacroValue.array_val(node.args.map { |a| MacroValue.id_val(a.name, a).as(MacroValue) })
+        end
+      when Crystal::Call
+        case mname
+        when "name"
+          return MacroValue.id_val(node.name)
+        when "obj", "receiver"
+          return node.obj ? MacroValue.from_ast(node.obj) : MacroValue.nil_val
+        when "args"
+          return MacroValue.array_val(node.args.map { |a| MacroValue.from_ast(a).as(MacroValue) })
+        when "named_args"
+          nlist = [] of MacroValue
+          if nas = node.named_args
+            nas.each do |na|
+              nlist << MacroValue.named_arg_val(na.name, MacroValue.from_ast(na.value))
+            end
+          end
+          return MacroValue.array_val(nlist)
+        when "block"
+          return node.block ? MacroValue.ast_val(node.block.not_nil!) : MacroValue.nil_val
+        end
+      when Crystal::Assign
+        case mname
+        when "target" then return MacroValue.from_ast(node.target)
+        when "value"  then return MacroValue.from_ast(node.value)
+        end
+      when Crystal::TypeDeclaration
+        case mname
+        when "var"                   then return MacroValue.from_ast(node.var)
+        when "type", "declared_type" then return MacroValue.from_ast(node.declared_type)
+        when "value"                 then return node.value ? MacroValue.from_ast(node.value) : MacroValue.nil_val
+        end
+      when Crystal::Path
+        case mname
+        when "names"   then return MacroValue.array_val(node.names.map { |n| MacroValue.id_val(n).as(MacroValue) })
+        when "global?" then return MacroValue.bool_val(node.global?)
+        end
+      when Crystal::Var
+        return MacroValue.id_val(node.name) if mname == "name"
+      when Crystal::InstanceVar
+        return MacroValue.id_val(node.name) if mname == "name"
+      end
+      nil
+    end
+
+    private def eval_macro_text_method(
+      recv : MacroValue,
+      mname : String,
+      call : Crystal::Call,
+      scope : MacroScope,
+    ) : MacroValue?
+      s = recv.to_raw_s
+      keep_id = (recv.kind == MacroValue::Kind::IdVal)
+      wrap_text = ->(res : String) : MacroValue {
+        keep_id ? MacroValue.id_val(res) : MacroValue.string_val(res)
+      }
+
+      case mname
+      when "upcase"
+        return wrap_text.call(s.upcase) if call.args.empty?
+      when "downcase"
+        return wrap_text.call(s.downcase) if call.args.empty?
+      when "camelcase"
+        return wrap_text.call(s.camelcase) if call.args.empty?
+      when "underscore"
+        return wrap_text.call(s.underscore) if call.args.empty?
+      when "strip"
+        return wrap_text.call(s.strip) if call.args.empty?
+      when "chomp"
+        return wrap_text.call(s.chomp) if call.args.empty?
+      when "size", "bytesize", "length"
+        return MacroValue.int_val(s.size.to_i64) if call.args.empty?
+      when "empty?"
+        return MacroValue.bool_val(s.empty?) if call.args.empty?
+      when "starts_with?"
+        if call.args.size == 1
+          return MacroValue.bool_val(s.starts_with?(eval_macro_node(call.args[0], scope).to_raw_s))
+        end
+      when "ends_with?"
+        if call.args.size == 1
+          return MacroValue.bool_val(s.ends_with?(eval_macro_node(call.args[0], scope).to_raw_s))
+        end
+      when "includes?"
+        if call.args.size == 1
+          return MacroValue.bool_val(s.includes?(eval_macro_node(call.args[0], scope).to_raw_s))
+        end
+      when "split"
+        sep = call.args.first? ? eval_macro_node(call.args[0], scope).to_raw_s : " "
+        return MacroValue.array_val(s.split(sep).map { |p| MacroValue.string_val(p).as(MacroValue) })
+      when "tr"
+        if call.args.size == 2
+          a = eval_macro_node(call.args[0], scope).to_raw_s
+          b = eval_macro_node(call.args[1], scope).to_raw_s
+          return wrap_text.call(s.tr(a, b))
+        end
+      when "gsub"
+        if call.args.size == 2
+          a0 = call.args[0]
+          rep = eval_macro_node(call.args[1], scope).to_raw_s
+          if a0.is_a?(Crystal::RegexLiteral) && a0.value.is_a?(Crystal::StringLiteral)
+            rx = Regex.new(a0.value.as(Crystal::StringLiteral).value)
+            return wrap_text.call(s.gsub(rx, rep))
+          else
+            pat = eval_macro_node(a0, scope).to_raw_s
+            return wrap_text.call(s.gsub(pat, rep))
+          end
+        end
+      when "+"
+        if call.args.size == 1
+          rhs = eval_macro_node(call.args[0], scope)
+          return wrap_text.call(s + rhs.to_raw_s)
+        end
+      end
+      nil
+    end
+
+    private def eval_macro_binary_op(op : String, lhs : MacroValue, rhs : MacroValue) : MacroValue
+      if op == "+" && (lhs.kind == MacroValue::Kind::StringVal || rhs.kind == MacroValue::Kind::StringVal)
+        return MacroValue.string_val(lhs.to_raw_s + rhs.to_raw_s)
+      end
+      if op == "+" && lhs.kind == MacroValue::Kind::IdVal
+        return MacroValue.id_val(lhs.to_raw_s + rhs.to_raw_s)
+      end
+      if op == "+" && lhs.kind == MacroValue::Kind::ArrayVal && rhs.kind == MacroValue::Kind::ArrayVal
+        return MacroValue.array_val(lhs.array_items + rhs.array_items)
+      end
+
+      li = lhs.to_i64?(@constant_literals)
+      ri = rhs.to_i64?(@constant_literals)
+      if li && ri
+        return case op
+        when "+"       then MacroValue.int_val(li + ri)
+        when "-"       then MacroValue.int_val(li - ri)
+        when "*"       then MacroValue.int_val(li * ri)
+        when "/", "//" then ri != 0 ? MacroValue.int_val(li // ri) : MacroValue.int_val(0_i64)
+        when "%"       then ri != 0 ? MacroValue.int_val(li % ri) : MacroValue.int_val(0_i64)
+        when "<<"      then MacroValue.int_val(li << ri.to_i)
+        when ">>"      then MacroValue.int_val(li >> ri.to_i)
+        when "|"       then MacroValue.int_val(li | ri)
+        when "&"       then MacroValue.int_val(li & ri)
+        when "^"       then MacroValue.int_val(li ^ ri)
+        when "**"      then MacroValue.int_val(ri >= 0 ? (li ** ri) : 0_i64)
+        when "<"       then MacroValue.bool_val(li < ri)
+        when "<="      then MacroValue.bool_val(li <= ri)
+        when ">"       then MacroValue.bool_val(li > ri)
+        when ">="      then MacroValue.bool_val(li >= ri)
+        else                MacroValue.int_val(0_i64)
+        end
+      end
+
+      case op
+      when "<"  then MacroValue.bool_val(lhs.to_raw_s < rhs.to_raw_s)
+      when "<=" then MacroValue.bool_val(lhs.to_raw_s <= rhs.to_raw_s)
+      when ">"  then MacroValue.bool_val(lhs.to_raw_s > rhs.to_raw_s)
+      when ">=" then MacroValue.bool_val(lhs.to_raw_s >= rhs.to_raw_s)
+      else           MacroValue.id_val("#{lhs.to_code_s} #{op} #{rhs.to_code_s}")
+      end
     end
 
     # Expands `record Point, x : Int32, y : Int32 = 0 do ... end` into an immutable value `struct`
@@ -912,22 +2297,21 @@ module Citrine
 
     private def dump_macro_body(
       node : Crystal::ASTNode,
-      env : Hash(String, String),
+      scope : MacroScope,
       io : IO,
-      raw_env : Hash(String, String) = {} of String => String,
       fresh_vars : Hash(String, String)? = nil,
       hygiene_id : Int32 = 0,
     )
       case node
       when Crystal::Expressions
-        node.expressions.each { |child| dump_macro_body(child, env, io, raw_env, fresh_vars, hygiene_id) }
+        node.expressions.each { |child| dump_macro_body(child, scope, io, fresh_vars, hygiene_id) }
       when Crystal::MacroLiteral
         io << node.value
       when Crystal::MacroVar
         fv = fresh_vars || ({} of String => String)
         hid = hygiene_id > 0 ? hygiene_id : (@@hygiene_counter += 1)
         suffix = if exps = node.exps
-                   "_" + exps.map { |e| (env[e.to_s]? || e.to_s).gsub(/[^A-Za-z0-9_]/, "_") }.join("_")
+                   "_" + exps.map { |e| eval_macro_node(e, scope).to_raw_s.gsub(/[^A-Za-z0-9_]/, "_") }.join("_")
                  else
                    ""
                  end
@@ -936,41 +2320,24 @@ module Citrine
         io << mapped
       when Crystal::MacroExpression
         if exp = node.exp
-          key = exp.to_s
-          if exp.is_a?(Crystal::Call) && exp.obj.nil? && exp.name == "run"
-            io << invoke_compile_time_run(exp, env, raw_env, node)
-          elsif env.has_key?(key)
-            io << env[key]
-          elsif exp.is_a?(Crystal::Call) && exp.obj.is_a?(Crystal::Var) && exp.name == "name"
-            v = exp.obj.as(Crystal::Var).name
-            io << env["#{v}.name"]? || env[v]? || ""
-          elsif exp.is_a?(Crystal::Call) && exp.obj.is_a?(Crystal::Var) && exp.name == "type"
-            v = exp.obj.as(Crystal::Var).name
-            io << env["#{v}.type"]? || ""
-          elsif exp.is_a?(Crystal::Call) && exp.obj.is_a?(Crystal::Var) && exp.name == "id"
-            v = exp.obj.as(Crystal::Var).name
-            io << raw_env[v]? || env["#{v}.id"]? || env[v]? || ""
-          elsif exp.is_a?(Crystal::Call) && exp.obj.to_s == "@type" && exp.name == "name"
-            io << env["@type.name"]? || @current_type.try(&.name) || ""
-          elsif exp.is_a?(Crystal::Var) && env.has_key?(exp.name)
-            io << env[exp.name]
-          else
-            io << exp.to_s
+          val = eval_macro_node(exp, scope)
+          if node.output?
+            io << val.to_code_s
           end
         end
       when Crystal::MacroIf
-        if eval_macro_cond(node.cond, env)
-          dump_macro_body(node.then, env, io, raw_env, fresh_vars, hygiene_id)
+        if eval_macro_node(node.cond, scope).truthy?
+          dump_macro_body(node.then, scope, io, fresh_vars, hygiene_id)
         elsif node_else = node.else
-          dump_macro_body(node_else, env, io, raw_env, fresh_vars, hygiene_id)
+          dump_macro_body(node_else, scope, io, fresh_vars, hygiene_id)
         end
       when Crystal::MacroVerbatim
         dump_verbatim_body(node.exp, io)
       when Crystal::MacroFor
-        dump_macro_for(node, env, io, false, fresh_vars, hygiene_id)
+        dump_macro_for(node, scope, io, false, fresh_vars, hygiene_id)
       when Crystal::Var
-        if env.has_key?(node.name)
-          io << env[node.name]
+        if v = scope[node.name]?
+          io << v.to_code_s
         else
           io << node.to_s
         end

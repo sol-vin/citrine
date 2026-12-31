@@ -99,11 +99,19 @@ const BASIC_META = {
   '53_macros': { title: '53 · Macros', tier: '8 · Macros & Annotations', badge: 'macro & {% for %}', summary: 'Compile-time AST code generation using macro, {{ ... }}, and {% for %}.' },
   '54_macro_hooks_and_hygiene': { title: '54 · Macro Hooks & Hygiene', tier: '8 · Macros & Annotations', badge: 'inherited & %var', summary: 'Automatic macro inherited hooks and collision-free %temp fresh variables.' },
   '55_annotations': { title: '55 · Annotations', tier: '8 · Macros & Annotations', badge: '@[Annotation]', summary: 'Declaring custom annotation types and attaching @[...] metadata.' },
+  '56_macro_ivar_introspection': { title: '56 · Macro Ivar Introspection', tier: '8 · Macros & Annotations', badge: '@type.instance_vars', summary: 'Iterating @type.instance_vars for field names, static types, and default values.' },
+  '57_macro_method_introspection': { title: '57 · Macro Method Introspection', tier: '8 · Macros & Annotations', badge: '@type.methods', summary: 'Inspecting @type.methods signatures, typed arguments, return types, and visibility.' },
+  '58_annotated_fields_recovery': { title: '58 · Annotated Fields Recovery', tier: '8 · Macros & Annotations', badge: 'ivar.annotation', summary: 'Tagging instance variables with @[...] and recovering metadata in compile-time codecs.' },
+  '59_annotated_methods_recovery': { title: '59 · Annotated Methods & Stacks', tier: '8 · Macros & Annotations', badge: 'm.annotations', summary: 'Recovering primary and stacked @[...] method annotations via macro finished.' },
+  '60_macro_compile_time_accumulators': { title: '60 · Macro Accumulators & IDs', tier: '8 · Macros & Annotations', badge: '{% var = ... %}', summary: 'Compile-time macro variables, bitmask accumulation, and .id/.upcase/.camelcase transforms.' },
+  '61_nested_macro_block_dsl_peeling': { title: '61 · Nested Block AST Peeling', tier: '8 · Macros & Annotations', badge: 'block.body AST', summary: 'Peeling nested do ... end block ASTs (Expressions & Call) into flat compile-time tables.' },
+  '62_macro_rpc_service_generator': { title: '62 · Compile-Time @[RPC] Router', tier: '8 · Macros & Annotations', badge: '@[RPC] Codegen', summary: 'Synthesizing typed RPC client packet packers and a case server router from @[RPC] methods.' },
+  '63_operator_overloading_and_tilde_ast_dsl': { title: '63 · <<, >>, ~ Ops & AST Peeling', tier: '8 · Macros & Annotations', badge: 'def ~ / << / >>', summary: 'Overloading prefix ~ and infix <</>> operators plus peeling operator chains in macros.' },
   // Chapter 9 — Low-Level Primitives & Compile-Time Flags
-  '56_pointers_and_pointerof': { title: '56 · Pointers & pointerof', tier: '9 · Low-Level & Flags', badge: 'pointerof(var)', summary: 'Taking typed Pointer(T) addresses with pointerof and dereferencing .value.' },
-  '57_sizeof_alignof_offsetof': { title: '57 · sizeof, alignof & offsetof', tier: '9 · Low-Level & Flags', badge: 'sizeof / offsetof', summary: 'Static memory layout queries (sizeof, instance_sizeof, alignof, offsetof) & uninitialized.' },
-  '58_inline_assembly': { title: '58 · Inline MIPS R5900 Assembly', tier: '9 · Low-Level & Flags', badge: 'asm("...")', summary: 'Embedding raw PlayStation 2 MIPS R5900 instructions directly via asm.' },
-  '59_compile_time_flags': { title: '59 · Compile-Time Flags', tier: '9 · Low-Level & Flags', badge: 'flag?(:ps2)', summary: 'Architecture and build-profile conditional compilation via {% if flag?(...) %}.' },
+  '64_pointers_and_pointerof': { title: '64 · Pointers & pointerof', tier: '9 · Low-Level & Flags', badge: 'pointerof(var)', summary: 'Taking typed Pointer(T) addresses with pointerof and dereferencing .value.' },
+  '65_sizeof_alignof_offsetof': { title: '65 · sizeof, alignof & offsetof', tier: '9 · Low-Level & Flags', badge: 'sizeof / offsetof', summary: 'Static memory layout queries (sizeof, instance_sizeof, alignof, offsetof) & uninitialized.' },
+  '66_inline_assembly': { title: '66 · Inline MIPS R5900 Assembly', tier: '9 · Low-Level & Flags', badge: 'asm("...")', summary: 'Embedding raw PlayStation 2 MIPS R5900 instructions directly via asm.' },
+  '67_compile_time_flags': { title: '67 · Compile-Time Flags', tier: '9 · Low-Level & Flags', badge: 'flag?(:ps2)', summary: 'Architecture and build-profile conditional compilation via {% if flag?(...) %}.' },
 };
 
 // -----------------------------------------------------------------------------

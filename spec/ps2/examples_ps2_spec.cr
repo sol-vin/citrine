@@ -1,12 +1,12 @@
 require "../spec_helper"
 require "../../src/citrine/spec/ps2_spec"
 
-describe "Citrine PS2 Examples Suite (59 Basic Crystal 1.22 + 26 Advanced Showcases)" do
-  it "compiles and verifies ELF memory maps for all 59 Basic and 26 Advanced examples" do
+describe "Citrine PS2 Examples Suite (67 Basic Crystal 1.22 + 26 Advanced Showcases)" do
+  it "compiles and verifies ELF memory maps for all 67 Basic and 26 Advanced examples" do
     basic_dirs = Dir.children("examples/basic").select { |d| File.file?("examples/basic/#{d}/main.cr") }.sort
     adv_dirs = Dir.children("examples/advanced").select { |d| File.file?("examples/advanced/#{d}/main.cr") }.sort
 
-    basic_dirs.size.should eq(59)
+    basic_dirs.size.should eq(67)
     adv_dirs.size.should eq(26)
 
     basic_dirs.each do |dir_name|
@@ -47,9 +47,17 @@ describe "Citrine PS2 Examples Suite (59 Basic Crystal 1.22 + 26 Advanced Showca
     {"45_structs_value_semantics", "[45_structs_value_semantics] Struct original=100, copy=40"},
     {"51_exception_handling", "[51_exception_handling] Faulting call: RESCUED(Requested 512 > max 256) [ensure=true]"},
     {"54_macro_hooks_and_hygiene", "[54_macro_hooks_and_hygiene] Hygienic macro result: 64 (caller temp preserved=999)"},
-    {"57_sizeof_alignof_offsetof", "[57_sizeof_alignof_offsetof] Initialized raw_uv: u=128, v=256"},
-    {"58_inline_assembly", "[58_inline_assembly] MIPS R5900 $v0 result (19 + 23): 42"},
-    {"59_compile_time_flags", "[59_compile_time_flags] Active target flag branch: PS2_MIPS_R5900_32BIT_LE"},
+    {"56_macro_ivar_introspection", "[56_macro_ivar_introspection] After reset_defaults!: shield=100, heat=0"},
+    {"57_macro_method_introspection", "[57_macro_method_introspection] Public API: master_gain(base:Int32,boost:Int32)->Int32 | mute_all()->Bool"},
+    {"58_annotated_fields_recovery", "[58_annotated_fields_recovery] Encoded wire fields: slot0=150, slot1=-20"},
+    {"59_annotated_methods_recovery", "[59_annotated_methods_recovery] 'ping' alias -> 200"},
+    {"60_macro_compile_time_accumulators", "[60_macro_compile_time_accumulators] VIF_1|GIF_BUS=6, ALL=15"},
+    {"61_nested_macro_block_dsl_peeling", "[61_nested_macro_block_dsl_peeling] Total widget cost: 25"},
+    {"62_macro_rpc_service_generator", "[62_macro_rpc_service_generator] RPC packet 2: [32, 325, 3] -> 975"},
+    {"63_operator_overloading_and_tilde_ast_dsl", "[63_operator_overloading_and_tilde_ast_dsl] Peeled AST route: INVERT(spu_in) -> reverb_bus -> INVERT(line_out)"},
+    {"65_sizeof_alignof_offsetof", "[65_sizeof_alignof_offsetof] Initialized raw_uv: u=128, v=256"},
+    {"66_inline_assembly", "[66_inline_assembly] MIPS R5900 $v0 result (19 + 23): 42"},
+    {"67_compile_time_flags", "[67_compile_time_flags] Active target flag branch: PS2_MIPS_R5900_32BIT_LE"},
   ]
 
   basic_live_checks.each do |(dir_name, expected_puts)|

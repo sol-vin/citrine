@@ -363,7 +363,7 @@ module Citrine
       end
 
       recv_inferred = infer_expr_type(node.obj)
-      is_collection_push = (node.name == "<<") && (
+      is_collection_push = (node.name == "<<") && !user_type_defines_method?(node.obj, "<<") && (
         node.obj.is_a?(Crystal::ArrayLiteral) ||
         node.args.first?.is_a?(Crystal::StringLiteral) ||
         (recv_inferred.try { |rt| rt.starts_with?("Array") || rt.includes?("IO") || rt.includes?("Socket") } == true)
@@ -807,7 +807,7 @@ module Citrine
         instructions << Instruction.encode_abc(Opcode::Move, dest, obj_reg, 0_u8)
         allocator.free_temp(obj_reg)
         return dest
-      elsif node.name == "-" && node.obj && node.args.empty?
+      elsif node.name == "-" && node.obj && node.args.empty? && !user_type_defines_method?(node.obj, "-")
         inner_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
         if is_float_type?(recv_inferred)
           instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::Fneg.value, dest, inner_reg, 0_u8)
@@ -816,7 +816,7 @@ module Citrine
         end
         allocator.free_temp(inner_reg)
         return dest
-      elsif node.name == "+" && node.obj && node.args.empty?
+      elsif node.name == "+" && node.obj && node.args.empty? && !user_type_defines_method?(node.obj, "+")
         inner_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
         instructions << Instruction.encode_abc(Opcode::Move, dest, inner_reg, 0_u8)
         allocator.free_temp(inner_reg)
@@ -1024,7 +1024,7 @@ module Citrine
         allocator.free_temp(r0)
         allocator.free_temp(r1)
         return dest
-      elsif node.name == "~" && node.obj && node.args.empty?
+      elsif node.name == "~" && node.obj && node.args.empty? && !user_type_defines_method?(node.obj, "~")
         inner_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
         instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::Nor.value, dest, inner_reg, inner_reg)
         allocator.free_temp(inner_reg)
