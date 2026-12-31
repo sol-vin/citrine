@@ -135,11 +135,15 @@ module Citrine
       property bus : Bus
       property cursor : Int32
       @last_rand : Int32
+      @bag : Array(Int32)
+      @bag_pos : Int32
 
       def initialize(@bus : Bus = Bus::SFX)
         @clips = [] of Sound
         @cursor = 0
         @last_rand = -1
+        @bag = [] of Int32
+        @bag_pos = 0
       end
 
       def self.load(paths : Array(String), bus : Bus = Bus::SFX) : SoundGroup
@@ -192,16 +196,59 @@ module Citrine
         play(idx, volume, pitch)
       end
 
-      # Plays a pseudo-random clip (avoiding immediate back-to-back repeats when `size > 1`).
-      def play_random(volume : Number = 1.0, pitch : Number = 1.0) : Float32
+      # Selects the next clip index using a hardware-seeded Fisher-Yates shuffle bag
+      # so every clip plays once per cycle in random order without starvation or
+      # immediate back-to-back repeats across reshuffles.
+      def next_random_index : Int32
         n = @clips.size
-        return 0.0_f32 if n == 0
-        idx = (Citrine.rand & 0x7FFFFFFF) % n
-        if n > 1 && idx == @last_rand
-          idx = (idx + 1) % n
+        return -1 if n <= 0
+        return 0 if n == 1
+
+        if @bag.size != n || @bag_pos >= n
+          refill_shuffle_bag!(n)
         end
+
+        idx = @bag[@bag_pos]
+        @bag_pos += 1
         @last_rand = idx
+        idx
+      end
+
+      # Plays a clip using `#next_random_index` and returns its duration in seconds.
+      def play_random(volume : Number = 1.0, pitch : Number = 1.0) : Float32
+        idx = next_random_index
+        return 0.0_f32 if idx < 0
         play(idx, volume, pitch)
+      end
+
+      private def refill_shuffle_bag!(n : Int32) : Nil
+        if @bag.size != n
+          @bag.clear
+          i = 0
+          while i < n
+            @bag << i
+            i += 1
+          end
+        end
+
+        i = n - 1
+        while i > 0
+          j = (Citrine.rand & 0x7FFFFFFF) % (i + 1)
+          tmp = @bag[i]
+          @bag[i] = @bag[j]
+          @bag[j] = tmp
+          i -= 1
+        end
+
+        if @bag[0] == @last_rand
+          swap_i = 1 + ((Citrine.rand & 0x7FFFFFFF) % (n - 1))
+          tmp = @bag[0]
+          @bag[0] = @bag[swap_i]
+          @bag[swap_i] = tmp
+        end
+
+        @bag_pos = 0
+        nil
       end
 
       def stop_all : Nil

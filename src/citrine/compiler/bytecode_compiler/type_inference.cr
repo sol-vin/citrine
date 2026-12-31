@@ -678,6 +678,8 @@ module Citrine
         end
       elsif (obj_s.empty? || obj_s == "Citrine") && ["rtc_seed", "cpu_cycles", "cdvd_seek_entropy"].includes?(node.name)
         return "UInt32"
+      elsif (obj_s == "Citrine" || (obj_s.empty? && !@program_defs.has_key?("rand"))) && node.name == "rand" && node.args.size <= 2
+        return "Int32"
       elsif (obj_s.empty? || obj_s == "Citrine") && ["draw_tex_batch_3d", "overlay_load", "overlay_unload", "overlay_call", "overlay_step", "overlay_draw", "overlay_active_id", "overlay_code_bytes", "overlay_rodata_bytes", "overlay_shared_state", "system_metric", "register_overlay", "fs_size", "fs_read_chunk", "read_file_sectors", "spu_stereo_ring", "video_decode_cvf2", "set_video_mode", "get_video_mode", "video_mode", "get_fps"].includes?(node.name)
         return "Int32"
       elsif (obj_s.empty? || obj_s == "Citrine") && node.name == "sound_duration"

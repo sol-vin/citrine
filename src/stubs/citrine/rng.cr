@@ -265,6 +265,17 @@ module Citrine
     end
   end
 
+  # Module-level convenience method returning non-negative 31-bit hardware-seeded random integer.
+  def self.rand : Int32
+    (RNG::Secure.next_u32 & 0x7FFF_FFFF_u32).to_i32
+  end
+
+  # Module-level convenience method returning random integer in `[0, max)`.
+  def self.rand(max : Int32) : Int32
+    return 0 if max <= 1
+    RNG::Secure.next_int(0, max - 1)
+  end
+
   # Module-level convenience method returning random integer `[min, max]`.
   def self.rand(min : Int32, max : Int32) : Int32
     RNG::Secure.next_int(min, max)

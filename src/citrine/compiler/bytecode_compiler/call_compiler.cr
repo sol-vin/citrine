@@ -96,11 +96,25 @@ module Citrine
       end
 
       if obj_str.empty? || obj_str == "Citrine"
-        if node.name == "rtc_seed" && node.args.empty?
+        if (node.name == "rtc_seed" || (node.name == "rand" && (obj_str == "Citrine" || !@program_defs.has_key?("rand")))) && node.args.empty?
           z_reg = emit_int32_const_reg(0, allocator, instructions)
           res_reg = emit_native_call(NativeId::RtcSeed, [z_reg], allocator, instructions, dest)
           allocator.free_temp(z_reg)
+          if node.name == "rand"
+            mask_r = emit_int32_const_reg(0x7FFF_FFFF, allocator, instructions)
+            instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::And.value, res_reg, res_reg, mask_r)
+            allocator.free_temp(mask_r)
+          end
           return res_reg
+        elsif node.name == "rand" && node.args.size == 1 && (obj_str == "Citrine" || !@program_defs.has_key?("rand"))
+          max_r = compile_node(node.args[0], allocator, instructions, fn)
+          z_reg = emit_int32_const_reg(0, allocator, instructions)
+          seed_r = emit_native_call(NativeId::RtcSeed, [z_reg], allocator, instructions)
+          mask_r = emit_int32_const_reg(0x7FFF_FFFF, allocator, instructions)
+          instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::And.value, seed_r, seed_r, mask_r)
+          instructions << Instruction.encode_rrr(Opcode::DivMod, DivModSubOp::ModS32.value, dest, seed_r, max_r)
+          [max_r, z_reg, seed_r, mask_r].each { |r| allocator.free_temp(r) }
+          return dest
         elsif node.name == "overlay_load" && node.args.size == 1
           path_r = compile_node(node.args[0], allocator, instructions, fn)
           z_r = emit_int32_const_reg(0, allocator, instructions)
