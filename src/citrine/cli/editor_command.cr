@@ -1,5 +1,6 @@
 {% unless flag?(:wasm32) %}
   require "http/server"
+  require "../debugger/pcsx2_bridge"
 {% end %}
 require "json"
 require "uri"
@@ -54,6 +55,8 @@ module Citrine
           -p, --port <port>   HTTP port to bind (default: #{DEFAULT_PORT}; use 0 for OS auto-port)
           --host <host>       Host interface to bind (default: #{DEFAULT_HOST})
           --root <dir>        Explicit path to Citrine Web Studio static bundle (`dist/studio` or `web`)
+          --bios <file>       Explicit PS2 BIOS file to expose on loopback for the Play tab
+          --no-local-bios     Disable automatic local PCSX2 BIOS discovery on loopback
           --no-open           Do not automatically open the default web browser
           -h, --help          Show this help message
 
@@ -79,6 +82,8 @@ module Citrine
           port = DEFAULT_PORT
           open_browser = true
           explicit_studio_root : String? = nil
+          explicit_bios_path : String? = nil
+          no_local_bios = false
           target_arg : String? = nil
 
           i = 0
@@ -102,6 +107,11 @@ module Citrine
             when "--root"
               i += 1
               explicit_studio_root = args[i]? || abort("Error: --root requires a directory path.")
+            when "--bios"
+              i += 1
+              explicit_bios_path = args[i]? || abort("Error: --bios requires a PS2 BIOS file path.")
+            when "--no-local-bios"
+              no_local_bios = true
             when "--no-open"
               open_browser = false
             else
@@ -118,12 +128,14 @@ module Citrine
 
           studio_root = resolve_studio_root(explicit_studio_root)
           mounted = resolve_mounted_project(target_arg)
+          is_loopback = loopback_host?(host)
+          local_bios = resolve_local_bios(explicit_bios_path, no_local_bios, is_loopback)
 
           studio_root_norm = normalize_dir_prefix(studio_root)
 
           server = HTTP::Server.new do |ctx|
             apply_coi_headers(ctx.response)
-            handle_request(ctx, studio_root, studio_root_norm, mounted)
+            handle_request(ctx, studio_root, studio_root_norm, mounted, local_bios, is_loopback)
           end
 
           bound = server.bind_tcp(host, port)
@@ -141,6 +153,13 @@ module Citrine
             puts "  Game Mount:  #{mp.root_dir} (entry: #{mp.entry})"
           else
             puts "  Game Mount:  (none — serving all 24 SDK examples & browser workspace)"
+          end
+          if bp = local_bios
+            puts "  Local BIOS:  #{File.basename(bp)} (loopback Play tab ready)"
+          elsif !is_loopback
+            puts "  Local BIOS:  (disabled on non-loopback host #{host})"
+          else
+            puts "  Local BIOS:  (none found — user can drop BIOS in Play tab)"
           end
           puts "----------------------------------------------------------------"
           puts "  Press Ctrl+C to stop the local Citrine Web Studio server."
@@ -265,11 +284,41 @@ module Citrine
           )
         end
 
-        private def self.handle_request(
+        def self.loopback_host?(host : String) : Bool
+          clean = host.strip.downcase
+          clean == "127.0.0.1" || clean == "localhost" || clean == "::1" || clean == "[::1]"
+        end
+
+        private def self.loopback_remote?(ctx : HTTP::Server::Context) : Bool
+          addr = ctx.request.remote_address
+          return true unless addr
+          s = addr.to_s.downcase
+          s.starts_with?("127.0.0.1:") || s == "127.0.0.1" || s.starts_with?("[::1]:") || s == "::1"
+        end
+
+        private def self.resolve_local_bios(explicit_bios : String?, no_local_bios : Bool, is_loopback : Bool) : String?
+          return nil if no_local_bios
+          if exp = explicit_bios
+            full = File.expand_path(exp)
+            unless Debugger::Pcsx2Bridge.valid_ps2_bios_file?(full)
+              abort("Error: --bios file '#{full}' does not exist or is not a valid 4 MB PlayStation 2 BIOS.")
+            end
+            unless is_loopback
+              abort("Error: --bios cannot be served when --host is bound to a non-loopback address ('--host 127.0.0.1' required).")
+            end
+            return full
+          end
+          return nil unless is_loopback
+          Debugger::Pcsx2Bridge.new.find_bios_file
+        end
+
+        def self.handle_request(
           ctx : HTTP::Server::Context,
           studio_root : String,
           studio_root_norm : String,
           mounted : MountedProjectConfig?,
+          local_bios : String? = nil,
+          is_loopback : Bool = true,
         ) : Nil
           method = ctx.request.method
           raw_path = URI.decode(ctx.request.path)
@@ -292,6 +341,12 @@ module Citrine
             return
           when "/api/local-project/save"
             handle_local_project_save(ctx, mounted)
+            return
+          when "/api/local-bios/info"
+            serve_local_bios_info(ctx, local_bios, is_loopback)
+            return
+          when "/api/local-bios/data"
+            serve_local_bios_data(ctx, local_bios, is_loopback)
             return
           end
 
@@ -326,12 +381,107 @@ module Citrine
             return
           end
 
-          ctx.response.status_code = 200
-          ctx.response.content_type = mime_type_for(disk_path)
-          size = File.size(disk_path)
-          ctx.response.content_length = size
-          return if method == "HEAD"
+          serve_file_with_range(ctx, disk_path, method)
+        end
 
+        private def self.serve_local_bios_info(
+          ctx : HTTP::Server::Context,
+          local_bios : String?,
+          is_loopback : Bool,
+        ) : Nil
+          unless ctx.request.method == "GET"
+            respond_json(ctx, 405, {ok: false, error: "Method Not Allowed"})
+            return
+          end
+          unless is_loopback && loopback_remote?(ctx)
+            respond_json(ctx, 403, {ok: false, available: false, error: "Local BIOS discovery is restricted to loopback"})
+            return
+          end
+          if (bp = local_bios) && File.file?(bp)
+            respond_json(ctx, 200, {
+              ok:        true,
+              available: true,
+              filename:  File.basename(bp),
+              size:      File.size(bp),
+            })
+          else
+            respond_json(ctx, 200, {ok: true, available: false})
+          end
+        end
+
+        private def self.serve_local_bios_data(
+          ctx : HTTP::Server::Context,
+          local_bios : String?,
+          is_loopback : Bool,
+        ) : Nil
+          method = ctx.request.method
+          unless method == "GET" || method == "HEAD"
+            respond_json(ctx, 405, {ok: false, error: "Method Not Allowed"})
+            return
+          end
+          unless is_loopback && loopback_remote?(ctx)
+            respond_json(ctx, 403, {ok: false, error: "Local BIOS endpoint is restricted to loopback"})
+            return
+          end
+          unless (bp = local_bios) && File.file?(bp)
+            respond_json(ctx, 404, {ok: false, error: "No local PS2 BIOS available"})
+            return
+          end
+          ctx.response.headers["Cache-Control"] = "no-store"
+          serve_file_with_range(ctx, bp, method)
+        end
+
+        private def self.serve_file_with_range(ctx : HTTP::Server::Context, disk_path : String, method : String) : Nil
+          total_size = File.size(disk_path).to_i64
+          ctx.response.content_type = mime_type_for(disk_path)
+          ctx.response.headers["Accept-Ranges"] = "bytes"
+
+          if (range_hdr = ctx.request.headers["Range"]?) && range_hdr.starts_with?("bytes=") && total_size > 0
+            spec = range_hdr["bytes=".size..].split(',').first.strip
+            parts = spec.split('-', 2)
+            if parts.size == 2
+              start_pos : Int64? = nil
+              end_pos : Int64? = nil
+              if parts[0].empty?
+                if suffix = parts[1].to_i64?
+                  if suffix > 0
+                    start_pos = Math.max(0_i64, total_size - suffix)
+                    end_pos = total_size - 1
+                  end
+                end
+              else
+                if s = parts[0].to_i64?
+                  e = parts[1].empty? ? (total_size - 1) : parts[1].to_i64?
+                  if e && s >= 0 && e >= s && s < total_size
+                    start_pos = s
+                    end_pos = Math.min(e, total_size - 1)
+                  end
+                end
+              end
+
+              if (s = start_pos) && (e = end_pos)
+                len = e - s + 1
+                ctx.response.status_code = 206
+                ctx.response.headers["Content-Range"] = "bytes #{s}-#{e}/#{total_size}"
+                ctx.response.content_length = len
+                return if method == "HEAD"
+                File.open(disk_path, "rb") do |io|
+                  io.seek(s)
+                  IO.copy(io, ctx.response, len)
+                end
+                return
+              else
+                ctx.response.status_code = 416
+                ctx.response.headers["Content-Range"] = "bytes */#{total_size}"
+                ctx.response.content_length = 0
+                return
+              end
+            end
+          end
+
+          ctx.response.status_code = 200
+          ctx.response.content_length = total_size
+          return if method == "HEAD"
           File.open(disk_path, "rb") do |io|
             IO.copy(io, ctx.response)
           end

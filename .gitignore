@@ -23,6 +23,7 @@
 /c_src/lib/
 /dist/
 /web/wasm/
+/web/emulator/
 /web/media/
 /web/js/examples_catalog.generated.js
 /web/js/citrine_docs_catalog.generated.js

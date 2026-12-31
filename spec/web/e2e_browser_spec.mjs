@@ -313,8 +313,13 @@ async function main() {
     assert.equal(uiAudit.hasLegacyTopCc0, false, '+CC0 button must be moved out of top bar into Assets tab');
     assert.equal(uiAudit.hasLegacyTopExtras, false, '+Extras/+Moonrise button must be moved out of top bar into Assets tab');
     assert.equal(uiAudit.hasLegacyLeftExplorer, false, 'Left explorer sidebar must be removed from editor pane');
-    assert.deepEqual(uiAudit.rightTabs, ['files', 'assets', 'compile', 'iso', 'docs', 'load', 'terminal']);
-    console.log(`[1/11] PASS — Decluttered UI, offline FontAwesome 6 & 7 categorized tabs verified.`);
+    assert.deepEqual(uiAudit.rightTabs, ['files', 'assets', 'compile', 'iso', 'play', 'docs', 'load', 'terminal']);
+    assert.equal(
+      await cdp.evaluate('window.__citrineStudio.getEmulatorState().hostMounted'),
+      false,
+      'Emulator iframe must have 0 MB idle footprint until Play is activated'
+    );
+    console.log(`[1/14] PASS — Decluttered UI, offline FontAwesome 6, lazy Play tab & 8 categorized tabs verified.`);
 
     // 2. `Files` Tab (Hierarchical Collapsible Folder Tree & Left Editor Strict Filtering)
     await cdp.evaluate(
@@ -945,7 +950,85 @@ async function main() {
     assert.ok(blankAudit.totalColorConsts >= 150, `Expected >= 150 Color palette constants, got ${blankAudit.totalColorConsts}`);
     console.log(`[12/13] PASS — New Blank Project UI creation, BOOT.ELF compile, PS2 .ISO (${blankAudit.isoBytes} B / ${blankAudit.isoSectors} sectors) & ${blankAudit.totalColorConsts} Color constants verified.`);
 
-    // 13. `bin/citrine editor examples/advanced/08_crystal_vanguard_shmup` Local CLI Server Mount
+    // 12b. `Play` Tab — USB Xbox 360 Controller Auto-Detection & Mapping (XInput + Raw Linux xpad) + Live PS2 Boot
+    const usbUnitAudit = await cdp.evaluate(`(async () => {
+      const mod = await import('./js/emulator_studio.js');
+      const makeBtn = (pressed, value = pressed ? 1 : 0) => ({ pressed, touched: pressed, value });
+
+      // 1) W3C Standard XInput Xbox 360 USB Controller (045e:028e)
+      const xinputBtns = Array.from({ length: 17 }, () => makeBtn(false));
+      xinputBtns[0] = makeBtn(true);          // A -> Cross
+      xinputBtns[3] = makeBtn(true);          // Y -> Triangle
+      xinputBtns[4] = makeBtn(true);          // LB -> L1
+      xinputBtns[6] = makeBtn(true, 0.75);    // LT -> Analog L2 (0.75)
+      xinputBtns[9] = makeBtn(true);          // Start -> Start
+      xinputBtns[12] = makeBtn(true);         // D-Pad Up -> Up
+      const xinput360 = {
+        id: 'Xbox 360 Controller (XInput STANDARD GAMEPAD Vendor: 045e Product: 028e)',
+        index: 0,
+        connected: true,
+        mapping: 'standard',
+        buttons: xinputBtns,
+        axes: [-0.8, 0.6, 0.0, -0.9], // LLeft/LDown, RUp
+      };
+      const prof1 = mod.classifyUsbController(xinput360);
+      const out1 = new Float32Array(mod.PAD_INPUTS.length);
+      mod.mapUsbGamepadToDualShock2(xinput360, prof1, out1, null);
+      const map1 = Object.fromEntries(mod.PAD_INPUTS.map((n, i) => [n, Number(out1[i].toFixed(3))]));
+
+      // 2) Raw Linux xpad Non-Standard 8-Axis USB Xbox 360 Controller (045e-028e)
+      const rawBtns = Array.from({ length: 11 }, () => makeBtn(false));
+      rawBtns[1] = makeBtn(true); // B -> Circle
+      rawBtns[2] = makeBtn(true); // X -> Square
+      rawBtns[5] = makeBtn(true); // RB -> R1
+      rawBtns[6] = makeBtn(true); // Back -> Select
+      const raw360 = {
+        id: '045e-028e-Microsoft X-Box 360 pad',
+        index: 1,
+        connected: true,
+        mapping: '',
+        buttons: rawBtns,
+        axes: [0, 0, -1.0, 0, 0, 0.5, -1.0, 1.0], // LT=0, RT=0.75, Hat Left + Down
+      };
+      const prof2 = mod.classifyUsbController(raw360);
+      const out2 = new Float32Array(mod.PAD_INPUTS.length);
+      mod.mapUsbGamepadToDualShock2(raw360, prof2, out2, null);
+      const map2 = Object.fromEntries(mod.PAD_INPUTS.map((n, i) => [n, Number(out2[i].toFixed(3))]));
+
+      // Mock live navigator.getGamepads() in the browser to verify UI auto-detection badge
+      navigator.getGamepads = () => [xinput360, null, null, null];
+      window.dispatchEvent(new Event('gamepadconnected'));
+      await new Promise((r) => setTimeout(r, 60));
+      window.__citrineStudio.switchPanel('play');
+      const emuState = window.__citrineStudio.getEmulatorState();
+
+      return { prof1, map1, prof2, map2, controllers: emuState.controllers, padBadge: document.getElementById('emu-pad-badge')?.textContent };
+    })()`);
+
+    assert.equal(usbUnitAudit.prof1.kind, 'xbox360', 'XInput 045e:028e must classify as xbox360');
+    assert.equal(usbUnitAudit.map1.Cross, 1);
+    assert.equal(usbUnitAudit.map1.Triangle, 1);
+    assert.equal(usbUnitAudit.map1.L1, 1);
+    assert.ok(Math.abs(usbUnitAudit.map1.L2 - 0.75) < 0.02, `Expected analog L2 ~0.75, got ${usbUnitAudit.map1.L2}`);
+    assert.equal(usbUnitAudit.map1.Start, 1);
+    assert.equal(usbUnitAudit.map1.Up, 1);
+    assert.ok(usbUnitAudit.map1.LLeft > 0.7 && usbUnitAudit.map1.LDown > 0.5 && usbUnitAudit.map1.RUp > 0.85);
+
+    assert.equal(usbUnitAudit.prof2.kind, 'xbox360', 'Raw Linux xpad 045e-028e must classify as xbox360');
+    assert.equal(usbUnitAudit.prof2.layout, 'xbox360_xpad_raw');
+    assert.equal(usbUnitAudit.map2.Circle, 1);
+    assert.equal(usbUnitAudit.map2.Square, 1);
+    assert.equal(usbUnitAudit.map2.R1, 1);
+    assert.equal(usbUnitAudit.map2.Select, 1);
+    assert.ok(Math.abs(usbUnitAudit.map2.R2 - 0.75) < 0.02);
+    assert.equal(usbUnitAudit.map2.Left, 1);
+    assert.equal(usbUnitAudit.map2.Down, 1);
+
+    assert.equal(usbUnitAudit.padBadge, 'Xbox 360', 'Play toolbar must display Xbox 360 controller badge');
+    assert.ok(usbUnitAudit.controllers.some((c) => c.kind === 'xbox360' && c.port === 1));
+    console.log('[12b/14] PASS — USB Xbox 360 Controller auto-detection & mapping (Standard XInput + Raw Linux xpad) verified.');
+
+    // 13. `bin/citrine editor examples/advanced/08_crystal_vanguard_shmup` Local CLI Server Mount + Live TabStationToo PS2 Boot
     const editorSrv = await startCitrineEditorServer('examples/advanced/08_crystal_vanguard_shmup');
     if (editorSrv) {
       try {
@@ -960,12 +1043,95 @@ async function main() {
         await cdp.waitFor('window.__citrineStudio.getDocsState().gameTypesCount >= 1');
         await cdp.evaluate('window.__citrineStudio.compile()');
         await cdp.waitFor('!window.__citrineStudio.getState().busy && window.__citrineStudio.getState().lastCompileOk', 60000);
-        console.log('[13/13] PASS — `citrine editor` local server mount, Assets detection, Game Docs & BOOT.ELF compile verified.');
+        console.log('[13/14] PASS — `citrine editor` local server mount, Assets detection, Game Docs & BOOT.ELF compile verified.');
+
+        // 14. Live In-Browser PlayStation 2 Emulation via TabStationToo (`pcsx2-wasm`) when local BIOS + emulator bundle present
+        const hasEmuBundle = fs.existsSync(path.join(distStudioRoot, 'emulator', 'pcsx2-wasm.wasm'));
+        const biosReady = await cdp.evaluate(`(async () => {
+          const deadline = Date.now() + 8000;
+          while (Date.now() < deadline) {
+            if (window.__citrineStudio.getEmulatorState().biosLoaded) return true;
+            await new Promise((r) => setTimeout(r, 150));
+          }
+          return window.__citrineStudio.getEmulatorState().biosLoaded;
+        })()`);
+        if (hasEmuBundle && biosReady) {
+          await cdp.evaluate(`(async () => {
+            await window.__citrineStudio.loadExample('basic/01_the_program');
+          })()`);
+          await cdp.waitFor('window.__citrineStudio.getState().exampleId === "basic/01_the_program"', 15000);
+
+          // Mock Xbox 360 USB controller holding Cross (A) & LT (Analog L2 = 0.8) while booting the mastered .ISO in pcsx2-wasm!
+          await cdp.evaluate(`(() => {
+            const mk = (p, v = p ? 1 : 0) => ({ pressed: p, touched: p, value: v });
+            const btns = Array.from({ length: 17 }, () => mk(false));
+            btns[0] = mk(true);       // Xbox 360 A -> PS2 Cross
+            btns[6] = mk(true, 0.8);  // Xbox 360 LT -> PS2 Analog L2
+            navigator.getGamepads = () => [{
+              id: 'Xbox 360 Controller (XInput STANDARD GAMEPAD Vendor: 045e Product: 028e)',
+              index: 0,
+              connected: true,
+              mapping: 'standard',
+              buttons: btns,
+              axes: [0, 0, 0, 0],
+            }, null, null, null];
+            window.dispatchEvent(new Event('gamepadconnected'));
+          })()`);
+
+          await cdp.evaluate('void window.__citrineStudio.playIso()');
+          await cdp.waitFor(
+            'window.__citrineStudio.getEmulatorState().hostReady === true && window.__citrineStudio.getEmulatorState().vmState === 2 && window.__citrineStudio.getEmulatorState().vsync >= 20',
+            60000
+          );
+          const liveBootAudit = await cdp.evaluate(`(async () => {
+            const deadline = Date.now() + 14000;
+            while (Date.now() < deadline) {
+              const st = window.__citrineStudio.getEmulatorState();
+              if (st.citrineTelemetry && st.citrineTelemetry.active && st.vsync >= 45) break;
+              await new Promise((r) => setTimeout(r, 250));
+            }
+            const padSnap = await window.__citrineStudio.inspectEmulatorPadState(0);
+            return {
+              emu: window.__citrineStudio.getEmulatorState(),
+              padSnap: padSnap && padSnap.pad ? padSnap.pad : null,
+            };
+          })()`);
+          assert.equal(liveBootAudit.emu.vmState, 2, 'TabStationToo pcsx2-wasm must reach RUNNING state (2)');
+          assert.ok(liveBootAudit.emu.vsync >= 20, `Expected >= 20 emulated vsyncs, got ${liveBootAudit.emu.vsync}`);
+          if (liveBootAudit.padSnap) {
+            assert.ok(liveBootAudit.padSnap.Cross >= 200, `Expected Xbox 360 A -> PS2 Cross >= 200 in pcsx2-wasm, got ${liveBootAudit.padSnap.Cross}`);
+            assert.ok(liveBootAudit.padSnap.L2 >= 180, `Expected Xbox 360 LT -> PS2 L2 >= 180 in pcsx2-wasm, got ${liveBootAudit.padSnap.L2}`);
+          }
+
+          // Verify warm multi-boot edit -> compile -> hot-reboot loop in-place!
+          await cdp.evaluate(`(() => {
+            const prev = window.__citrineStudio.getEditorCode();
+            window.__citrineStudio.setEditorCode('puts "CITRINE_HOT_REBOOT_VERIFIED"\\n' + prev);
+          })()`);
+          await cdp.evaluate('void window.__citrineStudio.playIso()');
+          await cdp.waitFor(
+            'window.__citrineStudio.getEmulatorState().gameLogs.some((l) => l.includes("CITRINE_HOT_REBOOT_VERIFIED"))',
+            45000
+          );
+
+          await cdp.saveScreenshot('ui_14_tabstationtoo_ps2_running.png');
+          await cdp.evaluate('window.__citrineStudio.unloadEmulator()');
+          assert.equal(
+            await cdp.evaluate('window.__citrineStudio.getEmulatorState().hostMounted'),
+            false,
+            'unloadEmulator() must cleanly unmount iframe and free 512 MB SAB'
+          );
+          console.log(
+            `[14/14] PASS — Live TabStationToo PS2 .ISO boot + warm hot-reboot (${liveBootAudit.emu.vsync} vsyncs, ${liveBootAudit.emu.displayPath}, Citrine SPRAM=${Boolean(liveBootAudit.emu.citrineTelemetry?.active)}, Xbox 360 Cross=${liveBootAudit.padSnap?.Cross}, L2=${liveBootAudit.padSnap?.L2}) verified!`
+          );
+        } else {
+          console.log(`[14/14] SKIP — Live PS2 boot skipped (hasEmuBundle=${hasEmuBundle}, biosReady=${biosReady}).`);
+        }
       } finally {
         try { editorSrv.proc.kill('SIGKILL'); } catch (_) {}
       }
     } else {
-      console.log('[13/13] SKIP — Host bin/citrine binary not present in this WASM-only runner.');
+      console.log('[13/14] SKIP — Host bin/citrine binary not present in this WASM-only runner.');
     }
 
     assert.equal(cdp.pageExceptions.length, 0, `Uncaught page exceptions: ${JSON.stringify(cdp.pageExceptions)}`);

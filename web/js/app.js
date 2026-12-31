@@ -87,6 +87,7 @@ import { AssetWorkbenchController } from './workbench.js';
 import { IsoStudioController } from './iso_studio.js';
 import { HardwareInspectorController } from './inspector.js';
 import { DocsViewerController } from './docs_viewer.js';
+import { EmulatorStudioController } from './emulator_studio.js';
 import {
   citrineCrystalLang,
   getLanguageExtensionForPath,
@@ -114,6 +115,7 @@ const RIGHT_PANEL_META = {
   assets: { icon: 'fa-solid fa-cubes', title: 'ASSETS // Game Media & Converters' },
   compile: { icon: 'fa-solid fa-microchip', title: 'COMPILE // BOOT.ELF & R5900 Inspector' },
   iso: { icon: 'fa-solid fa-compact-disc', title: 'DISC & ISO // Optical Layout' },
+  play: { icon: 'fa-solid fa-tv', title: 'PLAY // PlayStation 2 Emulator (TabStationToo)' },
   docs: { icon: 'fa-solid fa-book', title: 'DOCS // Game & Citrine SDK' },
   load: { icon: 'fa-solid fa-folder-open', title: 'LOAD // Examples, GitHub & .ZIP' },
   terminal: { icon: 'fa-solid fa-terminal', title: 'TERMINAL // Citrine CLI & Opal TUI' },
@@ -180,6 +182,7 @@ const state = {
 const el = {
   activeProjectPill: document.getElementById('active-project-pill'),
   projectTitleBanner: document.getElementById('project-title-banner'),
+  btnPlayPs2: document.getElementById('btn-play-ps2'),
   btnBuildIso: document.getElementById('btn-build-iso'),
   btnExportZip: document.getElementById('btn-export-zip'),
   btnSaveLocal: document.getElementById('btn-save-local'),
@@ -216,6 +219,7 @@ const el = {
   panelAssets: document.getElementById('panel-assets'),
   panelCompile: document.getElementById('panel-compile'),
   panelIso: document.getElementById('panel-iso'),
+  panelPlay: document.getElementById('panel-play'),
   panelDocs: document.getElementById('panel-docs'),
   panelLoad: document.getElementById('panel-load'),
   panelTerminal: document.getElementById('panel-terminal'),
@@ -516,6 +520,13 @@ const editorView = new EditorView({
           key: 'Mod-Enter',
           run: () => {
             compileCurrentWorkspace();
+            return true;
+          },
+        },
+        {
+          key: 'Mod-Shift-r',
+          run: () => {
+            buildAndPlayIso();
             return true;
           },
         },
@@ -823,6 +834,7 @@ function switchRightPanel(panelName) {
   el.panelAssets.classList.toggle('hidden', normalized !== 'assets');
   el.panelCompile.classList.toggle('hidden', normalized !== 'compile');
   el.panelIso.classList.toggle('hidden', normalized !== 'iso');
+  if (el.panelPlay) el.panelPlay.classList.toggle('hidden', normalized !== 'play');
   el.panelDocs.classList.toggle('hidden', normalized !== 'docs');
   el.panelLoad.classList.toggle('hidden', normalized !== 'load');
   el.panelTerminal.classList.toggle('hidden', normalized !== 'terminal');
@@ -900,6 +912,7 @@ function getOptionalExtrasInfo() {
 
 const inspectorCtrl = new HardwareInspectorController(el.panelCompile, {
   compileAndInspect: (sym, cnt) => compileCurrentWorkspace(sym, cnt),
+  bootLastElf: () => quickBootCompiledElf(),
   getReleaseMode: () => Boolean(state.project && state.project.discConfig && state.project.discConfig.release),
   setReleaseMode: (val) => {
     if (!state.project) return;
@@ -987,7 +1000,17 @@ const isoStudioCtrl = new IsoStudioController(el.panelIso, {
   },
   buildIso: () => buildAndDownloadIso(false),
   downloadLastIso: () => downloadBuiltIsoNow(),
+  playLastIso: () => playExistingOrBuildIso(),
   getFocusIconClass: () => getRightFocusIconClass(),
+});
+
+const emulatorCtrl = new EmulatorStudioController(el.panelPlay, {
+  buildAndPlayIso: () => buildAndPlayIso(),
+  getFocusIconClass: () => getRightFocusIconClass(),
+  onEscapeFocus: () => {
+    try { editorView.focus(); } catch (_) {}
+  },
+  onStatus: (kind, text) => setStatusBadge(kind, text),
 });
 
 const docsCtrl = new DocsViewerController(el.panelDocs, {
@@ -2369,6 +2392,7 @@ async function compileCurrentWorkspace(disasmSymbol = 'main', disasmCount = 96) 
       release: Boolean(state.project.discConfig && state.project.discConfig.release),
       disasmSymbol,
       disasmCount,
+      includeElfBytes: true,
     });
 
     if (!res || !res.ok) {
@@ -2391,8 +2415,8 @@ async function compileCurrentWorkspace(disasmSymbol = 'main', disasmCount = 96) 
   }
 }
 
-async function buildAndDownloadIso(autoDownload = true) {
-  if (!state.project || state.busy) return;
+async function buildAndDownloadIso(autoDownload = true, staySilentSwitch = false) {
+  if (!state.project || state.busy) return null;
   state.busy = true;
   const entry = state.project.entry || 'main.cr';
   startBuildOperation(`Build PlayStation 2 .ISO (${state.project.name})`);
@@ -2418,13 +2442,15 @@ async function buildAndDownloadIso(autoDownload = true) {
       finishBuildOperation(false, errMsg);
       setStatusBadge('error', 'ISO Build Failed');
       xterm.writeln(`\r\n\x1b[31m[ISO Build Error] ${errMsg}\x1b[0m`);
-      return;
+      return null;
     }
 
     applyCompileDiagnostic(null);
     state.lastIsoResult = res;
     isoStudioCtrl.setBuildReport(res);
-    switchRightPanel('iso');
+    if (!staySilentSwitch) {
+      switchRightPanel('iso');
+    }
     const summary = `${res.media_type} .ISO (${formatBytes(res.iso_bytes)}, ${res.total_sectors} sectors)`;
     finishBuildOperation(true, summary);
     setStatusBadge('ready', `Built .ISO (${formatBytes(res.iso_bytes)})`);
@@ -2435,9 +2461,88 @@ async function buildAndDownloadIso(autoDownload = true) {
     if (autoDownload) {
       await downloadBuiltIsoNow();
     }
+    return res;
   } finally {
     state.busy = false;
     hideProgress();
+  }
+}
+
+async function resolveBuiltIsoFileOrBlob(res) {
+  if (!res || !res.ok) return null;
+  if (res.opfsIsoName) {
+    const opfsFile = await getOpfsBuildIsoFile(res.opfsIsoName);
+    if (opfsFile) return opfsFile;
+  }
+  if (res.isoBytes) {
+    return new Blob([res.isoBytes], { type: 'application/octet-stream' });
+  }
+  return null;
+}
+
+async function buildAndPlayIso() {
+  if (!state.project || state.busy) return false;
+  const res = await buildAndDownloadIso(false, true);
+  if (!res || !res.ok) return false;
+  const isoFile = await resolveBuiltIsoFileOrBlob(res);
+  if (!isoFile) {
+    setStatusBadge('error', 'Built .ISO file unavailable');
+    return false;
+  }
+  const cleanBase = (state.project.exampleId || state.project.name || 'citrine_ps2')
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  switchRightPanel('play');
+  try {
+    setStatusBadge('running', 'Booting PS2 Emulator…');
+    const booted = await emulatorCtrl.bootIsoFile(isoFile, `${cleanBase || 'citrine_ps2'}.iso`);
+    if (booted) setStatusBadge('ready', 'Running on PS2 (TabStationToo)');
+    return booted;
+  } catch (err) {
+    setStatusBadge('error', (err && err.message) || 'Emulator boot failed');
+    return false;
+  }
+}
+
+async function playExistingOrBuildIso() {
+  if (state.lastIsoResult && state.lastIsoResult.ok) {
+    const isoFile = await resolveBuiltIsoFileOrBlob(state.lastIsoResult);
+    if (isoFile) {
+      const cleanBase = (state.project.exampleId || state.project.name || 'citrine_ps2')
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, '_')
+        .replace(/^_+|_+$/g, '');
+      switchRightPanel('play');
+      try {
+        const booted = await emulatorCtrl.bootIsoFile(isoFile, `${cleanBase || 'citrine_ps2'}.iso`);
+        if (booted) setStatusBadge('ready', 'Running on PS2 (TabStationToo)');
+        return booted;
+      } catch (err) {
+        setStatusBadge('error', (err && err.message) || 'Emulator boot failed');
+        return false;
+      }
+    }
+  }
+  return await buildAndPlayIso();
+}
+
+async function quickBootCompiledElf() {
+  const rep = inspectorCtrl.lastReport;
+  if (!rep || !rep.ok || !rep.elfBytes) {
+    await compileCurrentWorkspace();
+  }
+  const readyRep = inspectorCtrl.lastReport;
+  if (!readyRep || !readyRep.ok || !readyRep.elfBytes) return false;
+  switchRightPanel('play');
+  try {
+    setStatusBadge('running', 'Booting BOOT.ELF on PS2…');
+    const booted = await emulatorCtrl.bootElfBytes(readyRep.elfBytes, 'BOOT.ELF');
+    if (booted) setStatusBadge('ready', 'Running BOOT.ELF on PS2');
+    return booted;
+  } catch (err) {
+    setStatusBadge('error', (err && err.message) || 'ELF boot failed');
+    return false;
   }
 }
 
@@ -2792,7 +2897,10 @@ function wireUiEvents() {
     setFocusMode(state.focusMode === 'right' ? 'none' : 'right');
   });
 
-  // Primary Actions: Build .ISO, Export .ZIP, Format, Save Local
+  // Primary Actions: Play PS2, Build .ISO, Export .ZIP, Format, Save Local
+  if (el.btnPlayPs2) {
+    el.btnPlayPs2.addEventListener('click', () => buildAndPlayIso());
+  }
   el.btnBuildIso.addEventListener('click', () => buildAndDownloadIso(true));
   el.btnFormat.addEventListener('click', () => formatCurrentEditorFile());
 
@@ -3110,8 +3218,13 @@ function wireUiEvents() {
     }
   });
 
-  // Escape dismisses stuck drag overlay, closes open modals, or exits Focus Mode
+  // Global Ctrl+Shift+R / Cmd+Shift+R triggers Play PS2 instead of browser hard-reload
   window.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'R' || e.key === 'r')) {
+      e.preventDefault();
+      buildAndPlayIso();
+      return;
+    }
     if (e.key === 'Escape') {
       if (dragActive || document.body.classList.contains('studio-drag-active')) {
         cancelDragOverlay();
@@ -3318,6 +3431,12 @@ window.__citrineStudio = {
     docsCtrl.setScope(scope, targetId);
   },
   refreshDocs: () => docsCtrl.refreshGameDocs(true),
+  playIso: () => buildAndPlayIso(),
+  bootElf: () => quickBootCompiledElf(),
+  getEmulatorState: () => emulatorCtrl.getAutomationState(),
+  loadEmulatorBiosBytes: (bytes, name = 'scph39001.bin') => emulatorCtrl.ingestUserBiosFile(bytes, name),
+  inspectEmulatorPadState: (port = 0) => emulatorCtrl.callHost('test-pad-snapshot', { port }),
+  unloadEmulator: () => emulatorCtrl.unloadHost(),
   getDocsState: () => ({
     scope: docsCtrl.scope,
     selectedId: docsCtrl.selectedId,

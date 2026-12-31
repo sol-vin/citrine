@@ -36,24 +36,71 @@ module Citrine
       end
 
       def bios_installed? : Bool
-        home = Path.home
-        bios_dirs = [
-          "C:\\SolVinCache\\tools\\pcsx2\\bios",
-          home.join("Documents", "PCSX2", "bios").to_s,
-          "C:\\Program Files\\PCSX2\\bios",
-          home.join("AppData", "Roaming", "PCSX2", "bios").to_s,
-          File.expand_path("bios"),
-        ]
-        bios_dirs.any? do |dir|
-          next false unless Dir.exists?(dir)
-          Dir.children(dir).any? do |entry|
-            low = entry.downcase
-            (low.ends_with?(".bin") || low.ends_with?(".rom")) &&
-              File.size(File.join(dir, entry)) >= 1_048_576
-          rescue
-            false
+        !find_bios_file.nil?
+      end
+
+      def self.valid_ps2_bios_file?(path : String) : Bool
+        return false unless File.file?(path)
+        size = File.size(path)
+        return false if size < 4_194_304
+        scan_len = Math.min(size, 524_288_i64).to_i
+        buf = Bytes.new(scan_len)
+        read_n = File.open(path, "rb") { |f| f.read_fully?(buf) ? scan_len : f.read(buf) }
+        i = 0
+        while i + 32 <= read_n
+          if buf[i] == 0x52_u8 && buf[i + 1] == 0x45_u8 && buf[i + 2] == 0x53_u8 &&
+             buf[i + 3] == 0x45_u8 && buf[i + 4] == 0x54_u8 && buf[i + 5] == 0x00_u8 &&
+             buf[i + 16] == 0x52_u8 && buf[i + 17] == 0x4F_u8 && buf[i + 18] == 0x4D_u8 &&
+             buf[i + 19] == 0x44_u8 && buf[i + 20] == 0x49_u8 && buf[i + 21] == 0x52_u8
+            return true
           end
+          i += 16
         end
+        false
+      rescue
+        false
+      end
+
+      def find_bios_file : String?
+        {% if flag?(:wasm32) %}
+          return nil
+        {% else %}
+          if env_bios = ENV["PCSX2_BIOS_PATH"]?
+            return env_bios if Pcsx2Bridge.valid_ps2_bios_file?(env_bios)
+          end
+
+          home = Path.home
+          bios_dirs = [
+            "C:\\SolVinCache\\tools\\pcsx2\\bios",
+            home.join("Documents", "PCSX2", "bios").to_s,
+            "C:\\Program Files\\PCSX2\\bios",
+            home.join("AppData", "Roaming", "PCSX2", "bios").to_s,
+            home.join(".config", "PCSX2", "bios").to_s,
+            File.expand_path("bios"),
+          ]
+
+          preferred = ["scph39001.bin", "scph-39001_bios_v7_usa_160.bin", "scph-70012.bin", "scph-70004_bios_v12_pal_200.bin"]
+          candidates = [] of String
+
+          bios_dirs.each do |dir|
+            next unless Dir.exists?(dir)
+            entries = Dir.children(dir).sort
+            preferred.each do |pref|
+              if match = entries.find { |e| e.downcase == pref }
+                full = File.join(dir, match)
+                return full if Pcsx2Bridge.valid_ps2_bios_file?(full)
+              end
+            end
+            entries.each do |entry|
+              low = entry.downcase
+              next unless low.ends_with?(".bin") || low.ends_with?(".rom")
+              full = File.join(dir, entry)
+              candidates << full if Pcsx2Bridge.valid_ps2_bios_file?(full)
+            end
+          end
+
+          candidates.first?
+        {% end %}
       end
 
       def initialize

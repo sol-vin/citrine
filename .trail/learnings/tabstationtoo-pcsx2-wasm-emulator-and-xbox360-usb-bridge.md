@@ -1,0 +1,14 @@
+# TabStationToo (`pcsx2-wasm`) In-Browser PS2 Emulator & USB Xbox 360 Controller Bridge
+
+## Decided
+- **GPL-3.0 / MIT Process Isolation**: Host `TabStationToo` (`pcsx2-wasm`, GPL-3.0) inside a lazy-mounted same-origin `<iframe src="./emulator/host.html" allow="gamepad; autoplay; fullscreen; hid">` staged into `web/emulator/` (`dist/studio/emulator/`) from the standalone GPL-3.0 companion repository `Z:\tabstationtoo`, communicating with Citrine Web Studio (`web/js/emulator_studio.js`, MIT) strictly over `window.postMessage` IPC. This preserves 0 MB RAM / 0 B network idle overhead until `Play` is opened and allows `unloadHost()` to immediately reclaim the 512 MB `SharedArrayBuffer` and 13 pthread workers.
+- **Cross-Frame USB & Xbox 360 Controller Polling (`045e:028e`)**: Poll `navigator.getGamepads()` in both `host.js` (direct 250 Hz polling when the emulator iframe has focus) and `emulator_studio.js` (forwarding `external-pad` deltas and proxying `vibrationActuator` dual-rumble when the parent CodeMirror editor has focus), supporting W3C Standard XInput, raw Linux `xpad` 8-axis (`axes[2]`/`axes[5]` triggers + `axes[6..7]` D-Pad hat), and raw DirectInput 5-axis Xbox 360 layouts.
+- **Zero-Copy Live Citrine SPRAM Telemetry**: Export read-only `pcsx2web_ee_ram()` (`eeMem->Main`) and `pcsx2web_ee_scratch()` (`eeMem->Scratch`) from `pcsx2-wasm/Main.cpp` so `host.js` can read Citrine's `0xDEADBEEF` SPRAM telemetry window (`liveHeapBytes`, `gcCycles`, `scratchBytes`, `canariesOk`, and RDRAM `0x002BFF00` panic buffer) directly from `SharedArrayBuffer`.
+- **Loopback-Only Local BIOS Auto-Discovery**: `citrine editor` exposes `/api/local-bios/{info,data}` (validated for `>= 4 MB` + `RESET`/`ROMDIR` signature) strictly when bound to loopback (`127.0.0.1` / `localhost` / `::1`) and returns `403 Forbidden` on non-loopback hosts.
+
+## Tried and ruled out
+- **Relying on CMake 3.31 / 4.0 `check_type_size` defaults for `3rdparty/libzip` under Emscripten 6.0.12**: Leaves `SIZEOF_OFF_T` undefined in `libzip/config.h` (`#error unsupported size of off_t`). Always pass `-DHAVE_SIZEOF_OFF_T=TRUE -DSIZEOF_OFF_T=8 -DHAVE_SIZEOF_SIZE_T=TRUE -DSIZEOF_SIZE_T=4` to `emcmake cmake`.
+- **Sending initial gamepad button state only once before `pcsx2web_boot_disc` reaches `WEB_STATE_RUNNING` (`2`)**: `Main.cpp`'s `RunVM()` calls `ClearInputQueues()` (zeroing `s_pad_slots` and draining `s_pad_queue`) right before entering `WEB_STATE_RUNNING`. Always reset `padSent` to `-1` and re-flush merged pad state on the transition into `vmState === 2`.
+
+## Watch out
+- **Never commit PS2 BIOS or `.ISO` images**: `web/emulator/` is gitignored in `Z:\citrine` and staged at build time by `scripts/build_web.ps1` / `scripts/build_web.sh`; user BIOS dumps live exclusively in browser IndexedDB (`citrine_ps2_bios_v1`) or loopback `/api/local-bios`.

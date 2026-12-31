@@ -61,7 +61,11 @@ export class IsoStudioController {
           </button>
           ${
             rep && rep.ok
-              ? `<button type="button" id="iso-btn-download" class="export-btn mini-btn icon-btn" title="Download ${escHtml(rep.media_type)} .ISO (${formatBytes(rep.iso_bytes)})">
+              ? `<button type="button" id="iso-btn-play" class="export-btn mini-btn mini-btn-accent icon-btn" title="Boot ${escHtml(rep.media_type)} .ISO directly inside the Play tab PS2 Emulator">
+                  <i class="fa-solid fa-play"></i>
+                  <span>Play .ISO</span>
+                </button>
+                <button type="button" id="iso-btn-download" class="export-btn mini-btn icon-btn" title="Download ${escHtml(rep.media_type)} .ISO (${formatBytes(rep.iso_bytes)})">
                   <i class="fa-solid fa-download"></i>
                   <span>Save .ISO</span>
                 </button>`
@@ -182,6 +186,9 @@ export class IsoStudioController {
 
     const btnBuild = this.mountEl.querySelector('#iso-btn-build');
     if (btnBuild) btnBuild.addEventListener('click', () => this.cb.buildIso());
+
+    const btnPlay = this.mountEl.querySelector('#iso-btn-play');
+    if (btnPlay && this.cb.playLastIso) btnPlay.addEventListener('click', () => this.cb.playLastIso());
 
     const btnDl = this.mountEl.querySelector('#iso-btn-download');
     if (btnDl) btnDl.addEventListener('click', () => this.cb.downloadLastIso());

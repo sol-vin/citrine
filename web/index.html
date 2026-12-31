@@ -74,7 +74,12 @@
             <span id="project-title-banner">01 · Hello PlayStation 2</span>
           </div>
 
-          <button id="btn-build-iso" class="export-btn export-btn-primary" type="button" title="Compile project &amp; export bootable PlayStation 2 .ISO disc (Ctrl+Shift+B)">
+          <button id="btn-play-ps2" class="export-btn export-btn-primary" type="button" title="Compile project, master PS2 .ISO &amp; play inside in-browser TabStationToo PS2 emulator (Ctrl+Shift+R)">
+            <i class="fa-solid fa-play"></i>
+            <span id="btn-play-label">Play PS2</span>
+          </button>
+
+          <button id="btn-build-iso" class="export-btn" type="button" title="Compile project &amp; export bootable PlayStation 2 .ISO disc (Ctrl+Shift+B)">
             <i class="fa-solid fa-compact-disc"></i>
             <span id="btn-iso-label">Build .ISO</span>
           </button>
@@ -137,7 +142,7 @@
         <footer class="pane-footer">
           <span id="cursor-pos">Ln 1, Col 1</span>
           <span id="entry-indicator" title="Entry file compiled into BOOT.ELF (change in Files tab)">Entry: main.cr</span>
-          <span class="shortcut-hint" title="Keyboard shortcuts">Ctrl+Enter: Compile • Ctrl+Shift+B: .ISO • Ctrl+Shift+F: Format</span>
+          <span class="shortcut-hint" title="Keyboard shortcuts">Ctrl+Enter: Compile • Ctrl+Shift+R: Play PS2 • Ctrl+Shift+B: .ISO • Ctrl+Shift+F: Format</span>
         </footer>
       </section>
 
@@ -174,6 +179,10 @@
             <button class="panel-tab" data-panel="iso" role="tab" type="button" title="Disc &amp; ISO — Configure CD/DVD optical layout, inspect LBA sectors &amp; download bootable PS2 .ISO (double-click to focus)">
               <i class="fa-solid fa-compact-disc"></i>
               <span>Disc &amp; ISO</span>
+            </button>
+            <button class="panel-tab" data-panel="play" role="tab" type="button" title="Play — Run &amp; debug your PlayStation 2 game in-browser via TabStationToo (pcsx2-wasm) with WebGPU, SPU2 audio &amp; USB Xbox 360 / Gamepad support (double-click to focus)">
+              <i class="fa-solid fa-tv"></i>
+              <span>Play</span>
             </button>
             <button class="panel-tab" data-panel="docs" role="tab" type="button" title="Docs — Live documentation for your active game &amp; Citrine PS2 SDK guides/API (double-click to focus)">
               <i class="fa-solid fa-book"></i>
@@ -212,7 +221,10 @@
         <!-- Tab 4: Disc & ISO (Clean Compact LBA Layout + DISC.TOC + PS2 .ISO Mastering) -->
         <div id="panel-iso" class="panel-body hidden"></div>
 
-        <!-- Tab 5: Docs (Responsive Narrow-Friendly Current Game Docs + Citrine SDK Guides & API) -->
+        <!-- Tab 5: Play (In-Browser PlayStation 2 Emulator via TabStationToo / pcsx2-wasm) -->
+        <div id="panel-play" class="panel-body hidden"></div>
+
+        <!-- Tab 6: Docs (Responsive Narrow-Friendly Current Game Docs + Citrine SDK Guides & API) -->
         <div id="panel-docs" class="panel-body hidden"></div>
 
         <!-- Tab 6: Load (Examples Catalog + Upload Project .ZIP + New Blank Project) -->

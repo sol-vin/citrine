@@ -314,13 +314,15 @@ export async function cleanResetAllBrowserStorage() {
     openDbInstance = null;
     dbPromise = null;
     if (typeof indexedDB !== 'undefined') {
-      await new Promise((resolve) => {
-        const delReq = indexedDB.deleteDatabase(DB_NAME);
-        const timer = setTimeout(resolve, 250);
-        delReq.onsuccess = () => { clearTimeout(timer); resolve(); };
-        delReq.onerror = () => { clearTimeout(timer); resolve(); };
-        delReq.onblocked = () => { clearTimeout(timer); resolve(); };
-      });
+      for (const dbName of [DB_NAME, 'citrine_ps2_bios_v1', 'citrine_ps2_memcards_v1']) {
+        await new Promise((resolve) => {
+          const delReq = indexedDB.deleteDatabase(dbName);
+          const timer = setTimeout(resolve, 250);
+          delReq.onsuccess = () => { clearTimeout(timer); resolve(); };
+          delReq.onerror = () => { clearTimeout(timer); resolve(); };
+          delReq.onblocked = () => { clearTimeout(timer); resolve(); };
+        });
+      }
     }
   } catch (_) {}
 

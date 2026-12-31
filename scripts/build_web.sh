@@ -221,6 +221,15 @@ node "${REPO_ROOT}/scripts/generate_web_catalog.mjs" "${WEB_DIR}"
 HOST_CRYSTAL="$(command -v crystal 2>/dev/null || echo "${CRYSTAL_BIN}")"
 "${HOST_CRYSTAL}" run "${REPO_ROOT}/scripts/generate_citrine_docs.cr" -- "${WEB_DIR}"
 
+PCSX2_WASM_SRC="${CITRINE_PCSX2_WASM_DIR:-${HOME}/.cache/citrine/pcsx2-wasm}"
+if [ -f "${PCSX2_WASM_SRC}/pcsx2-wasm.wasm" ] && [ -f "${PCSX2_WASM_SRC}/host.html" ]; then
+  rm -rf "${WEB_DIR}/emulator"
+  mkdir -p "${WEB_DIR}/emulator"
+  cp -R "${PCSX2_WASM_SRC}/"* "${WEB_DIR}/emulator/"
+else
+  echo "Warning: TabStationToo pcsx2-wasm bundle not found at ${PCSX2_WASM_SRC}; skipping web/emulator staging." >&2
+fi
+
 rm -rf "${DIST_DIR}"
 mkdir -p "${DIST_DIR}"
 cp -R "${WEB_DIR}/"* "${DIST_DIR}/"

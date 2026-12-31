@@ -467,6 +467,29 @@ Invoke-NativeChecked {
   & $HostCrystal run "$RepoRoot\scripts\generate_citrine_docs.cr" -- "$WebDir"
 } "generate_citrine_docs.cr failed"
 
+# 7b. Stage Standalone GPL-3.0 TabStationToo (`pcsx2-wasm`) Bundle into `web/emulator/`
+$Pcsx2CacheDir = if ($env:CITRINE_PCSX2_WASM_DIR) { $env:CITRINE_PCSX2_WASM_DIR } else { "C:\SolVinCache\tools\pcsx2-wasm" }
+$LocalTabStationDist = "Z:\tabstationtoo\dist\citrine-emulator"
+$WebEmulatorDir = Join-Path $WebDir "emulator"
+
+if ((Test-Path (Join-Path $LocalTabStationDist "pcsx2-wasm.wasm")) -and (Test-Path (Join-Path $LocalTabStationDist "host.html"))) {
+  $Pcsx2SourceDir = $LocalTabStationDist
+} elseif ((Test-Path (Join-Path $Pcsx2CacheDir "pcsx2-wasm.wasm")) -and (Test-Path (Join-Path $Pcsx2CacheDir "host.html"))) {
+  $Pcsx2SourceDir = $Pcsx2CacheDir
+} elseif (Test-Path "Z:\tabstationtoo\scripts\build_pcsx2_wasm.ps1") {
+  Write-Host "[CitrineWebBuild] Building TabStationToo pcsx2-wasm bundle from Z:\tabstationtoo..." -ForegroundColor Cyan
+  Invoke-NativeChecked {
+    powershell -ExecutionPolicy Bypass -File "Z:\tabstationtoo\scripts\build_pcsx2_wasm.ps1"
+  } "build_pcsx2_wasm.ps1 failed"
+  $Pcsx2SourceDir = $LocalTabStationDist
+} else {
+  throw "TabStationToo pcsx2-wasm bundle not found at $Pcsx2CacheDir or $LocalTabStationDist"
+}
+
+if (Test-Path $WebEmulatorDir) { Remove-Item -Recurse -Force $WebEmulatorDir }
+New-Item -ItemType Directory -Force -Path $WebEmulatorDir | Out-Null
+Copy-Item -Force -Recurse "$Pcsx2SourceDir\*" "$WebEmulatorDir\"
+
 # 8. Stage `dist/studio/` and package `dist/citrine-web.zip`
 if (Test-Path $DistDir) { Remove-Item -Recurse -Force $DistDir }
 New-Item -ItemType Directory -Force -Path $DistDir | Out-Null

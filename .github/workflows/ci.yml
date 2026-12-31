@@ -278,6 +278,9 @@ jobs:
           SDK_REPO=$(awk -F'"' '/sdk_release_repo:/ {print $2; exit}' crystal-toolchain.yml)
           SDK_TAG=$(awk -F'"' '/sdk_release_tag:/ {print $2; exit}' crystal-toolchain.yml)
           SDK_ASSET=$(awk -F'"' '/sdk_asset_name:/ {print $2; exit}' crystal-toolchain.yml)
+          EMU_REPO=$(awk -F'"' '/emulator_release_repo:/ {print $2; exit}' crystal-toolchain.yml)
+          EMU_TAG=$(awk -F'"' '/emulator_release_tag:/ {print $2; exit}' crystal-toolchain.yml)
+          EMU_ASSET=$(awk -F'"' '/emulator_asset_name:/ {print $2; exit}' crystal-toolchain.yml)
           CR_SHA=$(git ls-remote "https://github.com/${CR_REPO}.git" "refs/heads/${CR_REF}" | awk '{print $1}' | head -n 1)
           [ -z "$CR_SHA" ] && CR_SHA=$(git ls-remote "https://github.com/${CR_REPO}.git" "${CR_REF}" | awk '{print $1}' | head -n 1)
           echo "crystal_repo=${CR_REPO}" >> "$GITHUB_OUTPUT"
@@ -288,6 +291,9 @@ jobs:
           echo "sdk_repo=${SDK_REPO}" >> "$GITHUB_OUTPUT"
           echo "sdk_tag=${SDK_TAG}" >> "$GITHUB_OUTPUT"
           echo "sdk_asset=${SDK_ASSET}" >> "$GITHUB_OUTPUT"
+          echo "emu_repo=${EMU_REPO}" >> "$GITHUB_OUTPUT"
+          echo "emu_tag=${EMU_TAG}" >> "$GITHUB_OUTPUT"
+          echo "emu_asset=${EMU_ASSET}" >> "$GITHUB_OUTPUT"
 
       - name: Install Host LLVM 24 & System Build Dependencies
         id: llvm
@@ -335,6 +341,7 @@ jobs:
             ~/.cache/citrine/crystal-wasm
             ~/.cache/citrine/llvm-24-emscripten
             ~/.cache/citrine/wasm-deps
+            ~/.cache/citrine/pcsx2-wasm
             lib/libffmpeg/rsrc/wasm32-emscripten
           key: citrine-web-wasm-${{ runner.os }}-${{ steps.meta.outputs.emsdk_version }}-${{ steps.meta.outputs.crystal_sha }}-${{ hashFiles('shard.yml', 'shard.lock') }}
           restore-keys: |
@@ -376,6 +383,19 @@ jobs:
           echo "CRYSTAL_WASM_BIN=$CR_CACHE/crystal" >> "$GITHUB_ENV"
           echo "CRYSTAL_WASM_PATH=$CR_CACHE/src" >> "$GITHUB_ENV"
 
+          EMU_CACHE="$HOME/.cache/citrine/pcsx2-wasm"
+          if [ ! -f "$EMU_CACHE/pcsx2-wasm.wasm" ] || [ ! -f "$EMU_CACHE/host.html" ]; then
+            mkdir -p "$EMU_CACHE"
+            gh release download "${{ steps.meta.outputs.emu_tag }}" \
+              --repo "${{ steps.meta.outputs.emu_repo }}" \
+              --pattern "${{ steps.meta.outputs.emu_asset }}" \
+              --dir "$RUNNER_TEMP" --clobber
+            unzip -oq "$RUNNER_TEMP/${{ steps.meta.outputs.emu_asset }}" -d "$EMU_CACHE"
+          fi
+          test -f "$EMU_CACHE/pcsx2-wasm.wasm"
+          test -f "$EMU_CACHE/host.html"
+          echo "CITRINE_PCSX2_WASM_DIR=$EMU_CACHE" >> "$GITHUB_ENV"
+
       - name: Build Citrine Web Studio (dist/studio & dist/citrine-web.zip)
         shell: bash
         run: |
@@ -387,6 +407,8 @@ jobs:
           export CITRINE_LLVM_EMSCRIPTEN_BUILD="$HOME/.cache/citrine/llvm-24-emscripten"
           export CITRINE_WASM_DEPS="$HOME/.cache/citrine/wasm-deps/nothreads"
           bash ./scripts/build_web.sh
+          test -f dist/studio/emulator/pcsx2-wasm.wasm
+          test -f dist/studio/emulator/host.html
 
       - name: Run Zero-CLI Headless V8 WebAssembly Pipeline Spec
         run: node --expose-gc ./spec/web/wasm_studio_pipeline_spec.mjs

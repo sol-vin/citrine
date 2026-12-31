@@ -48,6 +48,14 @@ export class HardwareInspectorController {
             <i class="fa-solid fa-hammer"></i>
             <span>Compile .ELF</span>
           </button>
+          ${
+            rep && rep.ok
+              ? `<button type="button" id="btn-boot-elf" class="export-btn mini-btn mini-btn-accent icon-btn" title="Quick-boot compiled BOOT.ELF directly in the Play tab PS2 Emulator">
+                  <i class="fa-solid fa-play"></i>
+                  <span>Boot .ELF</span>
+                </button>`
+              : ''
+          }
           <label class="wb-chk" title="Enable release bytecode optimizations &amp; strip debug maps (--release)">
             <input type="checkbox" id="compile-chk-release" ${isRelease ? 'checked' : ''} />
             <span>Release</span>
@@ -221,6 +229,10 @@ export class HardwareInspectorController {
     const btnCompile = this.mountEl.querySelector('#btn-compile-elf');
     if (btnCompile) {
       btnCompile.addEventListener('click', () => this.cb.compileAndInspect(this.currentSymbol, this.currentCount));
+    }
+    const btnBootElf = this.mountEl.querySelector('#btn-boot-elf');
+    if (btnBootElf && this.cb.bootLastElf) {
+      btnBootElf.addEventListener('click', () => this.cb.bootLastElf());
     }
     const relChk = this.mountEl.querySelector('#compile-chk-release');
     if (relChk && this.cb.setReleaseMode) {
