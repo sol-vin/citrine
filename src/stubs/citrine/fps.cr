@@ -2,10 +2,10 @@
 # Modular engine abstraction - require "citrine/fps"
 
 require "../citrine"
-require "citrine/math"
-require "citrine/draw3d"
-require "citrine/collision3d"
-require "citrine/input/usb"
+require "./math"
+require "./draw3d"
+require "./collision3d"
+require "./input/usb"
 
 module Citrine
   module FPS
