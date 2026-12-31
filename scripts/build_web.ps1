@@ -490,23 +490,34 @@ if (Test-Path $WebEmulatorDir) { Remove-Item -Recurse -Force $WebEmulatorDir }
 New-Item -ItemType Directory -Force -Path $WebEmulatorDir | Out-Null
 Copy-Item -Force -Recurse "$Pcsx2SourceDir\*" "$WebEmulatorDir\"
 
-# Ensure Slot 1 8 MB PS2 Memory Card (`8,650,752` bytes with ECC = 0xFF) is pre-allocated in MEMFS before `pcsx2web_memcard`
+# Ensure Slot 1 8 MB PS2 Memory Card (`8,650,752` bytes with ECC = 0xFF) and Browser Local Timezone NVRAM are pre-allocated in MEMFS
 $HostJsPath = Join-Path $WebEmulatorDir "host.js"
 if (Test-Path $HostJsPath) {
-  $HostJsTxt = [System.IO.File]::ReadAllText($HostJsPath)
+  $HostJsTxt = [System.IO.File]::ReadAllText($HostJsPath).Replace("`r`n", "`n")
   if (-not $HostJsTxt.Contains("PS2_RAW_CARD_BYTES")) {
     $OldMcBlock = "      if (existing && existing.byteLength >= 8 * 1024 * 1024) {`n        M.FS.writeFile(``/memcards/`${MEMCARD_FILE}``, new Uint8Array(existing));`n      }`n    } catch (_) {}"
     $NewMcBlock = "      if (existing && existing.byteLength === 8650752) {`n        M.FS.writeFile(``/memcards/`${MEMCARD_FILE}``, new Uint8Array(existing));`n      } else {`n        const PS2_RAW_CARD_BYTES = 8650752;`n        M.FS.writeFile(``/memcards/`${MEMCARD_FILE}``, new Uint8Array(PS2_RAW_CARD_BYTES).fill(0xff));`n      }`n    } catch (_) {`n      M.FS.writeFile(``/memcards/`${MEMCARD_FILE}``, new Uint8Array(8650752).fill(0xff));`n    }"
-    $HostJsNorm = $HostJsTxt.Replace("`r`n", "`n")
-    if ($HostJsNorm.Contains($OldMcBlock)) {
-      $HostJsNorm = $HostJsNorm.Replace($OldMcBlock, $NewMcBlock)
-      $HostJsNorm = $HostJsNorm.Replace(
+    if ($HostJsTxt.Contains($OldMcBlock)) {
+      $HostJsTxt = $HostJsTxt.Replace($OldMcBlock, $NewMcBlock)
+      $HostJsTxt = $HostJsTxt.Replace(
         "          clearTimeout(memcardSyncTimer);`n          memcardSyncTimer = setTimeout(() => flushSlot1MemoryCard(), 1500);",
         "          if (!memcardSyncTimer) { memcardSyncTimer = setTimeout(() => { memcardSyncTimer = 0; flushSlot1MemoryCard(); }, 1500); }"
       )
-      [System.IO.File]::WriteAllText($HostJsPath, $HostJsNorm)
     }
   }
+  if (-not $HostJsTxt.Contains("writeHostTimezoneNvm")) {
+    $NvmHelper = "  function writeHostTimezoneNvm(fs, biosFilename) {`n    try {`n      const stem = String(biosFilename).replace(/\.[^.]+`$/, '');`n      const nvm = new Uint8Array(1024);`n      const ilink = [0x00, 0xac, 0xff, 0xff, 0xff, 0xff, 0xb9, 0x86, 0x00, 0x18];`n      nvm.set(ilink, 0x1c0);`n      nvm.set(ilink, 0x1e0);`n      const tzMin = (-new Date().getTimezoneOffset()) & 0x7ff;`n      for (const cfg1 of [0x300, 0x2b0]) {`n        nvm[cfg1 + 0x10] = 0x30;`n        nvm[cfg1 + 0x11] = 0x21;`n        nvm[cfg1 + 0x12] = (tzMin >> 8) & 0x07;`n        nvm[cfg1 + 0x13] = tzMin & 0xff;`n        nvm[cfg1 + 0x15] = 0x70;`n        nvm[cfg1 + 0x1f] = 0x41;`n      }`n      fs.writeFile(``/bios/`${stem}.nvm``, nvm);`n    } catch (_) {}`n  }`n`n  function installBiosBytes(bytes, rawName) {"
+    $HostJsTxt = $HostJsTxt.Replace("  function installBiosBytes(bytes, rawName) {", $NvmHelper)
+    $HostJsTxt = $HostJsTxt.Replace(
+      "      window.Module.FS.writeFile(``/bios/`${meta.filename}``, bytes);",
+      "      window.Module.FS.writeFile(``/bios/`${meta.filename}``, bytes);`n      writeHostTimezoneNvm(window.Module.FS, meta.filename);"
+    )
+    $HostJsTxt = $HostJsTxt.Replace(
+      "          M.FS.writeFile(``/bios/`${pendingBiosInstall.meta.filename}``, pendingBiosInstall.bytes);",
+      "          M.FS.writeFile(``/bios/`${pendingBiosInstall.meta.filename}``, pendingBiosInstall.bytes);`n          writeHostTimezoneNvm(M.FS, pendingBiosInstall.meta.filename);"
+    )
+  }
+  [System.IO.File]::WriteAllText($HostJsPath, $HostJsTxt)
 }
 
 # 8. Stage `dist/studio/` and package `dist/citrine-web.zip`

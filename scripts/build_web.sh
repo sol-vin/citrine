@@ -240,9 +240,21 @@ if [ -f "${PCSX2_WASM_SRC}/pcsx2-wasm.wasm" ] && [ -f "${PCSX2_WASM_SRC}/host.ht
             "          clearTimeout(memcardSyncTimer);\n          memcardSyncTimer = setTimeout(() => flushSlot1MemoryCard(), 1500);",
             "          if (!memcardSyncTimer) { memcardSyncTimer = setTimeout(() => { memcardSyncTimer = 0; flushSlot1MemoryCard(); }, 1500); }"
           );
-          fs.writeFileSync(p, txt);
         }
       }
+      if (!txt.includes("writeHostTimezoneNvm")) {
+        const nvmHelper = "  function writeHostTimezoneNvm(fs, biosFilename) {\n    try {\n      const stem = String(biosFilename).replace(/\\.[^.]+$/, \"\");\n      const nvm = new Uint8Array(1024);\n      const ilink = [0x00, 0xac, 0xff, 0xff, 0xff, 0xff, 0xb9, 0x86, 0x00, 0x18];\n      nvm.set(ilink, 0x1c0);\n      nvm.set(ilink, 0x1e0);\n      const tzMin = (-new Date().getTimezoneOffset()) & 0x7ff;\n      for (const cfg1 of [0x300, 0x2b0]) {\n        nvm[cfg1 + 0x10] = 0x30;\n        nvm[cfg1 + 0x11] = 0x21;\n        nvm[cfg1 + 0x12] = (tzMin >> 8) & 0x07;\n        nvm[cfg1 + 0x13] = tzMin & 0xff;\n        nvm[cfg1 + 0x15] = 0x70;\n        nvm[cfg1 + 0x1f] = 0x41;\n      }\n      fs.writeFile(`/bios/${stem}.nvm`, nvm);\n    } catch (_) {}\n  }\n\n  function installBiosBytes(bytes, rawName) {";
+        txt = txt.replace("  function installBiosBytes(bytes, rawName) {", nvmHelper);
+        txt = txt.replace(
+          "      window.Module.FS.writeFile(`/bios/${meta.filename}`, bytes);",
+          "      window.Module.FS.writeFile(`/bios/${meta.filename}`, bytes);\n      writeHostTimezoneNvm(window.Module.FS, meta.filename);"
+        );
+        txt = txt.replace(
+          "          M.FS.writeFile(`/bios/${pendingBiosInstall.meta.filename}`, pendingBiosInstall.bytes);",
+          "          M.FS.writeFile(`/bios/${pendingBiosInstall.meta.filename}`, pendingBiosInstall.bytes);\n          writeHostTimezoneNvm(M.FS, pendingBiosInstall.meta.filename);"
+        );
+      }
+      fs.writeFileSync(p, txt);
     ' "${WEB_DIR}/emulator/host.js"
   fi
 else

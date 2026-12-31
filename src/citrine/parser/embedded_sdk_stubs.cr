@@ -11,6 +11,7 @@ module Citrine
            "citrine/audio",
            "citrine/billboard3d",
            "citrine/camera",
+           "citrine/clock",
            "citrine/collections",
            "citrine/collision3d",
            "citrine/compute",

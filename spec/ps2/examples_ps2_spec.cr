@@ -1,13 +1,13 @@
 require "../spec_helper"
 require "../../src/citrine/spec/ps2_spec"
 
-describe "Citrine PS2 Examples Suite (67 Basic Crystal 1.22 + 26 Advanced Showcases)" do
-  it "compiles and verifies ELF memory maps for all 67 Basic and 26 Advanced examples" do
+describe "Citrine PS2 Examples Suite (67 Basic Crystal 1.22 + 27 Advanced Showcases)" do
+  it "compiles and verifies ELF memory maps for all 67 Basic and 27 Advanced examples" do
     basic_dirs = Dir.children("examples/basic").select { |d| File.file?("examples/basic/#{d}/main.cr") }.sort
     adv_dirs = Dir.children("examples/advanced").select { |d| File.file?("examples/advanced/#{d}/main.cr") }.sort
 
     basic_dirs.size.should eq(67)
-    adv_dirs.size.should eq(26)
+    adv_dirs.size.should eq(27)
 
     basic_dirs.each do |dir_name|
       tc = Citrine::Spec::Ps2TestCase.new("elf_audit_basic_#{dir_name}")
@@ -96,6 +96,7 @@ describe "Citrine PS2 Examples Suite (67 Basic Crystal 1.22 + 26 Advanced Showca
     {"12_draw2d_affine_creative_coding", "Advanced 12: Draw2D Affine Creative Coding"},
     {"13_vu1_shaders_and_gs_postfx", "Advanced 13: VU1 Shaders & GS Post-FX"},
     {"26_splitscreen_fps_arena", "Advanced 26: Split-Screen Multi-Controller FPS Arena"},
+    {"27_chronometer_clock_suite", "Advanced 27: PS2 Chronometer & Horology Suite"},
   ]
 
   advanced_live_checks.each do |(dir_name, label)|

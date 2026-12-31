@@ -306,7 +306,7 @@ async function main() {
       rightTabs: Array.from(document.querySelectorAll('#studio-panel-tabs .panel-tab')).map((b) => b.dataset.panel),
       faLoaded: document.fonts ? (document.fonts.status === 'loaded' || document.fonts.size > 0) : true
     }))()`);
-    assert.equal(uiAudit.state.examplesCount, 93);
+    assert.equal(uiAudit.state.examplesCount, 94);
     assert.ok(uiAudit.state.cc0Count >= 20);
     assert.equal(uiAudit.hasLegacyShare, false, 'Share button must be removed');
     assert.equal(uiAudit.hasLegacyProjectsDropdown, false, 'Multi-workspace dropdown must be removed');
@@ -425,14 +425,14 @@ async function main() {
     }))()`);
     assert.equal(modalBasicAudit.modal.category, 'basic');
     assert.equal(modalBasicAudit.modal.basicCount, 67);
-    assert.equal(modalBasicAudit.modal.advancedCount, 26);
+    assert.equal(modalBasicAudit.modal.advancedCount, 27);
     assert.equal(modalBasicAudit.modal.shownCardsCount, 67);
     assert.equal(modalBasicAudit.chapterHeaders.length, 9, `Expected 9 Crystal 1.22 Book chapters, got ${JSON.stringify(modalBasicAudit.chapterHeaders)}`);
     await cdp.saveScreenshot('ui_02b_examples_modal_basic.png');
 
     // Switch to `Advanced` tab inside `#examples-modal-overlay`
     await cdp.evaluate('document.getElementById("examples-tab-advanced").click()');
-    await cdp.waitFor('window.__citrineStudio.getExamplesModalState().category === "advanced" && window.__citrineStudio.getExamplesModalState().shownCardsCount === 26');
+    await cdp.waitFor('window.__citrineStudio.getExamplesModalState().category === "advanced" && window.__citrineStudio.getExamplesModalState().shownCardsCount === 27');
     const modalAdvGroups = await cdp.evaluate(
       'Array.from(document.querySelectorAll("#examples-modal-content .examples-chapter-head span:first-child")).map((el) => el.textContent.trim())'
     );
@@ -493,7 +493,7 @@ async function main() {
     const zipRestored = await cdp.evaluate('window.__citrineStudio.getProjectTextFile("src/custom_stage.cr")');
     assert.equal(zipRestored, 'STAGE_ID = 42\n');
     await cdp.evaluate('window.__citrineStudio.loadExample("basic/01_the_program")');
-    console.log('[3/13] PASS — `Load -> Open Example` sectioned modal (67 Basic + 26 Advanced), Moonrise asset isolation & `.ZIP` round-trip verified.');
+    console.log('[3/13] PASS — `Load -> Open Example` sectioned modal (67 Basic + 27 Advanced), Moonrise asset isolation & `.ZIP` round-trip verified.');
 
     // 4. `Assets` Tab (`CC0 Library` inside `Assets`, 3D Preview & Auto `CREDITS.txt`)
     await cdp.evaluate('window.__citrineStudio.switchPanel("assets")');

@@ -148,6 +148,7 @@ const ADVANCED_META = {
   '24_gl_3d_color_space_volume': { title: '24 · GL 3D Color-Space Volume', tier: 'Dynamic Overlays & 3D', badge: '3D Gouraud Sort', summary: 'Volumetric 3D RGB/HSV color lattice with per-vertex Gouraud shading & depth sort.' },
   '25_gl_3d_crystal_cathedral': { title: '25 · GL 3D Crystal Cathedral', tier: 'Dynamic Overlays & 3D', badge: 'Multi-Pass Glass', summary: 'Multi-pass stained-glass 3D cathedral showcasing translucent + additive GS compositing.' },
   '26_splitscreen_fps_arena': { title: '26 · Split-Screen 4P FPS Arena', tier: 'Games & Subsystems', badge: '4P Split + Procs', summary: 'Hardware GS scissored 1P/2P/3P/4P split-screen FPS arena with callback Procs & AI bots.' },
+  '27_chronometer_clock_suite': { title: '27 · PS2 Chronometer & Horology Suite', tier: 'Hardware & UI Tools', badge: 'Mechacon RTC + 6 Modes', summary: 'Live PS2 Mechacon system-time clock with Wall, VFD Digital, Polar, BCD Binary, 3D Sundial & Word/Flip modes.' },
 };
 
 const OVERLAY_SIBLING_FOLDERS = [

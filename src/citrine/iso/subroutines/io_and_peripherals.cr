@@ -438,14 +438,128 @@ module Citrine
         when "Citrine_UsbMouseQuery"
           emit_usb_mouse_query_body(emitter)
         when "Citrine_RtcSeed"
-          # A0 = force_refresh (0=use cached Mechacon RTC + live EE timers, !=0=re-query CIO.IRX CMD_READ_RTC) -> V0 = non-zero UInt32 seed
+          # A0 = mode:
+          #   0 = cached Mechacon RTC + live EE timers -> non-zero UInt32 RNG seed
+          #   1 = force re-query CIO.IRX CMD_READ_RTC + mix EE timers -> non-zero UInt32 RNG seed
+          #   2 = throttled Mechacon RTC read -> raw JST BCD date word (pad | day<<8 | mon<<16 | year<<24)
+          #   3 = throttled Mechacon RTC read -> raw JST BCD time word (stat | sec<<8 | min<<16 | hour<<24)
+          #   4 = PS2 EE BIOS OSD local timezone offset (minutes from UTC + 2048)
           emitter.addiu(SP, SP, -48)
           emitter.sw(RA, 44, SP)
           emitter.sw(S0, 40, SP)
           emitter.sw(S1, 36, SP)
+          emitter.sw(S2, 32, SP)
           emitter.lui(S0, PERIPH_UPPER)
+          emitter.move(S2, A0)
+
+          # Mode 4: PS2 BIOS GetOsdConfigParam (#75) + GetOsdConfigParam2 (#111) timezone offset + 2048
+          emitter.ori(T0, ZERO, 4)
+          emitter.bne(S2, T0, "rtcs_chk_clock")
+          emitter.nop
+          emitter.lw(V0, 0x0050, S0)
+          emitter.bnez(V0, "rtcs_epilogue")
+          emitter.nop
+          emitter.sw(ZERO, 0x004C, S0)
+          emitter.addiu(A0, S0, 0x004C)
+          emitter.ori(V1, ZERO, 75) # GetOsdConfigParam
+          emitter.syscall_inst
+          emitter.nop
+          emitter.lui(S0, PERIPH_UPPER)
+          emitter.lw(T0, 0x004C, S0)
+          emitter.sra(S1, T0, 21) # signed 11-bit timezoneOffset in minutes from GMT
+          emitter.sw(S1, 24, SP)
+          emitter.sw(ZERO, 0x004C, S0)
+          emitter.addiu(A0, S0, 0x004C)
+          emitter.ori(A1, ZERO, 4)
+          emitter.move(A2, ZERO)
+          emitter.ori(V1, ZERO, 111) # GetOsdConfigParam2
+          emitter.syscall_inst
+          emitter.nop
+          emitter.lui(S0, PERIPH_UPPER)
+          emitter.lw(S1, 24, SP)
+          emitter.lbu(T1, 0x004D, S0) # daylightSavings in bit 4 (0x10)
+          emitter.andi(T1, T1, 0x10)
+          emitter.beqz(T1, "rtcs_tz_nodst")
+          emitter.nop
+          emitter.addiu(S1, S1, 60)
+          emitter.label("rtcs_tz_nodst")
+          emitter.addiu(V0, S1, 2048)
+          emitter.sw(V0, 0x0050, S0)
+          emitter.j("rtcs_epilogue")
+          emitter.nop
+
+          # Modes 2 & 3: Throttled Mechacon sceCdRC BCD date (2) & time (3)
+          emitter.label("rtcs_chk_clock")
+          emitter.ori(T0, ZERO, 2)
+          emitter.beq(S2, T0, "rtcs_clock_poll")
+          emitter.nop
+          emitter.ori(T0, ZERO, 3)
+          emitter.beq(S2, T0, "rtcs_clock_poll")
+          emitter.nop
+          emitter.j("rtcs_seed_entry")
+          emitter.nop
+
+          emitter.label("rtcs_clock_poll")
+          emitter.lw(T1, 0x0048, S0) # last_rtc_frame | 0x80000000
+          emitter.beqz(T1, "rtcs_clock_refresh")
+          emitter.nop
+          emitter.lui(T0, 0x7000)
+          emitter.lw(T2, 0x0004, T0) # SPRAM_FRAME_COUNTER
+          emitter.li(T3, 0x7FFFFFFF_u32)
+          emitter.and_(T1, T1, T3)
+          emitter.subu(T4, T2, T1)
+          emitter.sltiu(T5, T4, 20) # reuse cached BCD snapshot for 20 frames (~0.33s)
+          emitter.bnez(T5, "rtcs_clock_return")
+          emitter.nop
+
+          emitter.label("rtcs_clock_refresh")
+          emitter.call("cio_ensure_cio")
+          emitter.beqz(V0, "rtcs_clock_return")
+          emitter.nop
+          emitter.addiu(T0, S0, 0x0600)
+          emitter.sw(ZERO, 0, T0)
+          emitter.sw(ZERO, 4, T0)
+          emitter.sw(ZERO, 8, T0)
+          emitter.sw(ZERO, 12, T0)
+          emitter.addiu(A0, S0, 0x0280) # cd_cio
+          emitter.ori(A1, ZERO, CitrineIoIrxBuilder::CMD_READ_RTC)
+          emitter.move(A2, T0)
+          emitter.ori(A3, ZERO, 32)
+          emitter.sw(T0, 16, SP)
+          emitter.ori(T1, ZERO, 32)
+          emitter.sw(T1, 20, SP)
+          emitter.call("cio_sif_call")
+          emitter.lw(T1, 0x0604, S0)
+          emitter.beqz(T1, "rtcs_clock_save_bcd")
+          emitter.nop
+          emitter.sw(T1, 0x003C, S0)
+          emitter.label("rtcs_clock_save_bcd")
+          emitter.lw(T2, 0x0608, S0)
+          emitter.sw(T2, 0x0040, S0) # raw BCD pad/day/month/year
+          emitter.lw(T3, 0x060C, S0)
+          emitter.sw(T3, 0x0044, S0) # raw BCD stat/sec/min/hour
+          emitter.lui(T0, 0x7000)
+          emitter.lw(T2, 0x0004, T0)
+          emitter.lui(T4, 0x8000)
+          emitter.or_(T2, T2, T4)
+          emitter.sw(T2, 0x0048, S0)
+
+          emitter.label("rtcs_clock_return")
+          emitter.ori(T0, ZERO, 2)
+          emitter.bne(S2, T0, "rtcs_clock_ret_time")
+          emitter.nop
+          emitter.lw(V0, 0x0040, S0)
+          emitter.j("rtcs_epilogue")
+          emitter.nop
+          emitter.label("rtcs_clock_ret_time")
+          emitter.lw(V0, 0x0044, S0)
+          emitter.j("rtcs_epilogue")
+          emitter.nop
+
+          # Modes 0 & 1: RNG entropy seed mixer
+          emitter.label("rtcs_seed_entry")
           emitter.lw(S1, 0x003C, S0) # cached IOP RTC base seed
-          emitter.bnez(A0, "rtcs_do_query")
+          emitter.bnez(S2, "rtcs_do_query")
           emitter.nop
           emitter.bnez(S1, "rtcs_mix_ee")
           emitter.nop
@@ -465,6 +579,10 @@ module Citrine
           emitter.ori(T1, ZERO, 32)
           emitter.sw(T1, 20, SP)
           emitter.call("cio_sif_call")
+          emitter.lw(T2, 0x0608, S0)
+          emitter.sw(T2, 0x0040, S0)
+          emitter.lw(T3, 0x060C, S0)
+          emitter.sw(T3, 0x0044, S0)
           emitter.lw(S1, 0x0604, S0)
           emitter.bnez(S1, "rtcs_store_base")
           emitter.nop
@@ -512,6 +630,8 @@ module Citrine
           emitter.li(V0, 0x748FEA9B_u32)
           emitter.label("rtcs_ret_ok")
           emitter.sw(V0, 0x00E0, T0)
+          emitter.label("rtcs_epilogue")
+          emitter.lw(S2, 32, SP)
           emitter.lw(S1, 36, SP)
           emitter.lw(S0, 40, SP)
           emitter.lw(RA, 44, SP)
