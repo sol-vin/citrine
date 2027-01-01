@@ -297,7 +297,6 @@ CITRINE_CC_EXPORT int citrine_cc_compile_mips_obj(
 
   std::string work_dir = working_dir ? working_dir : "";
   std::string src_path_str = source_path;
-  std::string eff_src_path = resolvePathIfRelative(src_path_str, work_dir);
   bool is_cpp = isCppPath(src_path_str);
 
   // 1. Build OverlayFileSystem = RealFileSystem/MEMFS + Freestanding PS2 Headers VFS
@@ -305,7 +304,10 @@ CITRINE_CC_EXPORT int citrine_cc_compile_mips_obj(
       llvm::vfs::createPhysicalFileSystem().release());
   if (!work_dir.empty()) {
     real_fs->setCurrentWorkingDirectory(work_dir);
+  } else if (auto cwd = real_fs->getCurrentWorkingDirectory()) {
+    work_dir = *cwd;
   }
+  std::string eff_src_path = resolvePathIfRelative(src_path_str, work_dir);
   auto overlay_fs = llvm::makeIntrusiveRefCnt<llvm::vfs::OverlayFileSystem>(real_fs);
   auto mem_fs = llvm::makeIntrusiveRefCnt<llvm::vfs::InMemoryFileSystem>();
   if (!work_dir.empty()) {

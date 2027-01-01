@@ -147,9 +147,9 @@ err_col = ctypes.c_int(0)
 diag_buf = ctypes.create_string_buffer(4096)
 
 rc = lib.citrine_cc_compile_mips_obj(
-    b"smoke.c",
+    b"/tmp/citrine_smoke.c",
     b"#include <math.h>\nfloat fma_smoke(float a, float b) { return sqrtf(a * a + b * b); }\n",
-    b"",
+    b"/tmp",
     b"-O2",
     ctypes.byref(obj_ptr),
     ctypes.byref(obj_len),
