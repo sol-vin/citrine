@@ -350,6 +350,7 @@ module Citrine
     C_MEM_LOAD          = -6 # [op, base_ptr, byte_offset, load_mode] -> value
     C_MEM_STORE         = -7 # [op, base_ptr, byte_offset, val, store_mode] -> val
     EXTERN_VAR_ADDR     = -8 # [op, ext_idx] -> 32-bit address of linked C global
+    C_MEM_COPY          = -9 # [op, dst_ptr, src_ptr, byte_count] -> dst_ptr via cshim_memcpy
 
     # `C_MEM_LOAD` modes (`byte_offset` + alignment/sign semantics)
     LOAD_U8          = 0

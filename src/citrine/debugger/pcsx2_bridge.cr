@@ -744,7 +744,7 @@ module Citrine
           end
         elsif line.includes?("Instruction Watchdog Timeout")
           @last_panic_message = line
-        elsif line.includes?("Unhandled Exception") || line.includes?("TLB Miss") || line.includes?("Bus Error")
+        elsif line.includes?("Unhandled Exception") || line.includes?("TLB Miss") || line.includes?("Bus Error") || line.includes?("Address Error") || line.includes?("Unknown R5900")
           @last_panic_message = line
         end
       end

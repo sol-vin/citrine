@@ -121,6 +121,17 @@ module Citrine
           emit_c_mem_load_op(dst, base + 1, emitter)
         when CAbiDispatchOp::C_MEM_STORE
           emit_c_mem_store_op(dst, base + 1, emitter)
+        when CAbiDispatchOp::C_MEM_COPY
+          load_vreg((base + 1).to_u8, A0, emitter)
+          load_vreg((base + 2).to_u8, A1, emitter)
+          if known_len = @bb_known_ints[(base + 3).to_u8]?
+            emitter.li(A2, known_len)
+          else
+            load_vreg((base + 3).to_u8, A2, emitter)
+          end
+          invalidate_vreg_cache!
+          emitter.call("cshim_memcpy")
+          store_vreg(dst.to_u8, V0, emitter)
         else
           store_vreg_zero(dst.to_u8, emitter)
         end

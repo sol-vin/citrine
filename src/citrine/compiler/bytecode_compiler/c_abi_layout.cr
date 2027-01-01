@@ -523,7 +523,32 @@ module Citrine
       register_c_callback_sig(([] of CAbiPrimKind), CAbiPrimKind::Int32)
     end
 
-    # Emits `NativeId::CAbiDispatch` (`69`) with `[selector_int, ...arg_regs]` in a contiguous window.
+    # Emits `NativeId::CAbiDispatch` (`69`) with `[selector_int, ...args]` in a contiguous window.
+    # Accepting `Int32` compile-time immediates directly emits `LoadImm`/`LoadConst` inside the contiguous
+    # call window (with zero intervening jump labels), guaranteeing `@bb_known_ints` is always populated.
+    private def emit_c_abi_dispatch(
+      selector : Int32,
+      args : Array(UInt8 | Int32),
+      allocator : RegisterAllocator,
+      instructions : Array(Instruction),
+      dest : UInt8? = nil,
+    ) : UInt8
+      out_reg = dest || allocator.alloc_temp
+      seq_base = allocator.alloc_contiguous(args.size + 1)
+      emit_inline_int32_slot(seq_base, selector, instructions)
+      args.each_with_index do |arg, idx|
+        slot = (seq_base + 1 + idx).to_u8
+        if arg.is_a?(Int32)
+          emit_inline_int32_slot(slot, arg, instructions)
+        else
+          instructions << Instruction.encode_abc(Opcode::Move, slot, arg, 0_u8)
+        end
+      end
+      instructions << Instruction.new(Instruction.call_native_raw(out_reg, seq_base, NativeId::CAbiDispatch))
+      (args.size + 1).times { |idx| allocator.free_temp((seq_base + idx).to_u8) }
+      out_reg
+    end
+
     private def emit_c_abi_dispatch(
       selector : Int32,
       arg_regs : Array(UInt8),
@@ -533,13 +558,22 @@ module Citrine
     ) : UInt8
       out_reg = dest || allocator.alloc_temp
       seq_base = allocator.alloc_contiguous(arg_regs.size + 1)
-      instructions << Instruction.encode_load_int(seq_base, selector)
+      emit_inline_int32_slot(seq_base, selector, instructions)
       arg_regs.each_with_index do |ar, idx|
         instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1 + idx).to_u8, ar, 0_u8)
       end
       instructions << Instruction.new(Instruction.call_native_raw(out_reg, seq_base, NativeId::CAbiDispatch))
       (arg_regs.size + 1).times { |idx| allocator.free_temp((seq_base + idx).to_u8) }
       out_reg
+    end
+
+    private def emit_inline_int32_slot(reg : UInt8, val : Int32, instructions : Array(Instruction))
+      if val >= -32768 && val <= 32767
+        instructions << Instruction.encode_r_imm(Opcode::LoadImm, LoadImmSubOp::Int16.value, reg, (val & 0xFFFF).to_u16)
+      else
+        c_idx = add_constant(ConstValue.new(ConstType::Int32, int_val: val, uint_val: val.to_u32!))
+        instructions << Instruction.encode_ab_imm(Opcode::LoadConst, reg, c_idx.to_u16)
+      end
     end
 
     # Allocates a zero-initialized atomic buffer of `layout.byte_size` bytes for `LibFoo::CStruct.new(...)`
@@ -603,36 +637,30 @@ module Citrine
       return if byte_count <= 0
       if byte_count <= 16 && (byte_count % 4 == 0)
         (byte_count // 4).times do |wi|
-          off_r = emit_int32_const_reg(wi * 4, allocator, instructions)
-          mode_ld = emit_int32_const_reg(CAbiDispatchOp::LOAD_U32_PACKED, allocator, instructions)
-          word_r = emit_c_abi_dispatch(CAbiDispatchOp::C_MEM_LOAD, [src_ptr_reg, off_r, mode_ld], allocator, instructions)
-          mode_st = emit_int32_const_reg(CAbiDispatchOp::STORE_U32_PACKED, allocator, instructions)
-          dummy = emit_c_abi_dispatch(CAbiDispatchOp::C_MEM_STORE, [dst_ptr_reg, off_r, word_r, mode_st], allocator, instructions)
-          [off_r, mode_ld, word_r, mode_st, dummy].each { |r| allocator.free_temp(r) }
+          off = wi * 4
+          word_r = emit_c_abi_dispatch(
+            CAbiDispatchOp::C_MEM_LOAD,
+            [src_ptr_reg, off, CAbiDispatchOp::LOAD_U32_PACKED] of (UInt8 | Int32),
+            allocator,
+            instructions
+          )
+          dummy = emit_c_abi_dispatch(
+            CAbiDispatchOp::C_MEM_STORE,
+            [dst_ptr_reg, off, word_r, CAbiDispatchOp::STORE_U32_PACKED] of (UInt8 | Int32),
+            allocator,
+            instructions
+          )
+          allocator.free_temp(word_r)
+          allocator.free_temp(dummy)
         end
       else
-        cnt_r = emit_int32_const_reg(byte_count, allocator, instructions)
-        idx_r = emit_int32_const_reg(0, allocator, instructions)
-        one_r = emit_int32_const_reg(1, allocator, instructions)
-        cond_r = allocator.alloc_temp
-        mode_ld = emit_int32_const_reg(CAbiDispatchOp::LOAD_U8, allocator, instructions)
-        mode_st = emit_int32_const_reg(CAbiDispatchOp::STORE_U8, allocator, instructions)
-
-        loop_top = instructions.size
-        instructions << Instruction.encode_cmp(CompareSubOp::Lt, cond_r, idx_r, cnt_r)
-        j_exit = instructions.size
-        instructions << Instruction.encode_jump_if_false(cond_r, 0_i16)
-
-        b_r = emit_c_abi_dispatch(CAbiDispatchOp::C_MEM_LOAD, [src_ptr_reg, idx_r, mode_ld], allocator, instructions)
-        dummy = emit_c_abi_dispatch(CAbiDispatchOp::C_MEM_STORE, [dst_ptr_reg, idx_r, b_r, mode_st], allocator, instructions)
-        allocator.free_temp(b_r)
+        dummy = emit_c_abi_dispatch(
+          CAbiDispatchOp::C_MEM_COPY,
+          [dst_ptr_reg, src_ptr_reg, byte_count] of (UInt8 | Int32),
+          allocator,
+          instructions
+        )
         allocator.free_temp(dummy)
-
-        instructions << Instruction.encode_rrr(Opcode::Add, AddSubOp::AddI32.value, idx_r, idx_r, one_r)
-        instructions << Instruction.encode_branch(Opcode::Jump, 0_u8, (loop_top - instructions.size - 1).to_i16)
-        instructions[j_exit] = Instruction.encode_jump_if_false(cond_r, (instructions.size - j_exit - 1).to_i16)
-
-        [cnt_r, idx_r, one_r, cond_r, mode_ld, mode_st].each { |r| allocator.free_temp(r) }
       end
     end
 
@@ -651,9 +679,7 @@ module Citrine
         val_r = compile_node(rhs_expr, allocator, instructions, fn)
         if rhs_t && (rhs_t == "Proc" || rhs_t.starts_with?("Proc("))
           sig_idx = parse_proc_type_c_sig(fld.type_name)
-          sig_r = emit_int32_const_reg(sig_idx, allocator, instructions)
-          ptr_r = emit_c_abi_dispatch(CAbiDispatchOp::PROC_TO_C_PTR, [val_r, sig_r], allocator, instructions)
-          allocator.free_temp(sig_r)
+          ptr_r = emit_c_abi_dispatch(CAbiDispatchOp::PROC_TO_C_PTR, [val_r, sig_idx] of (UInt8 | Int32), allocator, instructions)
           allocator.free_temp(val_r)
           ptr_r
         else
@@ -672,10 +698,9 @@ module Citrine
       instructions : Array(Instruction),
       dest : UInt8,
     ) : UInt8
-      off_r = emit_int32_const_reg(fld.byte_offset, allocator, instructions)
-
       # Inline fixed array (`buf : UInt8[8]`) or nested inline C struct/union decays to interior pointer `base + byte_offset`!
       if fld.is_inline_array || fld.is_nested_record
+        off_r = emit_int32_const_reg(fld.byte_offset, allocator, instructions)
         instructions << Instruction.encode_rrr(Opcode::Add, AddSubOp::AddI32.value, dest, base_ptr_reg, off_r)
         allocator.free_temp(off_r)
         return dest
@@ -697,11 +722,8 @@ module Citrine
                     packed ? CAbiDispatchOp::LOAD_U32_PACKED : CAbiDispatchOp::LOAD_U32_ALIGNED
                   end
 
-      mode_r = emit_int32_const_reg(load_mode, allocator, instructions)
       raw_r = (fld.prim_kind == CAbiPrimKind::ProcPtr) ? allocator.alloc_temp : dest
-      emit_c_abi_dispatch(CAbiDispatchOp::C_MEM_LOAD, [base_ptr_reg, off_r, mode_r], allocator, instructions, raw_r)
-      allocator.free_temp(off_r)
-      allocator.free_temp(mode_r)
+      emit_c_abi_dispatch(CAbiDispatchOp::C_MEM_LOAD, [base_ptr_reg, fld.byte_offset, load_mode] of (UInt8 | Int32), allocator, instructions, raw_r)
 
       if fld.prim_kind == CAbiPrimKind::ProcPtr
         wrap_raw_c_fn_ptr_as_proc(raw_r, fld.type_name, allocator, instructions, dest)
@@ -739,7 +761,6 @@ module Citrine
         return
       end
 
-      off_r = emit_int32_const_reg(fld.byte_offset, allocator, instructions)
       packed = layout.is_packed || ((fld.byte_offset % ::Math.max(fld.prim_kind.natural_align, 1)) != 0)
       store_mode = case fld.prim_kind
                    when CAbiPrimKind::Bool, CAbiPrimKind::UInt8, CAbiPrimKind::Int8
@@ -751,10 +772,7 @@ module Citrine
                    else
                      packed ? CAbiDispatchOp::STORE_U32_PACKED : CAbiDispatchOp::STORE_U32_ALIGNED
                    end
-      mode_r = emit_int32_const_reg(store_mode, allocator, instructions)
-      dummy = emit_c_abi_dispatch(CAbiDispatchOp::C_MEM_STORE, [base_ptr_reg, off_r, val_reg, mode_r], allocator, instructions)
-      allocator.free_temp(off_r)
-      allocator.free_temp(mode_r)
+      dummy = emit_c_abi_dispatch(CAbiDispatchOp::C_MEM_STORE, [base_ptr_reg, fld.byte_offset, val_reg, store_mode] of (UInt8 | Int32), allocator, instructions)
       allocator.free_temp(dummy)
     end
 
@@ -871,9 +889,7 @@ module Citrine
         if arg_expr.is_a?(Crystal::ProcLiteral) || arg_expr.is_a?(Crystal::ProcPointer) ||
            (arg_t && (arg_t == "Proc" || arg_t.starts_with?("Proc(")))
           sig_idx = parse_proc_type_c_sig(param_type)
-          sig_r = emit_int32_const_reg(sig_idx, allocator, instructions)
-          ptr_r = emit_c_abi_dispatch(CAbiDispatchOp::PROC_TO_C_PTR, [val_r, sig_r], allocator, instructions)
-          allocator.free_temp(sig_r)
+          ptr_r = emit_c_abi_dispatch(CAbiDispatchOp::PROC_TO_C_PTR, [val_r, sig_idx] of (UInt8 | Int32), allocator, instructions)
           allocator.free_temp(val_r)
           ptr_r
         else
@@ -964,9 +980,7 @@ module Citrine
             allocator.free_temp(f_r)
           else
             sig_idx = parse_proc_type_c_sig(recv_t)
-            sig_r = emit_int32_const_reg(sig_idx, allocator, instructions)
-            emit_c_abi_dispatch(CAbiDispatchOp::PROC_TO_C_PTR, [proc_r, sig_r], allocator, instructions, dest)
-            allocator.free_temp(sig_r)
+            emit_c_abi_dispatch(CAbiDispatchOp::PROC_TO_C_PTR, [proc_r, sig_idx] of (UInt8 | Int32), allocator, instructions, dest)
           end
           allocator.free_temp(proc_r)
           return dest
@@ -1033,19 +1047,12 @@ module Citrine
                 byte_off = wi * 4
                 rem = bsz - byte_off
                 w_r = if rem >= 4
-                        off_r = emit_int32_const_reg(byte_off, allocator, instructions)
-                        m_r = emit_int32_const_reg(is_pk ? CAbiDispatchOp::LOAD_U32_PACKED : CAbiDispatchOp::LOAD_U32_ALIGNED, allocator, instructions)
-                        res_w = emit_c_abi_dispatch(CAbiDispatchOp::C_MEM_LOAD, [struct_ptr_r, off_r, m_r], allocator, instructions)
-                        allocator.free_temp(off_r)
-                        allocator.free_temp(m_r)
-                        res_w
+                        ld_m = is_pk ? CAbiDispatchOp::LOAD_U32_PACKED : CAbiDispatchOp::LOAD_U32_ALIGNED
+                        emit_c_abi_dispatch(CAbiDispatchOp::C_MEM_LOAD, [struct_ptr_r, byte_off, ld_m] of (UInt8 | Int32), allocator, instructions)
                       else
                         acc_w = emit_int32_const_reg(0, allocator, instructions)
-                        m_u8 = emit_int32_const_reg(CAbiDispatchOp::LOAD_U8, allocator, instructions)
                         rem.times do |bi|
-                          bo_r = emit_int32_const_reg(byte_off + bi, allocator, instructions)
-                          b_r = emit_c_abi_dispatch(CAbiDispatchOp::C_MEM_LOAD, [struct_ptr_r, bo_r, m_u8], allocator, instructions)
-                          allocator.free_temp(bo_r)
+                          b_r = emit_c_abi_dispatch(CAbiDispatchOp::C_MEM_LOAD, [struct_ptr_r, byte_off + bi, CAbiDispatchOp::LOAD_U8] of (UInt8 | Int32), allocator, instructions)
                           if bi > 0
                             sh_r = emit_int32_const_reg(bi * 8, allocator, instructions)
                             instructions << Instruction.encode_rrr(Opcode::Shift, ShiftSubOp::Sll.value, b_r, b_r, sh_r)
@@ -1054,7 +1061,6 @@ module Citrine
                           instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::Or.value, acc_w, acc_w, b_r)
                           allocator.free_temp(b_r)
                         end
-                        allocator.free_temp(m_u8)
                         acc_w
                       end
                 arg_regs << w_r
@@ -1102,10 +1108,7 @@ module Citrine
         raw_vname = node.name.ends_with?("=") ? node.name[0...-1] : node.name
         if ext_idx = @c_extern_var_map["#{clean_obj}.#{raw_vname}"]?
           _, _, _, v_kind = @c_extern_vars[ext_idx]
-          idx_r = emit_int32_const_reg(ext_idx, allocator, instructions)
-          addr_r = emit_c_abi_dispatch(CAbiDispatchOp::EXTERN_VAR_ADDR, [idx_r], allocator, instructions)
-          allocator.free_temp(idx_r)
-          zero_off = emit_int32_const_reg(0, allocator, instructions)
+          addr_r = emit_c_abi_dispatch(CAbiDispatchOp::EXTERN_VAR_ADDR, [ext_idx] of (UInt8 | Int32), allocator, instructions)
 
           if node.name.ends_with?("=") && node.args.size == 1
             val_r = (v_kind == CAbiPrimKind::Float32 || v_kind == CAbiPrimKind::Float64) ? compile_gl_float32_arg(node.args[0], allocator, instructions, fn) : compile_node(node.args[0], allocator, instructions, fn)
@@ -1115,9 +1118,9 @@ module Citrine
                       when CAbiPrimKind::Float64                                       then CAbiDispatchOp::STORE_F64_ALIGNED
                       else                                                                  CAbiDispatchOp::STORE_U32_ALIGNED
                       end
-            m_r = emit_int32_const_reg(st_mode, allocator, instructions)
-            emit_c_abi_dispatch(CAbiDispatchOp::C_MEM_STORE, [addr_r, zero_off, val_r, m_r], allocator, instructions, dest)
-            [addr_r, zero_off, val_r, m_r].each { |r| allocator.free_temp(r) }
+            emit_c_abi_dispatch(CAbiDispatchOp::C_MEM_STORE, [addr_r, 0, val_r, st_mode] of (UInt8 | Int32), allocator, instructions, dest)
+            allocator.free_temp(addr_r)
+            allocator.free_temp(val_r)
             return dest
           elsif node.args.empty?
             ld_mode = case v_kind
@@ -1128,13 +1131,11 @@ module Citrine
                       when CAbiPrimKind::Float64                   then CAbiDispatchOp::LOAD_F64_ALIGNED
                       else                                              CAbiDispatchOp::LOAD_U32_ALIGNED
                       end
-            m_r = emit_int32_const_reg(ld_mode, allocator, instructions)
-            emit_c_abi_dispatch(CAbiDispatchOp::C_MEM_LOAD, [addr_r, zero_off, m_r], allocator, instructions, dest)
-            [addr_r, zero_off, m_r].each { |r| allocator.free_temp(r) }
+            emit_c_abi_dispatch(CAbiDispatchOp::C_MEM_LOAD, [addr_r, 0, ld_mode] of (UInt8 | Int32), allocator, instructions, dest)
+            allocator.free_temp(addr_r)
             return dest
           end
           allocator.free_temp(addr_r)
-          allocator.free_temp(zero_off)
         end
       end
 

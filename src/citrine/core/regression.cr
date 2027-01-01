@@ -233,7 +233,7 @@ module Citrine
             @panic_message ||= clean
           elsif clean.includes?("Instruction Watchdog Timeout")
             @panic_message ||= clean
-          elsif clean.includes?("Unhandled Exception") || clean.includes?("TLB Miss") || clean.includes?("Bus Error")
+          elsif clean.includes?("Unhandled Exception") || clean.includes?("TLB Miss") || clean.includes?("Bus Error") || clean.includes?("Address Error") || clean.includes?("Unknown R5900")
             @panic_message ||= clean
           end
 

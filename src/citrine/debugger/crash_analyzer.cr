@@ -136,7 +136,7 @@ module Citrine
         end
 
         # 3. EE Hardware Exception
-        if log_line.includes?("Unhandled Exception") || log_line.includes?("TLB Miss") || log_line.includes?("Bus Error")
+        if log_line.includes?("Unhandled Exception") || log_line.includes?("TLB Miss") || log_line.includes?("Bus Error") || log_line.includes?("Address Error") || log_line.includes?("Unknown R5900")
           return CrashReport.new(
             fault_type: "Emotion Engine Hardware Exception",
             message: log_line,
