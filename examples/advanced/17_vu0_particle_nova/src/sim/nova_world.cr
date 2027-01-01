@@ -18,7 +18,7 @@ module ParticleNova
     getter life : Pointer(Float32)
     getter max_life : Pointer(Float32)
     getter seed : Pointer(UInt32)
-    getter part_desc : Pointer(UInt32)
+    getter part_desc : Citrine::Hardware::VU0::ParticleDescriptor3D
 
     getter active_count : Int32
     getter last_drawn : Int32
@@ -69,17 +69,9 @@ module ParticleNova
       @freed = false
 
       # Populate 12-word 16B-aligned VU0 particle descriptor
-      @part_desc = Pointer(UInt32).malloc(12, 0_u32)
-      @part_desc[0] = @active_count.to_u32
-      @part_desc[1] = (@px.address & 0xFFFFFFFF_u32).to_u32
-      @part_desc[2] = (@py.address & 0xFFFFFFFF_u32).to_u32
-      @part_desc[3] = (@pz.address & 0xFFFFFFFF_u32).to_u32
-      @part_desc[4] = (@vx.address & 0xFFFFFFFF_u32).to_u32
-      @part_desc[5] = (@vy.address & 0xFFFFFFFF_u32).to_u32
-      @part_desc[6] = (@vz.address & 0xFFFFFFFF_u32).to_u32
-      @part_desc[7] = (@life.address & 0xFFFFFFFF_u32).to_u32
-      @part_desc[8] = (@max_life.address & 0xFFFFFFFF_u32).to_u32
-      @part_desc[9] = (@seed.address & 0xFFFFFFFF_u32).to_u32
+      @part_desc = Citrine::Hardware::VU0::ParticleDescriptor3D.new
+      @part_desc.active_count = @active_count
+      @part_desc.bind(@px, @py, @pz, @vx, @vy, @vz, @life, @max_life, @seed)
 
       seed_particles
       sample_hardware_memory
@@ -134,7 +126,7 @@ module ParticleNova
 
       if pad.button_pressed?(Button::Cross)
         @active_count = @active_count == Config::DEFAULT_PARTICLES ? Config::MAX_PARTICLES : Config::DEFAULT_PARTICLES
-        @part_desc[0] = @active_count.to_u32
+        @part_desc.active_count = @active_count
       end
       if pad.button_pressed?(Button::Triangle) || pad.button_pressed?(Button::Right)
         @mode = (@mode + 1) % 4
@@ -148,10 +140,9 @@ module ParticleNova
         @mode = (@mode + 1) % 4
       end
 
-      # Update dynamic orbiting attractor coordinates in descriptor slots 10 & 11
-      f_desc = Pointer(Float32).new(@part_desc.address)
-      f_desc[10] = Math.cos(@sim_time * 1.45_f32) * 3.4_f32
-      f_desc[11] = Math.sin(@sim_time * 1.15_f32) * 3.4_f32
+      # Update dynamic orbiting attractor coordinates in typed descriptor
+      @part_desc.attractor_x = Math.cos(@sim_time * 1.45_f32) * 3.4_f32
+      @part_desc.attractor_z = Math.sin(@sim_time * 1.15_f32) * 3.4_f32
       pulse = Math.sin(@sim_time * 3.2_f32) * 0.14_f32
 
       # 4-wide COP2/VU0 Macro Mode force-field integration + auto-respawn
@@ -210,7 +201,7 @@ module ParticleNova
             c_str = @canaries_ok ? "OK" : "FAIL"
             hh = @clock.hours; mm = @clock.minutes; ss = @clock.seconds
             h0 = hh // 10; h1 = hh % 10; m0 = mm // 10; m1 = mm % 10; s0 = ss // 10; s1 = ss % 10
-            Citrine.make_vm_context(:nova_telemetry) do
+            Citrine.arena do
               msg = "[SOAK] FRAME=#{tick} PARTS=#{@active_count} DRAWN=#{@last_drawn} MODE=#{@mode} LIVE_B=#{@last_live_bytes} GC=#{@last_gc_cycles} EXPM=#{@last_explicit_allocs} CANARY=#{c_str} TIME=#{h0}#{h1}:#{m0}#{m1}:#{s0}#{s1} FPS=#{@clock.fps} EE_PCT=#{@clock.ee_load_pct}"
               debug_puts msg
             end

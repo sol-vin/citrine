@@ -1,0 +1,3 @@
+QUEST_01|Calibrate VIF1 Ring|1500
+QUEST_02|Mount COV1 Overlay|2400
+QUEST_03|Stream CDVD LBA Sector|3200

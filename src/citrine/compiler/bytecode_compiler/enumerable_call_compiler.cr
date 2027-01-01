@@ -87,6 +87,25 @@ module Citrine
       end
 
       if node.name == "includes?" && node.obj && node.args.size == 1 && !is_string_type?(recv_type)
+        if recv_type && @enums.has_key?(recv_type)
+          lhs_r = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+          rhs_r = compile_node(node.args[0], allocator, instructions, fn)
+          zero_r = emit_int32_const_reg(0, allocator, instructions)
+          is_z = allocator.alloc_temp
+          and_r = allocator.alloc_temp
+          instructions << Instruction.encode_cmp(CompareSubOp::Eq, is_z, rhs_r, zero_r)
+          j_nz = instructions.size
+          instructions << Instruction.encode_jump_if_false(is_z, 0_i16)
+          instructions << Instruction.encode_cmp(CompareSubOp::Eq, dest, lhs_r, zero_r)
+          j_done = instructions.size
+          instructions << Instruction.encode_branch(Opcode::Jump, 0_u8, 0_i16)
+          instructions[j_nz] = Instruction.encode_jump_if_false(is_z, (instructions.size - j_nz - 1).to_i16)
+          instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::And.value, and_r, lhs_r, rhs_r)
+          instructions << Instruction.encode_cmp(CompareSubOp::Eq, dest, and_r, rhs_r)
+          instructions[j_done] = Instruction.encode_branch(Opcode::Jump, 0_u8, (instructions.size - j_done - 1).to_i16)
+          [lhs_r, rhs_r, zero_r, is_z, and_r].each { |r| allocator.free_temp(r) }
+          return dest
+        end
         arr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
         target_r = compile_node(node.args[0], allocator, instructions, fn)
         instructions << Instruction.encode_load_bool(dest, false)

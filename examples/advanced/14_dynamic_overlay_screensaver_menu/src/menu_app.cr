@@ -210,7 +210,7 @@ module AdvMenu
       @frame_count += 1
       @mount_error_timer -= 1 if @mount_error_timer > 0
 
-      if @active_idx >= 0 && Citrine.overlay_loaded?
+      if @active_idx >= 0 && Overlay.loaded?
         step_active_overlay_mode
       else
         @active_idx = -1
@@ -331,7 +331,7 @@ module AdvMenu
         return
       end
 
-      Citrine.overlay_step
+      Overlay.step
     end
 
     private def queue_load(idx : Int32)
@@ -342,8 +342,7 @@ module AdvMenu
     private def perform_load_overlay(idx : Int32)
       path = MenuApp.disc_path(idx)
       seed = @playlist.mint_fresh_demo_seed
-      ok = Citrine.overlay_load(path, seed)
-      if ok != 0
+      if Overlay.load(path, seed)
         @active_idx = idx
         @active_seed = seed
         @loads_count += 1
@@ -363,7 +362,7 @@ module AdvMenu
 
     private def perform_unload_to_menu
       prev_idx = @active_idx
-      Citrine.overlay_unload
+      Overlay.unload
       @active_idx = -1
       @active_seed = 0_u32
       @unloads_count += 1
@@ -374,23 +373,23 @@ module AdvMenu
     end
 
     private def log_overlay_mount(idx : Int32, path : String, seed : UInt32)
-      Citrine.make_vm_context(:menu_mount_log) do
-        msg = "[MENU] LOADED ID=#{Citrine.overlay_active_id} IDX=#{idx + 1} PATH=#{path} CODE_B=#{@ovl_code_bytes} RO_B=#{@ovl_rodata_bytes} SEED=#{seed} LIVE_B=#{@live_heap_bytes} VRAM_FREE=#{@vram_free_blocks}"
+      Citrine.arena do
+        msg = "[MENU] LOADED ID=#{Overlay.active_id} IDX=#{idx + 1} PATH=#{path} CODE_B=#{@ovl_code_bytes} RO_B=#{@ovl_rodata_bytes} SEED=#{seed} LIVE_B=#{@live_heap_bytes} VRAM_FREE=#{@vram_free_blocks}"
         debug_puts msg
       end
     end
 
     private def log_overlay_unmount(prev_idx : Int32)
-      Citrine.make_vm_context(:menu_unmount_log) do
-        msg = "[MENU] OFFLOADED PREV_IDX=#{prev_idx + 1} ACTIVE_ID=#{Citrine.overlay_active_id} CODE_B=#{@ovl_code_bytes} RO_B=#{@ovl_rodata_bytes} LIVE_B=#{@live_heap_bytes} VRAM_FREE=#{@vram_free_blocks}"
+      Citrine.arena do
+        msg = "[MENU] OFFLOADED PREV_IDX=#{prev_idx + 1} ACTIVE_ID=#{Overlay.active_id} CODE_B=#{@ovl_code_bytes} RO_B=#{@ovl_rodata_bytes} LIVE_B=#{@live_heap_bytes} VRAM_FREE=#{@vram_free_blocks}"
         debug_puts msg
       end
     end
 
     private def emit_heartbeat_log
       c_str = @canaries_ok ? "OK" : "FAIL"
-      ovl_id = Citrine.overlay_active_id
-      Citrine.make_vm_context(:menu_heartbeat) do
+      ovl_id = Overlay.active_id
+      Citrine.arena do
         msg = "[SOAK] FRAME=#{@frame_count} OVL_ID=#{ovl_id} CODE_B=#{@ovl_code_bytes} RO_B=#{@ovl_rodata_bytes} LOADS=#{@loads_count} UNLOADS=#{@unloads_count} LIVE_B=#{@live_heap_bytes} VRAM_FREE=#{@vram_free_blocks} GC=#{@gc_cycles} EXPM=#{@explicit_allocs} CANARY=#{c_str} TIME=00:#{(@clock.total_seconds // 60) % 60}:#{@clock.total_seconds % 60} FPS=#{@clock.fps} EE_PCT=#{@clock.ee_load_pct}"
         debug_puts msg
       end
@@ -404,7 +403,7 @@ module AdvMenu
       c4 = Pointer(UInt32).new(0x01F00000_u32)[0]
       base_ok = (c0 == 0xDEADBEEF_u32) && (c1 == 0xCAFEBABE_u32) && (c2 == 0xDEADC0DE_u32) &&
                 (c3 == 0xC1725C2A_u32) && (c4 == 0xBEEFCAFE_u32)
-      if Citrine.overlay_loaded?
+      if Overlay.loaded?
         oc0 = Pointer(UInt32).new(0x002C003C_u32)[0]
         oc1 = Pointer(UInt32).new(0x003DFFF0_u32)[0]
         @canaries_ok = base_ok && (oc0 == 0xC1720F1A_u32) && (oc1 == 0xC1720F1B_u32)
@@ -418,13 +417,13 @@ module AdvMenu
       @live_heap_bytes = mapped > free_b ? (mapped - free_b).to_i32 : 0
       @gc_cycles = Pointer(UInt32).new(0x700000B8_u32)[0].to_i32
       @explicit_allocs = Pointer(UInt32).new(0x700000BC_u32)[0].to_i32
-      @vram_free_blocks = Citrine.texture_query(0_u32, 7)
-      @ovl_code_bytes = Citrine.overlay_code_bytes
-      @ovl_rodata_bytes = Citrine.overlay_rodata_bytes
+      @vram_free_blocks = System.vram_free_blocks
+      @ovl_code_bytes = Overlay.code_bytes
+      @ovl_rodata_bytes = Overlay.rodata_bytes
     end
 
     def free
-      Citrine.overlay_unload if Citrine.overlay_loaded?
+      Overlay.unload if Overlay.loaded?
       @playlist.free
     end
   end

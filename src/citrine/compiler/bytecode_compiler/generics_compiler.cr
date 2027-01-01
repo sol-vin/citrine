@@ -14,17 +14,40 @@ module Citrine
     def transform(node : Crystal::Path)
       if node.names.size == 1 && (sub = @type_map[node.names[0]]?)
         return sub.clone
+      elsif node.names.size >= 2 && (sub = @type_map[node.names[0]]?) && sub.is_a?(Crystal::Path)
+        return Crystal::Path.new(sub.names + node.names[1..-1], node.global?)
       end
       node
     end
 
+    def transform(node : Crystal::Metaclass)
+      Crystal::Metaclass.new(node.name.transform(self))
+    end
+
     def transform(node : Crystal::Generic)
-      new_type_vars = node.type_vars.map { |tv| tv.transform(self).as(Crystal::ASTNode) }
+      new_type_vars = [] of Crystal::ASTNode
+      node.type_vars.each do |tv|
+        if tv.is_a?(Crystal::Splat)
+          inner_sp = tv.exp.transform(self)
+          if inner_sp.is_a?(Crystal::Generic) && inner_sp.name.to_s.gsub(/^::/, "") == "Tuple"
+            new_type_vars.concat(inner_sp.type_vars)
+          elsif inner_sp.is_a?(Crystal::Path) && inner_sp.names == ["Tuple"]
+            # empty variadic tuple `*T` -> 0 elements
+          else
+            new_type_vars << inner_sp
+          end
+        else
+          new_type_vars << tv.transform(self).as(Crystal::ASTNode)
+        end
+      end
       g = Crystal::Generic.new(node.name, new_type_vars)
       base_name = node.name.to_s.gsub(/^::/, "")
       if @compiler.generic_template_exists?(base_name)
         concrete = @compiler.ensure_generic_instantiated(base_name, new_type_vars.map(&.to_s))
         return Crystal::Path.new([concrete])
+      elsif @compiler.generic_module_exists?(base_name)
+        concrete_mod = @compiler.ensure_generic_module_instantiated(base_name, new_type_vars.map(&.to_s))
+        return Crystal::Path.new([concrete_mod])
       end
       g
     end
@@ -47,11 +70,70 @@ module Citrine
     def generic_template_exists?(name : String) : Bool
       prog = @program
       return false unless prog
-      prog.generic_structs.has_key?(name) || prog.generic_structs.has_key?(name.split("::").last)
+      clean = name.gsub(/^::/, "")
+      prog.generic_structs.has_key?(clean) || prog.generic_structs.has_key?(clean.split("::").last)
+    end
+
+    def generic_module_exists?(name : String) : Bool
+      prog = @program
+      return false unless prog
+      clean = name.gsub(/^::/, "")
+      prog.generic_modules.has_key?(clean) || prog.generic_modules.has_key?(clean.split("::").last)
+    end
+
+    def parse_generic_type_arg_node(concrete_str : String) : Crystal::ASTNode
+      s = concrete_str.strip
+      if s.matches?(/\A-?(?:0x[0-9a-fA-F_]+|0b[01_]+|0o[0-7_]+|\d[\d_]*)\z/)
+        return Crystal::NumberLiteral.new(s.gsub("_", ""))
+      elsif s.starts_with?(":") && !s.starts_with?("::")
+        return Crystal::SymbolLiteral.new(s[1..-1])
+      elsif s == "true" || s == "false"
+        return Crystal::BoolLiteral.new(s == "true")
+      end
+      begin
+        Crystal::Parser.parse("x : #{s}").as(Crystal::TypeDeclaration).declared_type
+      rescue
+        Crystal::Path.new([s])
+      end
+    end
+
+    private def build_generic_type_map(
+      tvs : Array(String),
+      splat_idx : Int32?,
+      norm_args : Array(String),
+    ) : Hash(String, Crystal::ASTNode)
+      type_map = Hash(String, Crystal::ASTNode).new
+      if si = splat_idx
+        post_count = tvs.size - si - 1
+        post_count = 0 if post_count < 0
+        si.times do |i|
+          type_map[tvs[i]] = parse_generic_type_arg_node(norm_args[i]? || "Int32")
+        end
+        splat_end = norm_args.size - post_count
+        splat_end = si if splat_end < si
+        mid_strs = splat_end <= norm_args.size ? norm_args[si...splat_end] : [] of String
+        mid_nodes = mid_strs.map { |ms| parse_generic_type_arg_node(ms) }
+        tuple_node : Crystal::ASTNode = mid_nodes.empty? ? Crystal::Path.new(["Tuple"]) : Crystal::Generic.new(Crystal::Path.new(["Tuple"]), mid_nodes)
+        type_map[tvs[si]] = tuple_node
+        post_count.times do |k|
+          tv_i = si + 1 + k
+          arg_i = splat_end + k
+          type_map[tvs[tv_i]] = parse_generic_type_arg_node(norm_args[arg_i]? || "Int32")
+        end
+      else
+        tvs.each_with_index do |tv, idx|
+          concrete_str = norm_args[idx]? || "Int32"
+          type_map[tv] = parse_generic_type_arg_node(concrete_str)
+        end
+      end
+      type_map
     end
 
     def mangle_generic_name(base_name : String, type_args : Array(String)) : String
       clean_base = base_name.gsub(/^::/, "").gsub("::", "_")
+      if type_args.empty?
+        return "#{clean_base}__Empty"
+      end
       clean_args = type_args.map do |ta|
         normalize_type_name(ta).gsub(/[^a-zA-Z0-9_]/, "_")
       end
@@ -65,22 +147,18 @@ module Citrine
       tmpl = prog.generic_structs[clean_base]? || prog.generic_structs[clean_base.split("::").last]?
       return clean_base unless tmpl
 
-      norm_args = raw_type_args.map { |ta| normalize_type_name(ta) }
+      norm_args = raw_type_args.map { |ta| ta.strip.matches?(/\A-?\d[\d_]*\z/) ? ta.strip.gsub("_", "") : normalize_type_name(ta) }
       mangled = mangle_generic_name(clean_base, norm_args)
-      return mangled if prog.structs.has_key?(mangled)
+      if prog.structs.has_key?(mangled)
+        if @classes.size > 0 && !@classes.has_key?(mangled) && !prog.structs[mangled].body.is_a?(Crystal::Nop)
+          ensure_class_extracted(mangled, prog)
+        end
+        return mangled
+      end
 
       prog.structs[mangled] = Crystal::ClassDef.new(Crystal::Path.new([mangled]), Crystal::Nop.new, nil, nil, tmpl.abstract?, tmpl.struct?)
 
-      type_map = Hash(String, Crystal::ASTNode).new
-      (tmpl.type_vars || [] of String).each_with_index do |tv, idx|
-        concrete_str = norm_args[idx]? || "Int32"
-        parsed_t = begin
-          Crystal::Parser.parse("x : #{concrete_str}").as(Crystal::TypeDeclaration).declared_type
-        rescue
-          Crystal::Path.new([concrete_str])
-        end
-        type_map[tv] = parsed_t
-      end
+      type_map = build_generic_type_map(tmpl.type_vars || [] of String, tmpl.splat_index, norm_args)
 
       subst = GenericSubstituter.new(type_map, self)
       new_body = tmpl.body.clone.transform(subst)
@@ -95,11 +173,297 @@ module Citrine
       )
       prog.structs[mangled] = specialized
 
+      scan_and_instantiate_generics(new_sc)
       scan_and_instantiate_generics(new_body)
       if @classes.size > 0 && !@classes.has_key?(mangled)
         ensure_class_extracted(mangled, prog)
+        compile_newly_extracted_class_methods!(mangled) if @compiling_functions
       end
       mangled
+    end
+
+    def ensure_generic_module_instantiated(base_name : String, raw_type_args : Array(String)) : String
+      prog = @program
+      clean_base = base_name.gsub(/^::/, "")
+      return clean_base unless prog
+      tmpl = prog.generic_modules[clean_base]? || prog.generic_modules[clean_base.split("::").last]?
+      return clean_base unless tmpl
+
+      norm_args = raw_type_args.map { |ta| ta.strip.matches?(/\A-?\d[\d_]*\z/) ? ta.strip.gsub("_", "") : normalize_type_name(ta) }
+      mangled = mangle_generic_name(clean_base, norm_args)
+      return mangled if prog.modules.has_key?(mangled)
+
+      prog.modules[mangled] = Crystal::ModuleDef.new(Crystal::Path.new([mangled]), Crystal::Nop.new)
+      type_map = build_generic_type_map(tmpl.type_vars || [] of String, tmpl.splat_index, norm_args)
+      subst = GenericSubstituter.new(type_map, self)
+      new_body = tmpl.body.clone.transform(subst)
+      spec_mod = Crystal::ModuleDef.new(Crystal::Path.new([mangled]), new_body)
+      prog.modules[mangled] = spec_mod
+
+      scan_and_instantiate_generics(new_body)
+      if !@modules.has_key?(mangled)
+        mod_info = ModuleInfo.new((@modules.size + 500).to_u32, mangled)
+        extract_module_members(spec_mod, mangled, mod_info)
+        @modules[mangled] = mod_info
+      end
+      mangled
+    end
+
+    private def compile_newly_extracted_class_methods!(cls_name : String) : Nil
+      return unless cls_info = @classes[cls_name]?
+      pending_defs = [] of Tuple(String, Crystal::Def)
+      @program_defs.each do |k, d|
+        next unless k.starts_with?("#{cls_name}#") || k.starts_with?("#{cls_name}.") || k.starts_with?("#{cls_name}::")
+        unless @function_indices.has_key?(k)
+          raw_args = d.args.map(&.name)
+          argc = if k.includes?("#") && (raw_args.empty? || raw_args.first != "self")
+                   (raw_args.size + 1).to_u8
+                 else
+                   raw_args.size.to_u8
+                 end
+          register_compiled_function(CompiledFunction.new(k, argc))
+          pending_defs << {k, d}
+        end
+      end
+      # Inherit superclass methods onto late-instantiated generic classes
+      anc_name = cls_info.superclass_name
+      seen_anc = Set(String).new
+      while anc_name && !seen_anc.includes?(anc_name)
+        seen_anc << anc_name
+        if sc_info = @classes[anc_name]?
+          sc_info.methods.each do |m_name, m_def|
+            unless cls_info.methods.has_key?(m_name)
+              cls_info.methods[m_name] = m_def
+              fn_name = "#{cls_name}##{m_name}"
+              conv_args = m_def.args.reject { |a| a.name == "self" }
+              register_overloaded_def(fn_name, conv_args, m_def)
+              @program_defs.each do |k, d|
+                if k == fn_name || k.starts_with?("#{fn_name}$")
+                  unless @function_indices.has_key?(k)
+                    argc = (d.args.first?.try(&.name) == "self" ? d.args.size : d.args.size + 1).to_u8
+                    register_compiled_function(CompiledFunction.new(k, argc))
+                    pending_defs << {k, d}
+                  end
+                end
+              end
+            end
+          end
+          sc_info.method_return_types.each { |m_name, r_t| cls_info.method_return_types[m_name] ||= r_t }
+          anc_name = sc_info.superclass_name
+        else
+          break
+        end
+      end
+      resolve_class_delegates!(cls_info)
+      pending_defs.each do |(k, d)|
+        compile_function(d, k)
+      end
+    end
+
+    # Unifies an AST type pattern (e.g. `T`, `Array(T)`, `T.class`, `Tuple(A, B)`) against a concrete inferred type string
+    private def unify_type_pattern(
+      pattern : Crystal::ASTNode?,
+      concrete_type : String?,
+      call_arg_ast : Crystal::ASTNode?,
+      target_vars : Set(String),
+      bindings : Hash(String, String),
+    ) : Nil
+      return unless pattern
+      case pattern
+      when Crystal::Metaclass
+        inner = pattern.name.to_s.strip
+        if target_vars.includes?(inner) && call_arg_ast
+          if call_arg_ast.is_a?(Crystal::Path) || call_arg_ast.is_a?(Crystal::Generic)
+            bindings[inner] ||= normalize_type_name(call_arg_ast.to_s)
+          end
+        end
+      when Crystal::Path
+        pname = pattern.names.join("::")
+        if target_vars.includes?(pname) && concrete_type && concrete_type != "Nil"
+          bindings[pname] ||= concrete_type
+        end
+      when Crystal::Generic
+        return unless concrete_type
+        if paren = concrete_type.index('(')
+          if concrete_type.ends_with?(")")
+            c_args = split_top_level_type_args(concrete_type[(paren + 1)...-1])
+            pattern.type_vars.each_with_index do |ptv, i|
+              unify_type_pattern(ptv, c_args[i]?, nil, target_vars, bindings)
+            end
+          end
+        elsif concrete_type.includes?("__")
+          parts = concrete_type.split("__")
+          c_args = parts[1..-1]
+          pattern.type_vars.each_with_index do |ptv, i|
+            unify_type_pattern(ptv, c_args[i]?, nil, target_vars, bindings)
+          end
+        end
+      end
+    end
+
+    def infer_generic_ctor_type_args(
+      tmpl : Crystal::ClassDef,
+      call_args : Array(Crystal::ASTNode),
+      named_args : Array(Crystal::NamedArgument)? = nil,
+    ) : Array(String)
+      tvs = tmpl.type_vars || [] of String
+      return [] of String if tvs.empty?
+
+      if si = tmpl.splat_index
+        # For variadic `*T`, check if `initialize` takes `*elems : *T` or positional args after prefix
+        body_nodes = tmpl.body.is_a?(Crystal::Expressions) ? tmpl.body.as(Crystal::Expressions).expressions : [tmpl.body]
+        init_def = body_nodes.find { |n| n.is_a?(Crystal::Def) && n.as(Crystal::Def).name == "initialize" }.as?(Crystal::Def)
+        if init_def && init_def.args.size == si + 1 && init_def.splat_index == si
+          out_v = [] of String
+          call_args.each { |ca| out_v << (infer_expr_type(ca) || "Int32") }
+          return out_v
+        end
+      end
+
+      tv_set = tvs.to_set
+      bindings = Hash(String, String).new
+      body_nodes = tmpl.body.is_a?(Crystal::Expressions) ? tmpl.body.as(Crystal::Expressions).expressions : [tmpl.body]
+
+      # Collect field type restrictions (`property value : T`, `@first : K`)
+      field_patterns = Hash(String, Crystal::ASTNode).new
+      body_nodes.each do |bn|
+        raw_bn = bn.is_a?(Crystal::VisibilityModifier) ? bn.as(Crystal::VisibilityModifier).exp : bn
+        if raw_bn.is_a?(Crystal::TypeDeclaration)
+          field_patterns[raw_bn.var.to_s.gsub(/^@/, "")] = raw_bn.declared_type
+        elsif raw_bn.is_a?(Crystal::Call) && ["property", "getter", "setter", "property?", "getter?", "property!", "getter!"].includes?(raw_bn.name)
+          raw_bn.args.each do |pa|
+            if pa.is_a?(Crystal::TypeDeclaration)
+              field_patterns[pa.var.to_s.gsub(/^@/, "")] = pa.declared_type
+            end
+          end
+        end
+      end
+
+      init_defs = body_nodes.select(Crystal::Def).select { |d| d.name == "initialize" }
+      init_def = init_defs.find { |d| call_args.size <= d.args.size } || init_defs.first?
+      if idef = init_def
+        call_args.each_with_index do |carg, idx|
+          break unless param = idef.args[idx]?
+          clean_p = param.name.gsub(/^@/, "")
+          pat = param.restriction || field_patterns[clean_p]?
+          unify_type_pattern(pat, infer_expr_type(carg), carg, tv_set, bindings)
+        end
+        named_args.try(&.each do |na|
+          if param = idef.args.find { |a| a.name.gsub(/^@/, "") == na.name || a.external_name.gsub(/^@/, "") == na.name }
+            clean_p = param.name.gsub(/^@/, "")
+            pat = param.restriction || field_patterns[clean_p]?
+            unify_type_pattern(pat, infer_expr_type(na.value), na.value, tv_set, bindings)
+          end
+        end)
+      end
+
+      tvs.map_with_index do |tv, idx|
+        bindings[tv]? || infer_expr_type(call_args[idx]?) || "Int32"
+      end
+    end
+
+    def specialize_forall_method_if_needed(
+      base_fn_key : String,
+      def_node : Crystal::Def?,
+      call_node : Crystal::Call,
+    ) : String?
+      return nil unless def_node
+      fvars = def_node.free_vars
+      return nil unless fvars && !fvars.empty?
+
+      fv_set = fvars.to_set
+      bindings = Hash(String, String).new
+      raw_params = def_node.args.reject { |a| a.name == "self" }
+      call_node.args.each_with_index do |carg, idx|
+        next unless param = raw_params[idx]?
+        unify_type_pattern(param.restriction, infer_expr_type(carg), carg, fv_set, bindings)
+      end
+      call_node.named_args.try(&.each do |na|
+        if param = raw_params.find { |a| a.name.gsub(/^@/, "") == na.name || a.external_name.gsub(/^@/, "") == na.name }
+          unify_type_pattern(param.restriction, infer_expr_type(na.value), na.value, fv_set, bindings)
+        end
+      end)
+
+      concrete_fargs = fvars.map { |fv| bindings[fv]? || "Int32" }
+      spec_base = mangle_generic_name("#{base_fn_key.split('$').first}__forall", concrete_fargs)
+      if existing_spec = @program_defs[spec_base]?
+        if @compiling_functions && !@function_indices.has_key?(spec_base)
+          raw_a0 = existing_spec.args.map(&.name)
+          argc0 = if spec_base.includes?("#") && (raw_a0.empty? || raw_a0.first != "self")
+                    (raw_a0.size + 1).to_u8
+                  else
+                    raw_a0.size.to_u8
+                  end
+          register_compiled_function(CompiledFunction.new(spec_base, argc0))
+          compile_function(existing_spec, spec_base)
+        end
+        return spec_base
+      end
+
+      type_map = build_generic_type_map(fvars, nil, concrete_fargs)
+      subst = GenericSubstituter.new(type_map, self)
+
+      new_args = def_node.args.map do |a|
+        if a.name == "self"
+          a
+        else
+          new_res = a.restriction.try do |r|
+            if r.is_a?(Crystal::Metaclass)
+              nil # metaclass `Int32` argument passes type ID integer at runtime
+            else
+              r.clone.transform(subst).as(Crystal::ASTNode)
+            end
+          end
+          new_dv = a.default_value.try { |dv| dv.clone.transform(subst).as(Crystal::ASTNode) }
+          Crystal::Arg.new(a.name, default_value: new_dv, restriction: new_res, external_name: a.external_name)
+        end
+      end
+      new_ret = def_node.return_type.try { |rt| rt.clone.transform(subst).as(Crystal::ASTNode) }
+      new_body = def_node.body.clone.transform(subst)
+      scan_and_instantiate_generics(new_ret)
+      scan_and_instantiate_generics(new_body)
+
+      spec_def = Crystal::Def.new(spec_base, new_args, new_body, return_type: new_ret, block_arg: def_node.block_arg, splat_index: def_node.splat_index, double_splat: def_node.double_splat)
+      @program_defs[spec_base] = spec_def
+      if hash_idx = spec_base.index('#')
+        owner_cls = spec_base[0...hash_idx]
+        m_only = spec_base[(hash_idx + 1)..-1]
+        if ci = @classes[owner_cls]?
+          ci.methods[m_only] = spec_def
+          if nrt = new_ret
+            ci.method_return_types[m_only] = normalize_type_name(nrt.to_s)
+          end
+        end
+      end
+
+      if @compiling_functions && !@function_indices.has_key?(spec_base)
+        raw_a = spec_def.args.map(&.name)
+        argc = if spec_base.includes?("#") && (raw_a.empty? || raw_a.first != "self")
+                 (raw_a.size + 1).to_u8
+               else
+                 raw_a.size.to_u8
+               end
+        register_compiled_function(CompiledFunction.new(spec_base, argc))
+        compile_function(spec_def, spec_base)
+      end
+      spec_base
+    end
+
+    def find_and_specialize_forall_callee(base_name : String, call_node : Crystal::Call) : String?
+      cand_def = @program_defs[base_name]?
+      if cand_def.nil?
+        prefix = "#{base_name}$"
+        @program_defs.each do |k, d|
+          if k.starts_with?(prefix) && (fvs = d.free_vars) && !fvs.empty?
+            cand_def = d
+            break
+          end
+        end
+      end
+      if cand_def && (fvs = cand_def.free_vars) && !fvs.empty?
+        return specialize_forall_method_if_needed(base_name, cand_def, call_node)
+      end
+      nil
     end
 
     # Lazily registers memoized stdlib templates only when referenced by the program.
@@ -215,16 +579,19 @@ module Citrine
     end
 
     private def instantiate_program_generics(program : ParsedProgram)
-      return if program.generic_structs.empty?
+      return if program.generic_structs.empty? && program.generic_modules.empty? && program.type_aliases.empty?
+      program.type_aliases.each_value { |av| scan_and_instantiate_generics(av) }
       program.top_level_nodes.each { |n| scan_and_instantiate_generics(n) }
       program.defs.each_value { |d| scan_and_instantiate_generics(d) }
       program.structs.values.to_a.each { |c| scan_and_instantiate_generics(c) }
-      program.modules.each_value { |m| scan_and_instantiate_generics(m) }
+      program.modules.values.to_a.each { |m| scan_and_instantiate_generics(m) }
     end
 
     private def scan_and_instantiate_generics(node : Crystal::ASTNode?)
       return unless node
       case node
+      when Crystal::Include, Crystal::Extend
+        scan_and_instantiate_generics(node.name)
       when Crystal::Generic
         node.type_vars.each { |tv| scan_and_instantiate_generics(tv) }
         base = node.name.to_s.gsub(/^::/, "")
@@ -233,6 +600,8 @@ module Citrine
           if (base == "Deque" || base == "Set") && (prog = @program) && !prog.structs.has_key?("Exception")
             prog.structs["Exception"] = StdlibPrelude.exception_def
           end
+        elsif generic_module_exists?(base)
+          ensure_generic_module_instantiated(base, node.type_vars.map(&.to_s))
         end
       when Crystal::Expressions
         node.expressions.each { |e| scan_and_instantiate_generics(e) }

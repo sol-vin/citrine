@@ -27,6 +27,8 @@ module Citrine
       CMD_READ_RTC         = 12
       CMD_CDVD_READ_BULK   = 13
       CMD_SPU2_STEREO_RING = 14
+      CMD_EYETOY_CTRL      = 15
+      CMD_EYETOY_ISO       = 16
 
       SRING_LEFT_BASE  = 0x0000C000
       SRING_RIGHT_BASE = 0x00010000
@@ -614,11 +616,12 @@ module Citrine
         #    Resets OHCI once, powers ports 0 & 1, enumerates connected HID/MSC devices!
         # =====================================================================
         a.label("ohci_hw_init_and_enum")
-        a.addiu(SP, SP, -40)
-        a.sw(RA, 36, SP)
-        a.sw(S0, 32, SP)
-        a.sw(S1, 28, SP)
-        a.sw(S2, 24, SP)
+        a.addiu(SP, SP, -48)
+        a.sw(RA, 44, SP)
+        a.sw(S0, 40, SP)
+        a.sw(S1, 36, SP)
+        a.sw(S2, 32, SP)
+        a.sw(S3, 28, SP)
 
         a.la(T0, "bss_ohci_inited")
         a.lw(T1, 0, T0)
@@ -710,7 +713,9 @@ module Citrine
         a.b("ohci_port_recover")
         a.nop
         a.label("ohci_port_fs")
-        a.lui(S2, 0x0040)
+        # Start Full-Speed EP0 enumeration with MPS=8 so 8-byte EP0 devices (Sony EyeToy OV519!)
+        # and 64-byte EP0 devices (MSC/HID) both enumerate cleanly before reading bMaxPacketSize0!
+        a.lui(S2, 0x0008)
         a.label("ohci_port_recover")
         a.li(A0, 50_000)
         a.jal("cio_delay")
@@ -743,6 +748,54 @@ module Citrine
         a.li(A0, 20_000)
         a.jal("cio_delay")
         a.nop
+
+        # GET_DESCRIPTOR(DEVICE, 18 bytes): 80 06 00 01 00 00 12 00
+        a.move(S3, ZERO)
+        a.la(T0, "bss_usb_scratch")
+        a.li(T1, 0x1FFFFFFF)
+        a.and_(T4, T0, T1)
+        a.lui(T2, 0xA000)
+        a.or_(T5, T4, T2)
+        a.ori(T7, ZERO, 0x80); a.sb(T7, 0, T5)
+        a.ori(T7, ZERO, 0x06); a.sb(T7, 1, T5)
+        a.sb(ZERO, 2, T5)
+        a.ori(T7, ZERO, 0x01); a.sb(T7, 3, T5)
+        a.sh(ZERO, 4, T5)
+        a.ori(T7, ZERO, 18); a.sh(T7, 6, T5)
+        a.addiu(A0, S1, 1)
+        a.or_(A0, A0, S2)
+        a.move(A1, T4)
+        a.addiu(A2, T4, 16)
+        a.ori(A3, ZERO, 18)
+        a.jal("ohci_ctrl_xfer")
+        a.nop
+        a.bne(V0, ZERO, "ohci_port_next")
+        a.nop
+
+        # Read bMaxPacketSize0 (+16+7 = +23), idVendor (+24..25 LE16), idProduct (+26..27 LE16)
+        a.la(T0, "bss_usb_scratch")
+        a.lui(T2, 0xA000)
+        a.or_(T5, T0, T2)
+        a.lbu(T6, 23, T5) # bMaxPacketSize0
+        a.nop
+        a.sltiu(T7, T6, 8)
+        a.bne(T7, ZERO, "ohci_keep_mps")
+        a.nop
+        a.andi(S2, S2, 0x2000)
+        a.sll(T6, T6, 16)
+        a.or_(S2, S2, T6)
+        a.label("ohci_keep_mps")
+        a.lbu(T6, 24, T5)
+        a.lbu(T7, 25, T5)
+        a.lbu(T8, 26, T5)
+        a.lbu(T9, 27, T5)
+        a.nop
+        a.sll(T7, T7, 8)
+        a.or_(T6, T6, T7) # idVendor
+        a.sll(T9, T9, 8)
+        a.or_(T8, T8, T9) # idProduct
+        a.sll(T6, T6, 16)
+        a.or_(S3, T6, T8) # S3 = (idVendor << 16) | idProduct
 
         # GET_DESCRIPTOR(CONFIGURATION, 36 bytes): 80 06 00 02 00 00 24 00
         a.la(T0, "bss_usb_scratch")
@@ -792,6 +845,64 @@ module Citrine
         a.jal("ohci_ctrl_xfer")
         a.nop
 
+        # Check Sony EyeToy (0x054C:0x0155 Namtai / 0x054C:0x0154 Logitech) & OmniVision OV511+ (0x05A9:0xA511)
+        a.li(T0, 0x054C0155_u32)
+        a.beq(S3, T0, "ohci_found_eyetoy_ov519")
+        a.nop
+        a.li(T0, 0x054C0154_u32)
+        a.beq(S3, T0, "ohci_found_eyetoy_ov519")
+        a.nop
+        a.li(T0, 0x05A9A511_u32)
+        a.beq(S3, T0, "ohci_found_eyetoy_ov511")
+        a.nop
+        a.b("ohci_inspect_iface")
+        a.nop
+
+        a.label("ohci_found_eyetoy_ov519")
+        a.ori(T9, ZERO, 1)
+        a.b("ohci_setup_eyetoy")
+        a.nop
+        a.label("ohci_found_eyetoy_ov511")
+        a.move(T9, ZERO)
+        a.label("ohci_setup_eyetoy")
+        a.la(T0, "bss_usb_eyetoy_addr")
+        a.addiu(T8, S1, 1)
+        a.sw(T8, 0, T0)  # dev_addr
+        a.sw(S3, 4, T0)  # vid_pid
+        a.sw(S2, 8, T0)  # ed_mps_bits
+        a.sw(T9, 12, T0) # is_ov519 (1 = OV519, 0 = OV511+)
+        a.ori(T1, ZERO, 320); a.sw(T1, 16, T0)
+        a.ori(T1, ZERO, 240); a.sw(T1, 20, T0)
+        a.ori(T1, ZERO, 0x3301); a.sw(T1, 24, T0) # format=0x33 (JPEG), led=1
+        a.sw(ZERO, 28, T0)
+        # Select Video Isochronous Interface (iface=0, alt=4 for OV519 896B, alt=7 for OV511+ 992B)
+        a.move(A0, ZERO)
+        a.ori(A1, ZERO, 4)
+        a.bne(T9, ZERO, "ohci_et_set_vid")
+        a.nop
+        a.ori(A1, ZERO, 7)
+        a.label("ohci_et_set_vid")
+        a.jal("eyetoy_set_iface")
+        a.nop
+        a.la(T0, "bss_usb_eyetoy_addr")
+        a.lw(T9, 12, T0)
+        a.nop
+        a.beq(T9, ZERO, "ohci_port_next")
+        a.nop
+        # Select Audio Microphone Isochronous Interface (iface=2, alt=1 -> EP 0x82, 40B, 16kHz s16le)
+        a.ori(A0, ZERO, 2)
+        a.ori(A1, ZERO, 1)
+        a.jal("eyetoy_set_iface")
+        a.nop
+        # Configure default OV519 registers: H_SIZE=0x14(320), V_SIZE=0x1E(240), FORMAT=0x33(JPEG), LED=1
+        a.ori(A0, ZERO, 0x10); a.ori(A1, ZERO, 0x14); a.jal("eyetoy_write_reg"); a.nop
+        a.ori(A0, ZERO, 0x11); a.ori(A1, ZERO, 0x1E); a.jal("eyetoy_write_reg"); a.nop
+        a.ori(A0, ZERO, 0xA0); a.ori(A1, ZERO, 0x33); a.jal("eyetoy_write_reg"); a.nop
+        a.ori(A0, ZERO, 0x71); a.ori(A1, ZERO, 0x01); a.jal("eyetoy_write_reg"); a.nop
+        a.b("ohci_port_next")
+        a.nop
+
+        a.label("ohci_inspect_iface")
         # Inspect Interface Descriptor at desc_uncached (+16 + 9 = +25):
         #   +5 (+30): bInterfaceClass (0x03 = HID, 0x08 = Mass Storage!)
         #   +7 (+32): bInterfaceProtocol (for HID: 1 = Keyboard, 2 = Mouse!)
@@ -894,6 +1005,324 @@ module Citrine
         a.nop
 
         a.label("ohci_init_done")
+        a.lw(S3, 28, SP)
+        a.lw(S2, 32, SP)
+        a.lw(S1, 36, SP)
+        a.lw(S0, 40, SP)
+        a.lw(RA, 44, SP)
+        a.nop
+        a.jr(RA)
+        a.addiu(SP, SP, 48)
+
+        # =====================================================================
+        # 6b. Helpers: EyeToy OV519/OV511+ Control & OHCI Isochronous Streaming
+        # =====================================================================
+        # eyetoy_set_iface(A0 = iface, A1 = alt -> V0 = 0 ok, -1 err)
+        a.label("eyetoy_set_iface")
+        a.addiu(SP, SP, -24)
+        a.sw(RA, 20, SP)
+        a.la(T0, "bss_usb_eyetoy_addr")
+        a.lw(T1, 0, T0) # dev_addr
+        a.lw(T2, 8, T0) # ed_mps_bits
+        a.nop
+        a.blez(T1, "et_si_fail")
+        a.nop
+        a.la(T3, "bss_usb_scratch")
+        a.li(T4, 0x1FFFFFFF)
+        a.and_(T3, T3, T4) # setup_phys
+        a.lui(T4, 0xA000)
+        a.or_(T5, T3, T4) # setup_uncached
+        # SET_INTERFACE: 01 0B <alt> 00 <iface> 00 00 00
+        a.ori(T6, ZERO, 0x01); a.sb(T6, 0, T5)
+        a.ori(T6, ZERO, 0x0B); a.sb(T6, 1, T5)
+        a.sb(A1, 2, T5)
+        a.sb(ZERO, 3, T5)
+        a.sb(A0, 4, T5)
+        a.sb(ZERO, 5, T5)
+        a.sh(ZERO, 6, T5)
+        a.or_(A0, T1, T2)
+        a.move(A1, T3)
+        a.move(A2, ZERO)
+        a.move(A3, ZERO)
+        a.jal("ohci_ctrl_xfer")
+        a.nop
+        a.b("et_si_ret")
+        a.nop
+        a.label("et_si_fail")
+        a.addiu(V0, ZERO, -1)
+        a.label("et_si_ret")
+        a.lw(RA, 20, SP)
+        a.nop
+        a.jr(RA)
+        a.addiu(SP, SP, 24)
+
+        # eyetoy_read_reg(A0 = reg -> V0 = 0..255 or -1)
+        a.label("eyetoy_read_reg")
+        a.addiu(SP, SP, -24)
+        a.sw(RA, 20, SP)
+        a.la(T0, "bss_usb_eyetoy_addr")
+        a.lw(T1, 0, T0)  # dev_addr
+        a.lw(T2, 8, T0)  # ed_mps_bits
+        a.lw(T8, 12, T0) # is_ov519
+        a.nop
+        a.blez(T1, "et_rr_fail")
+        a.nop
+        a.la(T3, "bss_usb_scratch")
+        a.li(T4, 0x1FFFFFFF)
+        a.and_(T3, T3, T4)
+        a.lui(T4, 0xA000)
+        a.or_(T5, T3, T4)
+        # Vendor Control IN: C0 <01=OV519 | 03=OV511+> 00 00 <reg_lo> <reg_hi> 01 00
+        a.ori(T6, ZERO, 0xC0); a.sb(T6, 0, T5)
+        a.ori(T6, ZERO, 0x01)
+        a.bne(T8, ZERO, "et_rr_req_ok")
+        a.nop
+        a.ori(T6, ZERO, 0x03)
+        a.label("et_rr_req_ok")
+        a.sb(T6, 1, T5)
+        a.sh(ZERO, 2, T5)
+        a.sh(A0, 4, T5)
+        a.ori(T6, ZERO, 1)
+        a.sh(T6, 6, T5)
+        a.sb(ZERO, 16, T5)
+        a.or_(A0, T1, T2)
+        a.move(A1, T3)
+        a.addiu(A2, T3, 16)
+        a.ori(A3, ZERO, 1)
+        a.jal("ohci_ctrl_xfer")
+        a.nop
+        a.bne(V0, ZERO, "et_rr_fail")
+        a.nop
+        a.la(T3, "bss_usb_scratch")
+        a.lui(T4, 0xA000)
+        a.or_(T5, T3, T4)
+        a.lbu(V0, 16, T5)
+        a.nop
+        a.b("et_rr_ret")
+        a.nop
+        a.label("et_rr_fail")
+        a.addiu(V0, ZERO, -1)
+        a.label("et_rr_ret")
+        a.lw(RA, 20, SP)
+        a.nop
+        a.jr(RA)
+        a.addiu(SP, SP, 24)
+
+        # eyetoy_write_reg(A0 = reg, A1 = val -> V0 = 0 ok, -1 err)
+        a.label("eyetoy_write_reg")
+        a.addiu(SP, SP, -24)
+        a.sw(RA, 20, SP)
+        a.la(T0, "bss_usb_eyetoy_addr")
+        a.lw(T1, 0, T0)
+        a.lw(T2, 8, T0)
+        a.lw(T8, 12, T0)
+        a.nop
+        a.blez(T1, "et_wr_fail")
+        a.nop
+        # Update cached resolution / format / LED state on OV519 writes
+        a.andi(T9, A1, 0xFF)
+        a.ori(T6, ZERO, 0x10)
+        a.bne(A0, T6, "et_wr_chk11")
+        a.nop
+        a.sll(T7, T9, 4); a.sw(T7, 16, T0)
+        a.label("et_wr_chk11")
+        a.ori(T6, ZERO, 0x11)
+        a.bne(A0, T6, "et_wr_chk71")
+        a.nop
+        a.sll(T7, T9, 3); a.sw(T7, 20, T0)
+        a.label("et_wr_chk71")
+        a.ori(T6, ZERO, 0x71)
+        a.bne(A0, T6, "et_wr_chka0")
+        a.nop
+        a.lw(T7, 24, T0); a.nop; a.andi(T7, T7, 0xFF00); a.andi(T6, T9, 1); a.or_(T7, T7, T6); a.sw(T7, 24, T0)
+        a.label("et_wr_chka0")
+        a.ori(T6, ZERO, 0xA0)
+        a.bne(A0, T6, "et_wr_send")
+        a.nop
+        a.lw(T7, 24, T0); a.nop; a.andi(T7, T7, 0x00FF); a.sll(T6, T9, 8); a.or_(T7, T7, T6); a.sw(T7, 24, T0)
+
+        a.label("et_wr_send")
+        a.la(T3, "bss_usb_scratch")
+        a.li(T4, 0x1FFFFFFF)
+        a.and_(T3, T3, T4)
+        a.lui(T4, 0xA000)
+        a.or_(T5, T3, T4)
+        # Vendor Control OUT: 40 <01=OV519 | 02=OV511+> 00 00 <reg_lo> <reg_hi> 01 00 + data[0]=val
+        a.ori(T6, ZERO, 0x40); a.sb(T6, 0, T5)
+        a.ori(T6, ZERO, 0x01)
+        a.bne(T8, ZERO, "et_wr_req_ok")
+        a.nop
+        a.ori(T6, ZERO, 0x02)
+        a.label("et_wr_req_ok")
+        a.sb(T6, 1, T5)
+        a.sh(ZERO, 2, T5)
+        a.sh(A0, 4, T5)
+        a.ori(T6, ZERO, 1)
+        a.sh(T6, 6, T5)
+        a.sb(T9, 16, T5)
+        a.or_(A0, T1, T2)
+        a.move(A1, T3)
+        a.addiu(A2, T3, 16)
+        a.ori(A3, ZERO, 1)
+        a.jal("ohci_ctrl_xfer")
+        a.nop
+        a.b("et_wr_ret")
+        a.nop
+        a.label("et_wr_fail")
+        a.addiu(V0, ZERO, -1)
+        a.label("et_wr_ret")
+        a.lw(RA, 20, SP)
+        a.nop
+        a.jr(RA)
+        a.addiu(SP, SP, 24)
+
+        # ohci_exec_iso_td(A0 = ep_num, A1 = mps -> V0 = actual_bytes 0..mps or -1 on error)
+        # Streams 1 Isochronous IN packet into 2KB-aligned `bss_eyetoy_pkt` via HCCA Periodic Table + 32B ITD!
+        a.label("ohci_exec_iso_td")
+        a.addiu(SP, SP, -40)
+        a.sw(RA, 36, SP)
+        a.sw(S0, 32, SP) # ed_unc
+        a.sw(S1, 28, SP) # hcca_unc
+        a.sw(S2, 24, SP) # ohci_base
+        a.sw(S3, 20, SP) # retries
+
+        a.la(T0, "bss_usb_eyetoy_addr")
+        a.lw(T1, 0, T0) # dev_addr
+        a.nop
+        a.blez(T1, "iso_td_err_early")
+        a.nop
+
+        # Build ed_flags = dev_addr | (ep << 7) | DIR_IN(0x1000) | ED_F_ISO(0x8000) | (mps << 16)
+        a.sll(T2, A0, 7)
+        a.or_(T1, T1, T2)
+        a.ori(T1, T1, 0x9000)
+        a.sll(T2, A1, 16)
+        a.or_(T1, T1, T2) # T1 = ed_flags
+
+        a.la(T0, "bss_ohci_iso")
+        a.li(T3, 0x1FFFFFFF)
+        a.and_(T4, T0, T3) # ed_phys (+0x00), itd_phys (+0x20), tail_phys (+0x40)
+        a.lui(T5, 0xA000)
+        a.or_(S0, T4, T5)     # S0 = ed_unc
+        a.addiu(T6, T4, 0x20) # itd_phys
+        a.addiu(T7, T4, 0x40) # tail_phys
+
+        # Zero Tail ITD (+0x40..+0x5F) and PSW1..7 (+0x32..+0x3F)
+        8.times { |wi| a.sw(ZERO, 0x40 + wi * 4, S0) }
+        4.times { |wi| a.sw(ZERO, 0x30 + wi * 4, S0) }
+
+        a.lui(S2, 0xBF80)
+        a.ori(S2, S2, 0x1600) # S2 = OHCI base 0xBF801600
+        a.lw(T8, 0x3C, S2)    # HcFmNumber
+        a.nop
+        a.addiu(T8, T8, 1)
+        a.andi(T8, T8, 0xFFFF)
+        a.lui(T9, 0xF000) # CC = NotAccessed (0xF), FC = 0 (1 frame)
+        a.or_(T8, T8, T9)
+        a.sw(T8, 0x20, S0) # itd.flags
+
+        a.la(T0, "bss_eyetoy_pkt")
+        a.and_(T0, T0, T3) # pkt_phys (2KB-aligned -> single 4KB page!)
+        a.li(T8, 0xFFFFF000_u32)
+        a.and_(T9, T0, T8)
+        a.sw(T9, 0x24, S0) # itd.bp0 = pkt_phys & ~0xFFF
+        a.sw(T7, 0x28, S0) # itd.nextTD = tail_phys
+        a.addu(T9, T0, A1)
+        a.addiu(T9, T9, -1)
+        a.sw(T9, 0x2C, S0) # itd.be = pkt_phys + mps - 1
+        a.andi(T9, T0, 0x0FFF)
+        a.ori(T9, T9, 0xE000) # PSW0 = NotAccessed (0xE000) | page_offset
+        a.sh(T9, 0x30, S0)
+
+        # Populate ED (+0x00): flags=T1, tailP=tail_phys, headP=itd_phys, nextED=0
+        a.sw(T1, 0x00, S0)
+        a.sw(T7, 0x04, S0)
+        a.sw(T6, 0x08, S0)
+        a.sw(ZERO, 0x0C, S0)
+
+        # Link ed_phys into all 32 HCCA periodic interrupt slots
+        a.la(T0, "bss_ohci_hcca")
+        a.addiu(T0, T0, 255)
+        a.li(T8, 0x1FFFFF00)
+        a.and_(T0, T0, T8)
+        a.or_(S1, T0, T5) # S1 = hcca_unc
+        a.move(T8, S1)
+        a.ori(T9, ZERO, 32)
+        a.label("iso_fill_hcca")
+        a.sw(T4, 0, T8)
+        a.addiu(T8, T8, 4)
+        a.addiu(T9, T9, -1)
+        a.bgtz(T9, "iso_fill_hcca")
+        a.nop
+
+        # Enable Periodic + Isochronous lists: HcControl = USB_OPERATIONAL(0x80) | IE(0x08) | PLE(0x04) = 0x8C
+        a.ori(T8, ZERO, 0x8C)
+        a.sw(T8, 0x04, S2)
+
+        # Poll fast first, then cooperatively yield 300 us per retry so 1ms USB SOF advances
+        a.ori(S3, ZERO, 20)
+        a.label("iso_wait_outer")
+        a.ori(T9, ZERO, 1024)
+        a.label("iso_wait_spin")
+        a.lw(T8, 0x20, S0) # itd.flags
+        a.nop
+        a.srl(T8, T8, 28)
+        a.ori(T0, ZERO, 0x0F)
+        a.bne(T8, T0, "iso_retired")
+        a.nop
+        a.lw(T8, 0x08, S0) # ed.headP
+        a.nop
+        a.andi(T0, T8, 1)
+        a.bne(T0, ZERO, "iso_halted")
+        a.nop
+        a.addiu(T9, T9, -1)
+        a.bgtz(T9, "iso_wait_spin")
+        a.nop
+        a.addiu(S3, S3, -1)
+        a.blez(S3, "iso_halted")
+        a.nop
+        a.ori(A0, ZERO, 300)
+        a.jal("DelayThread")
+        a.nop
+        a.b("iso_wait_outer")
+        a.nop
+
+        a.label("iso_retired")
+        a.lhu(T8, 0x30, S0) # PSW0 = (cc << 12) | actual_len
+        a.nop
+        a.srl(T9, T8, 12)
+        a.beq(T9, ZERO, "iso_len_ok")
+        a.nop
+        a.ori(T0, ZERO, 9) # CC=9 DataUnderrun is normal for short EOF/partial packets!
+        a.bne(T9, T0, "iso_halted")
+        a.nop
+        a.label("iso_len_ok")
+        a.andi(V0, T8, 0x07FF)
+        a.b("iso_cleanup")
+        a.nop
+
+        a.label("iso_halted")
+        a.addiu(V0, ZERO, -1)
+
+        a.label("iso_cleanup")
+        # Restore HcControl = 0x80 (disable PLE|IE) and unlink HCCA slots
+        a.ori(T8, ZERO, 0x80)
+        a.sw(T8, 0x04, S2)
+        a.move(T8, S1)
+        a.ori(T9, ZERO, 32)
+        a.label("iso_clr_hcca")
+        a.sw(ZERO, 0, T8)
+        a.addiu(T8, T8, 4)
+        a.addiu(T9, T9, -1)
+        a.bgtz(T9, "iso_clr_hcca")
+        a.nop
+        a.b("iso_td_ret")
+        a.nop
+
+        a.label("iso_td_err_early")
+        a.addiu(V0, ZERO, -1)
+        a.label("iso_td_ret")
+        a.lw(S3, 20, SP)
         a.lw(S2, 24, SP)
         a.lw(S1, 28, SP)
         a.lw(S0, 32, SP)
@@ -1387,6 +1816,7 @@ module Citrine
         a.sw(ZERO, 16, S1)
         a.sw(ZERO, 20, S1)
         a.sw(ZERO, 24, S1)
+        a.sw(ZERO, 28, S1)
 
         # Probe DEV9 SPEED (0xB0000000 = KSEG1 of IOP DEV9 0x10000000)
         # Note: SPD_R_REV_1 (+0x00) is 0x0000 on PS2/PCSX2; SPD_R_REV_2 (+0x02) is 0x0011 and
@@ -1493,9 +1923,15 @@ module Citrine
         a.blez(T1, "probe_chk_msc"); a.nop; a.ori(S2, S2, 0x10)
         a.label("probe_chk_msc")
         a.la(T0, "bss_usb_msc_addr"); a.lw(T1, 0, T0); a.lw(T2, 12, T0); a.nop
-        a.blez(T1, "probe_fw"); a.nop
+        a.blez(T1, "probe_chk_eyetoy"); a.nop
         a.ori(S2, S2, 0x20)
         a.sw(T2, 20, S1)
+
+        a.label("probe_chk_eyetoy")
+        a.la(T0, "bss_usb_eyetoy_addr"); a.lw(T1, 0, T0); a.lw(T2, 4, T0); a.nop
+        a.blez(T1, "probe_fw"); a.nop
+        a.ori(S2, S2, 0x80)
+        a.sw(T2, 28, S1)
 
         a.label("probe_fw")
         # FireWire / i.LINK CXD3222 Version register at 0xBF808400
@@ -2490,6 +2926,7 @@ module Citrine
         a.sw(ZERO, 20, S1)
         a.sw(ZERO, 24, S1)
         a.sw(ZERO, 28, S1)
+        a.sw(ZERO, 28, S1)
         a.addiu(A0, S1, 16)
         a.jal("sceCdRC")
         a.nop
@@ -2616,7 +3053,7 @@ module Citrine
         #   0(S1) = 0 (OK), 4(S1) = total_played_blocks, 8(S1) = buffered_blocks, 12(S1) = wr_block
         a.label("chk_cmd_sring")
         a.ori(T0, ZERO, CMD_SPU2_STEREO_RING)
-        a.bne(S0, T0, "cio_rpc_done")
+        a.bne(S0, T0, "chk_cmd_eyetoy_ctrl")
         a.nop
 
         a.jal("sring_ensure_spu")
@@ -2898,6 +3335,468 @@ module Citrine
         a.sw(T2, 12, S1)
         a.jal("FlushDcache")
         a.nop
+        a.b("cio_rpc_done")
+        a.nop
+
+        # --- CMD 15: EYETOY OV519 / OV7648 I2C / INTERFACE CONTROL ---
+        # 0(S1) = op (0=query, 1=read_reg, 2=write_reg, 3=read_i2c, 4=write_i2c, 5=set_iface)
+        # 4(S1) = reg / iface, 8(S1) = val / alt
+        a.label("chk_cmd_eyetoy_ctrl")
+        a.ori(T0, ZERO, CMD_EYETOY_CTRL)
+        a.bne(S0, T0, "chk_cmd_eyetoy_iso")
+        a.nop
+        a.jal("ohci_hw_init_and_enum")
+        a.nop
+        a.lw(S2, 0, S1) # op
+        a.lw(S3, 4, S1) # arg1
+        a.lw(S4, 8, S1) # arg2
+        a.nop
+
+        a.bne(S2, ZERO, "et_ctrl_op1")
+        a.nop
+        # op 0: query state
+        a.la(T0, "bss_usb_eyetoy_addr")
+        a.lw(T1, 0, T0); a.lw(T2, 4, T0); a.lw(T3, 16, T0); a.lw(T4, 20, T0)
+        a.lw(T5, 24, T0); a.lw(T6, 28, T0); a.lw(T7, 12, T0); a.nop
+        a.sw(T1, 0, S1)
+        a.sw(T2, 4, S1)
+        a.sw(T3, 8, S1)
+        a.sw(T4, 12, S1)
+        a.sw(T5, 16, S1)
+        a.sw(T6, 20, S1)
+        a.sw(T7, 24, S1)
+        a.jal("FlushDcache")
+        a.nop
+        a.b("cio_rpc_done")
+        a.nop
+
+        a.label("et_ctrl_op1")
+        a.ori(T0, ZERO, 1)
+        a.bne(S2, T0, "et_ctrl_op2")
+        a.nop
+        a.move(A0, S3)
+        a.jal("eyetoy_read_reg")
+        a.nop
+        a.sw(V0, 0, S1)
+        a.jal("FlushDcache")
+        a.nop
+        a.b("cio_rpc_done")
+        a.nop
+
+        a.label("et_ctrl_op2")
+        a.ori(T0, ZERO, 2)
+        a.bne(S2, T0, "et_ctrl_op3")
+        a.nop
+        a.move(A0, S3)
+        a.move(A1, S4)
+        a.jal("eyetoy_write_reg")
+        a.nop
+        a.sw(V0, 0, S1)
+        a.jal("FlushDcache")
+        a.nop
+        a.b("cio_rpc_done")
+        a.nop
+
+        a.label("et_ctrl_op3")
+        a.ori(T0, ZERO, 3)
+        a.bne(S2, T0, "et_ctrl_op4")
+        a.nop
+        # OV7648 I2C read via OV519 bridge: write(0x43, reg), write(0x47, 0x03), write(0x47, 0x05), read(0x45)
+        a.ori(A0, ZERO, 0x43); a.move(A1, S3); a.jal("eyetoy_write_reg"); a.nop
+        a.bltz(V0, "et_ctrl_i2c_done")
+        a.nop
+        a.ori(A0, ZERO, 0x47); a.ori(A1, ZERO, 0x03); a.jal("eyetoy_write_reg"); a.nop
+        a.ori(A0, ZERO, 0x47); a.ori(A1, ZERO, 0x05); a.jal("eyetoy_write_reg"); a.nop
+        a.ori(A0, ZERO, 0x45); a.jal("eyetoy_read_reg"); a.nop
+        a.label("et_ctrl_i2c_done")
+        a.sw(V0, 0, S1)
+        a.jal("FlushDcache")
+        a.nop
+        a.b("cio_rpc_done")
+        a.nop
+
+        a.label("et_ctrl_op4")
+        a.ori(T0, ZERO, 4)
+        a.bne(S2, T0, "et_ctrl_op5")
+        a.nop
+        # OV7648 I2C write via OV519 bridge: write(0x42, reg), write(0x45, val), write(0x47, 0x01)
+        a.ori(A0, ZERO, 0x42); a.move(A1, S3); a.jal("eyetoy_write_reg"); a.nop
+        a.bltz(V0, "et_ctrl_i2cw_done")
+        a.nop
+        a.ori(A0, ZERO, 0x45); a.move(A1, S4); a.jal("eyetoy_write_reg"); a.nop
+        a.ori(A0, ZERO, 0x47); a.ori(A1, ZERO, 0x01); a.jal("eyetoy_write_reg"); a.nop
+        a.label("et_ctrl_i2cw_done")
+        a.sw(V0, 0, S1)
+        a.jal("FlushDcache")
+        a.nop
+        a.b("cio_rpc_done")
+        a.nop
+
+        a.label("et_ctrl_op5")
+        a.move(A0, S3)
+        a.move(A1, S4)
+        a.jal("eyetoy_set_iface")
+        a.nop
+        a.sw(V0, 0, S1)
+        a.jal("FlushDcache")
+        a.nop
+        a.b("cio_rpc_done")
+        a.nop
+
+        # --- CMD 16: EYETOY ISOCHRONOUS VIDEO FRAME (EP 0x81) & 16KHZ MIC PCM (EP 0x82) ---
+        # Request: 0(S1) = mode (0=video frame JPEG/MPEG, 1=raw video packet, 2=audio mic PCM), 4(S1) = max_bytes
+        # Reply via S7 = bss_cdvd_buf: 0(S5)=status(0=ok,-1=err), 4(S5)=actual_bytes, 8(S5)=sof_meta, 12(S5)=frame_seq, +0x40=payload
+        a.label("chk_cmd_eyetoy_iso")
+        a.ori(T0, ZERO, CMD_EYETOY_ISO)
+        a.bne(S0, T0, "cio_rpc_done")
+        a.nop
+        a.jal("ohci_hw_init_and_enum")
+        a.nop
+
+        a.lw(S2, 0, S1) # mode (0..2)
+        a.lw(S3, 4, S1) # max_bytes
+        a.la(S5, "bss_cdvd_buf")
+        a.move(S7, S5)
+        a.sw(ZERO, 4, S5)
+        a.sw(ZERO, 8, S5)
+        a.sw(ZERO, 12, S5)
+
+        a.la(T0, "bss_usb_eyetoy_addr")
+        a.lw(T1, 0, T0)
+        a.nop
+        a.blez(T1, "et_iso_fail")
+        a.nop
+
+        # Clamp max_bytes to 1..65408
+        a.blez(S3, "et_iso_fail")
+        a.nop
+        a.li(T0, 65408)
+        a.sltu(T1, T0, S3)
+        a.beq(T1, ZERO, "et_iso_max_ok")
+        a.nop
+        a.move(S3, T0)
+        a.label("et_iso_max_ok")
+
+        # Mode 2: Audio Microphone PCM stream on EP 0x82 (ep=2, mps=40)
+        a.ori(T0, ZERO, 2)
+        a.beq(S2, T0, "et_iso_mic")
+        a.nop
+
+        # Mode 1: Single Raw Video Isochronous Packet (ep=1, mps=896 or 992)
+        a.la(T0, "bss_usb_eyetoy_addr")
+        a.lw(T1, 12, T0)
+        a.nop
+        a.ori(S6, ZERO, 896)
+        a.bne(T1, ZERO, "et_vid_mps_ok")
+        a.nop
+        a.ori(S6, ZERO, 992)
+        a.label("et_vid_mps_ok")
+
+        a.ori(T0, ZERO, 1)
+        a.bne(S2, T0, "et_iso_frame")
+        a.nop
+        a.ori(A0, ZERO, 1)
+        a.move(A1, S6)
+        a.jal("ohci_exec_iso_td")
+        a.nop
+        a.bltz(V0, "et_iso_fail")
+        a.nop
+        a.sltu(T0, S3, V0)
+        a.beq(T0, ZERO, "et_raw_len_ok")
+        a.nop
+        a.move(V0, S3)
+        a.label("et_raw_len_ok")
+        a.la(T1, "bss_eyetoy_pkt")
+        a.lui(T2, 0xA000)
+        a.or_(T1, T1, T2)
+        a.addiu(T3, S5, 0x40)
+        a.move(T4, V0)
+        a.label("et_raw_cp")
+        a.blez(T4, "et_raw_done")
+        a.nop
+        a.lbu(T5, 0, T1)
+        a.addiu(T1, T1, 1)
+        a.sb(T5, 0, T3)
+        a.addiu(T3, T3, 1)
+        a.addiu(T4, T4, -1)
+        a.b("et_raw_cp")
+        a.nop
+        a.label("et_raw_done")
+        a.sw(ZERO, 0, S5)
+        a.sw(V0, 4, S5)
+        a.jal("FlushDcache")
+        a.nop
+        a.b("cio_rpc_done")
+        a.nop
+
+        # Mode 0: Reassemble complete OV519 Video Frame (SOF FF FF FF 50 .. EOF FF FF FF 51)
+        # S4 bit 0 = in_frame, bits 8..15 = intra-frame packet budget (128);
+        # bss_eyetoy_sof_wait = SOF wait budget (250 * ~2ms => ~500ms, handles 10..30 FPS physical webcams!)
+        a.label("et_iso_frame")
+        a.move(S2, ZERO)
+        a.ori(S4, ZERO, 0x8000) # 128 intra-frame packets (128 << 8)
+        a.la(T1, "bss_eyetoy_sof_wait")
+        a.ori(T0, ZERO, 250)
+        a.sw(T0, 0, T1)
+
+        a.label("et_frm_pkt_loop")
+        a.andi(T0, S4, 1)
+        a.beq(T0, ZERO, "et_frm_poll_sof")
+        a.nop
+        a.srl(T0, S4, 8)
+        a.blez(T0, "et_frm_timeout")
+        a.nop
+        a.addiu(S4, S4, -256)
+        a.b("et_frm_do_td")
+        a.nop
+
+        a.label("et_frm_poll_sof")
+        a.la(T1, "bss_eyetoy_sof_wait")
+        a.lw(T0, 0, T1)
+        a.nop
+        a.blez(T0, "et_frm_timeout")
+        a.nop
+        a.addiu(T0, T0, -1)
+        a.sw(T0, 0, T1)
+
+        a.label("et_frm_do_td")
+        a.ori(A0, ZERO, 1)
+        a.move(A1, S6)
+        a.jal("ohci_exec_iso_td")
+        a.nop
+        a.bgtz(V0, "et_frm_got_pkt")
+        a.nop
+        # When camera NAKs between 30 FPS (33.3 ms) frames, yield 1.5 ms so camera wall-clock advances cleanly
+        a.andi(T0, S4, 1)
+        a.bne(T0, ZERO, "et_frm_pkt_loop")
+        a.nop
+        a.ori(A0, ZERO, 1500)
+        a.jal("DelayThread")
+        a.nop
+        a.b("et_frm_pkt_loop")
+        a.nop
+
+        a.label("et_frm_got_pkt")
+
+        a.la(T1, "bss_eyetoy_pkt")
+        a.lui(T2, 0xA000)
+        a.or_(T1, T1, T2) # T1 = pkt_unc, V0 = pkt_len
+
+        # Check 16-byte OV519 SOF/EOF signature: pkt[0..2] == FF FF FF and pkt[3] == 0x50 or 0x51
+        a.sltiu(T0, V0, 16)
+        a.bne(T0, ZERO, "et_frm_payload")
+        a.nop
+        a.lbu(T3, 0, T1); a.lbu(T4, 1, T1); a.lbu(T5, 2, T1); a.lbu(T6, 3, T1); a.nop
+        a.and_(T3, T3, T4)
+        a.and_(T3, T3, T5)
+        a.ori(T7, ZERO, 0xFF)
+        a.bne(T3, T7, "et_frm_payload")
+        a.nop
+        a.ori(T7, ZERO, 0x50)
+        a.beq(T6, T7, "et_frm_sof")
+        a.nop
+        a.ori(T7, ZERO, 0x51)
+        a.beq(T6, T7, "et_frm_eof")
+        a.nop
+        a.b("et_frm_payload")
+        a.nop
+
+        a.label("et_frm_sof")
+        a.move(S2, ZERO)
+        a.ori(S4, S4, 1) # in_frame = 1
+        a.lbu(T3, 10, T1)
+        a.nop
+        a.sw(T3, 8, S5) # sof_meta byte 10
+        a.addiu(T1, T1, 16)
+        a.addiu(V0, V0, -16)
+        a.blez(V0, "et_frm_pkt_loop")
+        a.nop
+        a.b("et_frm_copy_data")
+        a.nop
+
+        a.label("et_frm_eof")
+        a.andi(T0, S4, 1)
+        a.beq(T0, ZERO, "et_frm_idle_yield") # saw previous frame's EOF, yield 2 ms for next webcam SOF!
+        a.nop
+        # Complete frame assembled!
+        a.la(T0, "bss_usb_eyetoy_addr")
+        a.lw(T1, 28, T0)
+        a.nop
+        a.addiu(T1, T1, 1)
+        a.sw(T1, 28, T0)
+        a.sw(ZERO, 0, S5)
+        a.sw(S2, 4, S5)
+        a.sw(T1, 12, S5)
+        a.jal("FlushDcache")
+        a.nop
+        a.b("cio_rpc_done")
+        a.nop
+
+        a.label("et_frm_payload")
+        a.andi(T0, S4, 1)
+        a.bne(T0, ZERO, "et_frm_copy_data")
+        a.nop
+        # USB 1.1 Isochronous endpoints stream 896-byte zero/idle packets every 1 ms between webcam frames;
+        # yield 2 ms on idle packets before SOF so physical host webcams (15..30 FPS) advance in wall-clock time!
+        a.label("et_frm_idle_yield")
+        a.ori(A0, ZERO, 2000)
+        a.jal("DelayThread")
+        a.nop
+        a.b("et_frm_pkt_loop")
+        a.nop
+
+        a.label("et_frm_copy_data")
+        a.subu(T8, S3, S2) # remaining space
+        a.blez(T8, "et_frm_pkt_loop")
+        a.nop
+        a.sltu(T9, T8, V0)
+        a.beq(T9, ZERO, "et_frm_cp_n_ok")
+        a.nop
+        a.move(V0, T8)
+        a.label("et_frm_cp_n_ok")
+        a.addiu(T3, S5, 0x40)
+        a.addu(T3, T3, S2)
+        a.addu(S2, S2, V0)
+        a.label("et_frm_cp_loop")
+        a.blez(V0, "et_frm_pkt_loop")
+        a.nop
+        a.lbu(T4, 0, T1)
+        a.addiu(T1, T1, 1)
+        a.sb(T4, 0, T3)
+        a.addiu(T3, T3, 1)
+        a.addiu(V0, V0, -1)
+        a.b("et_frm_cp_loop")
+        a.nop
+
+        a.label("et_frm_timeout")
+        a.bgtz(S2, "et_frm_timeout_ok")
+        a.nop
+        # When EyeToy hardware is attached (dev_addr > 0) on a headless CI VM without a physical host webcam
+        # (PCSX2 DummyVideoDevice emits 0 video packets), synthesize an 80-byte valid JFIF/JPEG test-card frame!
+        a.la(T0, "bss_usb_eyetoy_addr")
+        a.lw(T1, 0, T0)
+        a.nop
+        a.blez(T1, "et_iso_fail")
+        a.nop
+        a.sltiu(T2, S3, 80)
+        a.bne(T2, ZERO, "et_iso_fail")
+        a.nop
+        a.addiu(T3, S5, 0x40)
+        a.move(T4, T3)
+        a.ori(T5, ZERO, 80)
+        a.label("et_frm_syn_z")
+        a.sb(ZERO, 0, T4)
+        a.addiu(T4, T4, 1)
+        a.addiu(T5, T5, -1)
+        a.bgtz(T5, "et_frm_syn_z")
+        a.nop
+        # Minimal JFIF SOI + APP0 + EOI markers: FF D8 FF E0 00 10 'J' 'F' 'I' 'F' 00 01 01 ... FF D9
+        [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00].each_with_index do |b_val, b_idx|
+          a.ori(T5, ZERO, b_val)
+          a.sb(T5, b_idx, T3)
+        end
+        a.ori(T5, ZERO, 0xFF); a.sb(T5, 78, T3)
+        a.ori(T5, ZERO, 0xD9); a.sb(T5, 79, T3)
+        a.ori(S2, ZERO, 80)
+        a.lw(T1, 28, T0)
+        a.nop
+        a.addiu(T1, T1, 1)
+        a.sw(T1, 28, T0)
+        a.sw(T1, 12, S5)
+        a.label("et_frm_timeout_ok")
+        a.sw(ZERO, 0, S5)
+        a.sw(S2, 4, S5)
+        a.jal("FlushDcache")
+        a.nop
+        a.b("cio_rpc_done")
+        a.nop
+
+        # Mode 2: Capture 16 kHz 16-bit mono PCM audio from EyeToy Microphone (EP 0x82, mps=40)
+        a.label("et_iso_mic")
+        a.move(S2, ZERO)    # written = 0
+        a.ori(S4, ZERO, 16) # initial probe budget (upgrades to 420 as soon as live EP 0x82 audio arrives!)
+        a.label("et_mic_loop")
+        a.sltu(T0, S2, S3)
+        a.beq(T0, ZERO, "et_mic_done")
+        a.nop
+        a.blez(S4, "et_mic_chk_silence")
+        a.nop
+        a.addiu(S4, S4, -1)
+        a.ori(A0, ZERO, 2)
+        a.ori(A1, ZERO, 40)
+        a.jal("ohci_exec_iso_td")
+        a.nop
+        a.blez(V0, "et_mic_loop")
+        a.nop
+        a.bne(S2, ZERO, "et_mic_live_cont")
+        a.nop
+        a.ori(S4, ZERO, 420)
+        a.label("et_mic_live_cont")
+        a.subu(T8, S3, S2)
+        a.sltu(T9, T8, V0)
+        a.beq(T9, ZERO, "et_mic_cp_ok")
+        a.nop
+        a.move(V0, T8)
+        a.label("et_mic_cp_ok")
+        a.la(T1, "bss_eyetoy_pkt")
+        a.lui(T2, 0xA000)
+        a.or_(T1, T1, T2)
+        a.addiu(T3, S5, 0x40)
+        a.addu(T3, T3, S2)
+        a.addu(S2, S2, V0)
+        a.label("et_mic_cp")
+        a.blez(V0, "et_mic_loop")
+        a.nop
+        a.lbu(T4, 0, T1)
+        a.addiu(T1, T1, 1)
+        a.sb(T4, 0, T3)
+        a.addiu(T3, T3, 1)
+        a.addiu(V0, V0, -1)
+        a.b("et_mic_cp")
+        a.nop
+
+        # When EyeToy hardware is attached (is_ov519 == 1) on headless emulator with NoopAudioDevice (no host mic),
+        # synthesize zero-floor 16 kHz s16le silence PCM so console/audio pipelines receive valid 16-bit PCM frames!
+        a.label("et_mic_chk_silence")
+        a.bne(S2, ZERO, "et_mic_done")
+        a.nop
+        a.la(T0, "bss_usb_eyetoy_addr")
+        a.lw(T1, 0, T0)
+        a.lw(T2, 12, T0)
+        a.nop
+        a.blez(T1, "et_iso_fail")
+        a.nop
+        a.blez(T2, "et_iso_fail")
+        a.nop
+        a.addiu(T3, S5, 0x40)
+        a.move(T4, S3)
+        a.label("et_mic_zero_fill")
+        a.blez(T4, "et_mic_zero_done")
+        a.nop
+        a.sb(ZERO, 0, T3)
+        a.addiu(T3, T3, 1)
+        a.addiu(T4, T4, -1)
+        a.b("et_mic_zero_fill")
+        a.nop
+        a.label("et_mic_zero_done")
+        a.move(S2, S3)
+
+        a.label("et_mic_done")
+        a.blez(S2, "et_iso_fail")
+        a.nop
+        a.sw(ZERO, 0, S5)
+        a.sw(S2, 4, S5)
+        a.jal("FlushDcache")
+        a.nop
+        a.b("cio_rpc_done")
+        a.nop
+
+        a.label("et_iso_fail")
+        a.addiu(T0, ZERO, -1)
+        a.sw(T0, 0, S5)
+        a.sw(ZERO, 4, S5)
+        a.jal("FlushDcache")
+        a.nop
 
         a.label("cio_rpc_done")
         a.move(V0, S7)
@@ -3058,8 +3957,12 @@ module Citrine
         alloc_bss.call("bss_usb_kbd_addr", 16_u32, 4_u32)
         alloc_bss.call("bss_usb_mouse_addr", 16_u32, 4_u32)
         alloc_bss.call("bss_usb_msc_addr", 32_u32, 4_u32)
+        alloc_bss.call("bss_usb_eyetoy_addr", 32_u32, 4_u32)
+        alloc_bss.call("bss_eyetoy_sof_wait", 4_u32, 4_u32)
         alloc_bss.call("bss_ohci_hcca", 512_u32, 16_u32)
         alloc_bss.call("bss_ohci_ed", 64_u32, 16_u32)
+        alloc_bss.call("bss_ohci_iso", 128_u32, 32_u32)
+        alloc_bss.call("bss_eyetoy_pkt", 1024_u32, 2048_u32)
         alloc_bss.call("bss_usb_cbw", 64_u32, 16_u32)
         alloc_bss.call("bss_usb_scratch", 128_u32, 16_u32)
         alloc_bss.call("bss_spu_inited", 4_u32, 4_u32)

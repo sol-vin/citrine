@@ -84,6 +84,20 @@ enum BlendMode3D : UInt8
   Additive = 2 # Additive illumination blending (SRC_ALPHA, ONE)
 end
 
+# Hardware rasterization & GS pipeline flags for `Batch3D`, `TexBatch3D`, `BatchDescriptor3D`, and `TexBatchDescriptor3D`.
+@[Flags]
+enum BatchFlags : UInt32
+  BackfaceCull  =  1_u32 # Cull back-facing triangles in screen space
+  Wireframe     =  2_u32 # Render triangle edges as Gouraud lines (`Batch3D`)
+  Bilinear      =  2_u32 # Enable hardware bilinear texture filtering (`TexBatch3D`)
+  Gouraud       =  4_u32 # Enable GS `IIP=1` Gouraud vertex color interpolation
+  AlphaBlend    =  8_u32 # Enable GS `ABE=1` source-alpha blending
+  AlphaCutout   = 16_u32 # Enable GS `ATE=1, AREF=4` alpha cutout testing (`TexBatch3D`)
+  AlphaTest     = 16_u32 # Alias for `AlphaCutout`
+  ClampUV       = 32_u32 # Clamp STQ texture coordinates to `[0, 1]` (`CLAMP_1`, `TexBatch3D`)
+  DepthReadOnly = 64_u32 # Read-only Z-buffer test (`ZMSK=1`, `TexBatch3D`)
+end
+
 # 4x4 Transformation Matrix Stack for ModelView & World transforms
 struct Matrix4
   property m : StaticArray(Float32, 16)
@@ -1254,6 +1268,274 @@ module Citrine
   def self.bake_mesh(path : String, target : String? = nil) : String
     target || File.basename(path).sub(/\.(glb|gltf|obj)$/i, ".cbm")
   end
+
+  {% unless @type.has_constant?("BatchFlags") %}
+    alias BatchFlags = ::BatchFlags
+  {% end %}
+
+  # Typed 8-word (32-byte) 16B-aligned SoA hardware batch descriptor for `Citrine.draw_batch_3d`.
+  native_descriptor! BatchDescriptor3D, words: 8 do
+    i32 :vertex_count, slot: 0
+    i32 :triangle_count, slot: 1
+    ptr :vx, Float32, slot: 2
+    ptr :vy, Float32, slot: 3
+    ptr :vz, Float32, slot: 4
+    ptr :vcol, UInt32, slot: 5
+    ptr :vidx, Int32, slot: 6
+    flags :flags, BatchFlags, slot: 7
+
+    def bind(
+      vx_ptr : Pointer(Float32),
+      vy_ptr : Pointer(Float32),
+      vz_ptr : Pointer(Float32),
+      vcol_ptr : Pointer(UInt32),
+      vidx_ptr : Pointer(Int32),
+      batch_flags : BatchFlags = BatchFlags::Gouraud | BatchFlags::BackfaceCull,
+    ) : self
+      self.vx = vx_ptr
+      self.vy = vy_ptr
+      self.vz = vz_ptr
+      self.vcol = vcol_ptr
+      self.vidx = vidx_ptr
+      self.flags = batch_flags
+      self
+    end
+
+    def set_counts(verts : Int32, tris : Int32) : self
+      self.vertex_count = verts
+      self.triangle_count = tris
+      self
+    end
+
+    def draw : Int32
+      return 0 if self.triangle_count <= 0
+      Citrine.draw_batch_3d(@raw)
+    end
+  end
+
+  # Typed 10-word (40-byte) 16B-aligned STQ textured SoA hardware batch descriptor for `Citrine.draw_tex_batch_3d`.
+  native_descriptor! TexBatchDescriptor3D, words: 10 do
+    i32 :vertex_count, slot: 0
+    i32 :triangle_count, slot: 1
+    ptr :vx, Float32, slot: 2
+    ptr :vy, Float32, slot: 3
+    ptr :vz, Float32, slot: 4
+    ptr :vu, Float32, slot: 5
+    ptr :vv, Float32, slot: 6
+    ptr :vcol, UInt32, slot: 7
+    ptr :vidx, Int32, slot: 8
+    flags :flags, BatchFlags, slot: 9
+
+    def bind(
+      vx_ptr : Pointer(Float32),
+      vy_ptr : Pointer(Float32),
+      vz_ptr : Pointer(Float32),
+      vu_ptr : Pointer(Float32),
+      vv_ptr : Pointer(Float32),
+      vcol_ptr : Pointer(UInt32),
+      vidx_ptr : Pointer(Int32),
+      batch_flags : BatchFlags = BatchFlags::Gouraud | BatchFlags::BackfaceCull,
+    ) : self
+      self.vx = vx_ptr
+      self.vy = vy_ptr
+      self.vz = vz_ptr
+      self.vu = vu_ptr
+      self.vv = vv_ptr
+      self.vcol = vcol_ptr
+      self.vidx = vidx_ptr
+      self.flags = batch_flags
+      self
+    end
+
+    def set_counts(verts : Int32, tris : Int32) : self
+      self.vertex_count = verts
+      self.triangle_count = tris
+      self
+    end
+
+    def draw(tex : Texture | UInt32 | Int32) : Int32
+      return 0 if self.triangle_count <= 0
+      Citrine.draw_tex_batch_3d(tex, @raw)
+    end
+  end
+
+  # Pre-allocated Gouraud-shaded Z-buffered 3D SoA triangle mesh pool (`0 B/frame` steady-state heap churn).
+  class Batch3D
+    getter max_vertices : Int32
+    getter max_triangles : Int32
+    getter vx : Pointer(Float32)
+    getter vy : Pointer(Float32)
+    getter vz : Pointer(Float32)
+    getter vcol : Pointer(UInt32)
+    getter vidx : Pointer(Int32)
+    getter descriptor : BatchDescriptor3D
+    @owns_positions : Bool
+    @owns_attribs : Bool
+    @freed : Bool
+
+    def initialize(
+      @max_vertices : Int32,
+      @max_triangles : Int32,
+      flags : BatchFlags = BatchFlags::Gouraud | BatchFlags::BackfaceCull,
+      default_color : UInt32 = 0x80FFFFFF_u32,
+    )
+      @vx = Pointer(Float32).malloc(@max_vertices, 0.0_f32)
+      @vy = Pointer(Float32).malloc(@max_vertices, 0.0_f32)
+      @vz = Pointer(Float32).malloc(@max_vertices, 0.0_f32)
+      @vcol = Pointer(UInt32).malloc(@max_vertices, default_color)
+      @vidx = Pointer(Int32).malloc(@max_triangles * 3, 0)
+      @descriptor = BatchDescriptor3D.new
+      @descriptor.bind(@vx, @vy, @vz, @vcol, @vidx, flags)
+      @owns_positions = true
+      @owns_attribs = true
+      @freed = false
+    end
+
+    def vertex_count : Int32
+      @descriptor.vertex_count
+    end
+
+    def vertex_count=(n : Int32) : Int32
+      @descriptor.vertex_count = n
+    end
+
+    def triangle_count : Int32
+      @descriptor.triangle_count
+    end
+
+    def triangle_count=(n : Int32) : Int32
+      @descriptor.triangle_count = n
+    end
+
+    def set_counts(verts : Int32, tris : Int32) : self
+      @descriptor.set_counts(verts, tris)
+      self
+    end
+
+    def flags : BatchFlags
+      @descriptor.flags
+    end
+
+    def flags=(f : BatchFlags) : UInt32
+      @descriptor.flags = f
+    end
+
+    def flags=(f : UInt32 | Int32) : UInt32
+      @descriptor.flags = f
+    end
+
+    def to_unsafe : Pointer(UInt32)
+      @descriptor.to_unsafe
+    end
+
+    def draw : Int32
+      @descriptor.draw
+    end
+
+    def free : Nil
+      return if @freed
+      @freed = true
+      if @owns_positions
+        @vx.free
+        @vy.free
+        @vz.free
+      end
+      if @owns_attribs
+        @vcol.free
+        @vidx.free
+      end
+      @descriptor.free
+      nil
+    end
+  end
+
+  # Pre-allocated perspective-correct STQ textured Z-buffered 3D SoA triangle mesh pool (`0 B/frame` steady-state heap churn).
+  class TexBatch3D
+    getter max_vertices : Int32
+    getter max_triangles : Int32
+    getter vx : Pointer(Float32)
+    getter vy : Pointer(Float32)
+    getter vz : Pointer(Float32)
+    getter vu : Pointer(Float32)
+    getter vv : Pointer(Float32)
+    getter vcol : Pointer(UInt32)
+    getter vidx : Pointer(Int32)
+    getter descriptor : TexBatchDescriptor3D
+    @freed : Bool
+
+    def initialize(
+      @max_vertices : Int32,
+      @max_triangles : Int32,
+      flags : BatchFlags = BatchFlags::Gouraud | BatchFlags::BackfaceCull,
+      default_color : UInt32 = 0x80808080_u32,
+    )
+      @vx = Pointer(Float32).malloc(@max_vertices, 0.0_f32)
+      @vy = Pointer(Float32).malloc(@max_vertices, 0.0_f32)
+      @vz = Pointer(Float32).malloc(@max_vertices, 0.0_f32)
+      @vu = Pointer(Float32).malloc(@max_vertices, 0.0_f32)
+      @vv = Pointer(Float32).malloc(@max_vertices, 0.0_f32)
+      @vcol = Pointer(UInt32).malloc(@max_vertices, default_color)
+      @vidx = Pointer(Int32).malloc(@max_triangles * 3, 0)
+      @descriptor = TexBatchDescriptor3D.new
+      @descriptor.bind(@vx, @vy, @vz, @vu, @vv, @vcol, @vidx, flags)
+      @freed = false
+    end
+
+    def vertex_count : Int32
+      @descriptor.vertex_count
+    end
+
+    def vertex_count=(n : Int32) : Int32
+      @descriptor.vertex_count = n
+    end
+
+    def triangle_count : Int32
+      @descriptor.triangle_count
+    end
+
+    def triangle_count=(n : Int32) : Int32
+      @descriptor.triangle_count = n
+    end
+
+    def set_counts(verts : Int32, tris : Int32) : self
+      @descriptor.set_counts(verts, tris)
+      self
+    end
+
+    def flags : BatchFlags
+      @descriptor.flags
+    end
+
+    def flags=(f : BatchFlags) : UInt32
+      @descriptor.flags = f
+    end
+
+    def flags=(f : UInt32 | Int32) : UInt32
+      @descriptor.flags = f
+    end
+
+    def to_unsafe : Pointer(UInt32)
+      @descriptor.to_unsafe
+    end
+
+    def draw(tex : Texture | UInt32 | Int32) : Int32
+      @descriptor.draw(tex)
+    end
+
+    def free : Nil
+      return if @freed
+      @freed = true
+      @vx.free
+      @vy.free
+      @vz.free
+      @vu.free
+      @vv.free
+      @vcol.free
+      @vidx.free
+      @descriptor.free
+      nil
+    end
+  end
 end
 
 # Top-level shortcut alias to `Citrine::Draw3D`.
@@ -1264,6 +1546,14 @@ Material = Citrine::Material
 Mesh = Citrine::Mesh
 # Top-level shortcut alias to `Citrine::Model`.
 Model = Citrine::Model
+# Top-level shortcut alias to `Citrine::BatchDescriptor3D`.
+BatchDescriptor3D = Citrine::BatchDescriptor3D
+# Top-level shortcut alias to `Citrine::TexBatchDescriptor3D`.
+TexBatchDescriptor3D = Citrine::TexBatchDescriptor3D
+# Top-level shortcut alias to `Citrine::Batch3D`.
+Batch3D = Citrine::Batch3D
+# Top-level shortcut alias to `Citrine::TexBatch3D`.
+TexBatch3D = Citrine::TexBatch3D
 
 # Bakes a 3D model (`.glb`, `.gltf`, `.obj`, `.fbx`, `.dae`, `.stl`) and its embedded/companion textures into a `CBM2` binary mesh on disc at compile time.
 def bake_model(path : String, target : String? = nil, texture_size : Int32 = 128, clut : Int32 = 8) : String

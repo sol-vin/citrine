@@ -86,22 +86,68 @@ module Citrine
         0
       end
 
+      # Typed 12-word (48-byte) 16B-aligned SoA hardware descriptor for VU0 3D particle force-field integration & GS UCAB sprite flushing.
+      native_descriptor! ParticleDescriptor3D, words: 12 do
+        i32 :active_count, slot: 0
+        ptr :px, Float32, slot: 1
+        ptr :py, Float32, slot: 2
+        ptr :pz, Float32, slot: 3
+        ptr :vx, Float32, slot: 4
+        ptr :vy, Float32, slot: 5
+        ptr :vz, Float32, slot: 6
+        ptr :life, Float32, slot: 7
+        ptr :max_life, Float32, slot: 8
+        ptr :seed, UInt32, slot: 9
+        f32 :attractor_x, slot: 10
+        f32 :attractor_z, slot: 11
+
+        def bind(
+          px_ptr : Pointer(Float32),
+          py_ptr : Pointer(Float32),
+          pz_ptr : Pointer(Float32),
+          vx_ptr : Pointer(Float32),
+          vy_ptr : Pointer(Float32),
+          vz_ptr : Pointer(Float32),
+          life_ptr : Pointer(Float32),
+          max_life_ptr : Pointer(Float32),
+          seed_ptr : Pointer(UInt32),
+        ) : self
+          self.px = px_ptr
+          self.py = py_ptr
+          self.pz = pz_ptr
+          self.vx = vx_ptr
+          self.vy = vy_ptr
+          self.vz = vz_ptr
+          self.life = life_ptr
+          self.max_life = max_life_ptr
+          self.seed = seed_ptr
+          self
+        end
+      end
+
       # Hardware-accelerated 4-wide COP2/VU0 Macro Mode 3D particle force-field integrator.
       def self.particle_step_3d(
-        desc_ptr : Pointer(UInt32),
+        desc : ParticleDescriptor3D | Pointer(UInt32),
         mode : Int32,
         dt : Float32,
         pulse : Float32,
       ) : Int32
+        _ = desc
+        _ = mode
+        _ = dt
+        _ = pulse
         0
       end
 
       # Native R5900 perspective projector and direct UCAB GIF DMA additive 3D sprite flusher.
       def self.flush_particles_3d(
-        desc_ptr : Pointer(UInt32),
+        desc : ParticleDescriptor3D | Pointer(UInt32),
         size_scale : Float32,
         palette_mode : Int32,
       ) : Int32
+        _ = desc
+        _ = size_scale
+        _ = palette_mode
         0
       end
 

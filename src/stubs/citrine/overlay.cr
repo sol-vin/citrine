@@ -63,3 +63,6 @@ module Citrine
     end
   end
 end
+
+# Top-level shortcut alias to `Citrine::Overlay`.
+Overlay = Citrine::Overlay

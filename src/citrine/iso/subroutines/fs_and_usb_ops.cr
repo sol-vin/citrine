@@ -2474,6 +2474,323 @@ module Citrine
         emitter.jr(RA)
         emitter.nop
       end
+
+      # -----------------------------------------------------------------------
+      # Sony EyeToy USB Camera & Microphone Subroutines (CMD_EYETOY_CTRL = 15, CMD_EYETOY_ISO = 16)
+      # -----------------------------------------------------------------------
+      private def self.emit_eyetoy_control_body(emitter : MipsEmitter)
+        # A0 = op:
+        #   0 = present? (0/1)
+        #   1 = read_reg(A1)
+        #   2 = write_reg(A1, A2)
+        #   3 = read_sensor_reg(A1)
+        #   4 = write_sensor_reg(A1, A2)
+        #   5 = set_interface(A1=iface, A2=alt) -> 1/0
+        #  10 = vendor_id, 11 = product_id, 12 = width, 13 = height, 14 = led?, 15 = format_code, 16 = frame_seq
+        #  17 = sensor_id (OV7648 0x1C << 8 | 0x1D = 0x7FA2)
+        #  18 = last_captured_bytes (cached at 0x002B0054)
+        emitter.addiu(SP, SP, -48)
+        emitter.sw(RA, 44, SP)
+        emitter.sw(S0, 40, SP) # op
+        emitter.sw(S1, 36, SP) # arg1
+        emitter.sw(S2, 32, SP) # arg2
+        emitter.sw(S3, 28, SP) # PERIPH_UPPER
+
+        emitter.move(S0, A0)
+        emitter.move(S1, A1)
+        emitter.move(S2, A2)
+        emitter.lui(S3, PERIPH_UPPER)
+
+        emitter.ori(T0, ZERO, 18)
+        emitter.bne(S0, T0, "et_ctl_ens")
+        emitter.nop
+        emitter.lw(V0, 0x0054, S3)
+        emitter.j("et_ctl_ret")
+        emitter.nop
+
+        emitter.label("et_ctl_ens")
+        emitter.call("cio_ensure_cio")
+        emitter.beqz(V0, "et_ctl_fail")
+        emitter.nop
+
+        emitter.ori(T0, ZERO, 17)
+        emitter.beq(S0, T0, "et_ctl_sens_id")
+        emitter.nop
+
+        # Ops 10..16 send RPC op = 0 (query state), ops 0..5 send RPC op = S0 directly
+        emitter.move(T1, S0)
+        emitter.sltiu(T2, S0, 10)
+        emitter.bnez(T2, "et_ctl_send")
+        emitter.nop
+        emitter.move(T1, ZERO)
+
+        emitter.label("et_ctl_send")
+        emitter.addiu(T3, S3, 0x0600)
+        emitter.sw(T1, 0, T3)
+        emitter.sw(S1, 4, T3)
+        emitter.sw(S2, 8, T3)
+        emitter.addiu(A0, S3, 0x0280)
+        emitter.ori(A1, ZERO, CitrineIoIrxBuilder::CMD_EYETOY_CTRL)
+        emitter.move(A2, T3)
+        emitter.ori(A3, ZERO, 32)
+        emitter.sw(T3, 16, SP)
+        emitter.sw(A3, 20, SP)
+        emitter.call("cio_sif_call")
+
+        emitter.lw(V0, 0x0600, S3)
+        emitter.bnez(S0, "et_ctl_chk5")
+        emitter.nop
+        emitter.slti(T0, V0, 1)
+        emitter.xori(V0, T0, 1) # present? -> 1 if dev_addr >= 1 else 0
+        emitter.j("et_ctl_ret")
+        emitter.nop
+
+        emitter.label("et_ctl_chk5")
+        emitter.ori(T0, ZERO, 5)
+        emitter.bne(S0, T0, "et_ctl_chk10")
+        emitter.nop
+        emitter.sltiu(V0, V0, 1) # set_interface -> 1 if V0 == 0 else 0
+        emitter.j("et_ctl_ret")
+        emitter.nop
+
+        emitter.label("et_ctl_chk10")
+        emitter.sltiu(T0, S0, 10)
+        emitter.bnez(T0, "et_ctl_ret") # ops 1..4 return V0 directly
+        emitter.nop
+
+        emitter.ori(T0, ZERO, 10)
+        emitter.bne(S0, T0, "et_ctl_chk11")
+        emitter.nop
+        emitter.lw(T1, 0x0604, S3); emitter.srl(V0, T1, 16); emitter.j("et_ctl_ret"); emitter.nop
+        emitter.label("et_ctl_chk11")
+        emitter.ori(T0, ZERO, 11)
+        emitter.bne(S0, T0, "et_ctl_chk12")
+        emitter.nop
+        emitter.lw(T1, 0x0604, S3); emitter.andi(V0, T1, 0xFFFF); emitter.j("et_ctl_ret"); emitter.nop
+        emitter.label("et_ctl_chk12")
+        emitter.ori(T0, ZERO, 12)
+        emitter.bne(S0, T0, "et_ctl_chk13")
+        emitter.nop
+        emitter.lw(V0, 0x0608, S3); emitter.j("et_ctl_ret"); emitter.nop
+        emitter.label("et_ctl_chk13")
+        emitter.ori(T0, ZERO, 13)
+        emitter.bne(S0, T0, "et_ctl_chk14")
+        emitter.nop
+        emitter.lw(V0, 0x060C, S3); emitter.j("et_ctl_ret"); emitter.nop
+        emitter.label("et_ctl_chk14")
+        emitter.ori(T0, ZERO, 14)
+        emitter.bne(S0, T0, "et_ctl_chk15")
+        emitter.nop
+        emitter.lw(T1, 0x0610, S3); emitter.andi(V0, T1, 1); emitter.j("et_ctl_ret"); emitter.nop
+        emitter.label("et_ctl_chk15")
+        emitter.ori(T0, ZERO, 15)
+        emitter.bne(S0, T0, "et_ctl_chk16")
+        emitter.nop
+        emitter.lw(T1, 0x0610, S3); emitter.srl(T1, T1, 8); emitter.andi(V0, T1, 0xFF); emitter.j("et_ctl_ret"); emitter.nop
+        emitter.label("et_ctl_chk16")
+        emitter.lw(V0, 0x0614, S3); emitter.j("et_ctl_ret"); emitter.nop
+
+        emitter.label("et_ctl_sens_id")
+        # Read OV7648 MIDH (0x1C) & MIDL (0x1D)
+        emitter.ori(A0, ZERO, 3); emitter.ori(A1, ZERO, 0x1C); emitter.move(A2, ZERO)
+        emitter.call("Citrine_EyeToyControl")
+        emitter.bltz(V0, "et_ctl_zero")
+        emitter.nop
+        emitter.andi(S1, V0, 0xFF)
+        emitter.ori(A0, ZERO, 3); emitter.ori(A1, ZERO, 0x1D); emitter.move(A2, ZERO)
+        emitter.call("Citrine_EyeToyControl")
+        emitter.bltz(V0, "et_ctl_zero")
+        emitter.nop
+        emitter.andi(V0, V0, 0xFF)
+        emitter.sll(S1, S1, 8)
+        emitter.or_(V0, S1, V0)
+        emitter.j("et_ctl_ret")
+        emitter.nop
+
+        emitter.label("et_ctl_fail")
+        emitter.beqz(S0, "et_ctl_zero")
+        emitter.nop
+        emitter.sltiu(T0, S0, 5)
+        emitter.beqz(T0, "et_ctl_zero")
+        emitter.nop
+        emitter.addiu(V0, ZERO, -1)
+        emitter.j("et_ctl_ret")
+        emitter.nop
+        emitter.label("et_ctl_zero")
+        emitter.move(V0, ZERO)
+
+        emitter.label("et_ctl_ret")
+        emitter.lw(S3, 28, SP)
+        emitter.lw(S2, 32, SP)
+        emitter.lw(S1, 36, SP)
+        emitter.lw(S0, 40, SP)
+        emitter.lw(RA, 44, SP)
+        emitter.jr(RA)
+        emitter.addiu(SP, SP, 48)
+      end
+
+      private def self.emit_eyetoy_capture_body(emitter : MipsEmitter)
+        # A0 = mode (bits 0..7: 0=video frame, 1=raw packet, 2=audio mic PCM; bit 8 (0x100): allocate exact heap buffer & return ptr)
+        # A1 = dst_ptr (used when bit 8 is 0)
+        # A2 = max_bytes
+        # Caches actual captured byte count at 0x002B0054 (queryable via Citrine_EyeToyControl(18)).
+        emitter.addiu(SP, SP, -64)
+        emitter.sw(RA, 60, SP)
+        emitter.sw(S0, 56, SP) # mode
+        emitter.sw(S1, 52, SP) # dst_ptr
+        emitter.sw(S2, 48, SP) # max_bytes
+        emitter.sw(S3, 44, SP) # PERIPH_UPPER
+        emitter.sw(S4, 40, SP) # raw_stg_ptr
+        emitter.sw(S5, 36, SP) # aligned64_stg_ptr
+        emitter.sw(S6, 32, SP) # actual_bytes
+        emitter.sw(S7, 28, SP) # out_ptr
+
+        emitter.move(S0, A0)
+        emitter.move(S1, A1)
+        emitter.move(S2, A2)
+        emitter.lui(S3, PERIPH_UPPER)
+        emitter.sw(ZERO, 0x0054, S3)
+        emitter.move(S6, ZERO)
+
+        emitter.call("cio_ensure_cio")
+        emitter.beqz(V0, "et_cap_empty")
+        emitter.nop
+
+        # Clamp max_bytes to 16..65408
+        emitter.slti(T0, S2, 16)
+        emitter.beqz(T0, "et_cap_min_ok")
+        emitter.nop
+        emitter.ori(S2, ZERO, 16)
+        emitter.label("et_cap_min_ok")
+        emitter.li(T0, 65408)
+        emitter.sltu(T1, T0, S2)
+        emitter.beq(T1, ZERO, "et_cap_max_ok")
+        a_max_lbl = "et_cap_max_ok"
+        emitter.nop
+        emitter.move(S2, T0)
+        emitter.label(a_max_lbl)
+
+        # Allocate temporary 64B-aligned SIF1 DMA receive staging buffer on EE heap
+        emitter.addiu(A0, S2, 192)
+        emitter.call("Citrine_PointerMallocAtomic")
+        emitter.move(S4, V0)
+        emitter.addiu(T0, S4, 63)
+        emitter.li(T1, 0xFFFFFFC0_u32)
+        emitter.and_(S5, T0, T1)
+
+        emitter.addiu(T2, S3, 0x0600)
+        emitter.andi(T3, S0, 0xFF)
+        emitter.sw(T3, 0, T2)
+        emitter.sw(S2, 4, T2)
+
+        emitter.addiu(T4, S2, 127)
+        emitter.and_(T4, T4, T1) # rsize = (64 + max_bytes + 63) & ~63
+
+        emitter.addiu(A0, S3, 0x0280)
+        emitter.ori(A1, ZERO, CitrineIoIrxBuilder::CMD_EYETOY_ISO)
+        emitter.move(A2, T2)
+        emitter.ori(A3, ZERO, 32)
+        emitter.sw(S5, 16, SP)
+        emitter.sw(T4, 20, SP)
+        emitter.call("cio_sif_call")
+
+        emitter.lw(T0, 0, S5) # status
+        emitter.lw(T1, 4, S5) # actual_bytes
+        emitter.bnez(T0, "et_cap_finish")
+        emitter.nop
+        emitter.blez(T1, "et_cap_finish")
+        emitter.nop
+        emitter.move(S6, T1)
+        emitter.sltu(T2, S2, S6)
+        emitter.beqz(T2, "et_cap_sz_ok")
+        emitter.nop
+        emitter.move(S6, S2)
+        emitter.label("et_cap_sz_ok")
+        emitter.sw(S6, 0x0054, S3)
+
+        emitter.label("et_cap_finish")
+        emitter.andi(T0, S0, 0x100)
+        emitter.bnez(T0, "et_cap_alloc_out")
+        emitter.nop
+
+        # User buffer mode: copy S6 bytes into S1 (if S1 != 0 && S6 > 0), free S4, return S6
+        emitter.beqz(S1, "et_cap_free_ret_cnt")
+        emitter.nop
+        emitter.blez(S6, "et_cap_free_ret_cnt")
+        emitter.nop
+        emitter.addiu(T1, S5, 0x40)
+        emitter.move(T2, S1)
+        emitter.move(T3, S6)
+        emitter.label("et_cap_cp_usr")
+        emitter.lbu(T4, 0, T1)
+        emitter.sb(T4, 0, T2)
+        emitter.addiu(T1, T1, 1)
+        emitter.addiu(T2, T2, 1)
+        emitter.addiu(T3, T3, -1)
+        emitter.bgtz(T3, "et_cap_cp_usr")
+        emitter.nop
+
+        emitter.label("et_cap_free_ret_cnt")
+        emitter.move(A0, S4)
+        emitter.call("Citrine_PointerFree")
+        emitter.move(V0, S6)
+        emitter.j("et_cap_ret")
+        emitter.nop
+
+        # Managed heap buffer mode (0x100): allocate exact max(S6, 1) atomic buffer, copy S6 bytes, free S4, return out_ptr
+        emitter.label("et_cap_alloc_out")
+        emitter.move(A0, S6)
+        emitter.bgtz(A0, "et_cap_do_mal")
+        emitter.nop
+        emitter.ori(A0, ZERO, 1)
+        emitter.label("et_cap_do_mal")
+        emitter.call("Citrine_PointerMallocAtomic")
+        emitter.move(S7, V0)
+        emitter.blez(S6, "et_cap_free_ret_ptr")
+        emitter.nop
+        emitter.addiu(T1, S5, 0x40)
+        emitter.move(T2, S7)
+        emitter.move(T3, S6)
+        emitter.label("et_cap_cp_heap")
+        emitter.lbu(T4, 0, T1)
+        emitter.sb(T4, 0, T2)
+        emitter.addiu(T1, T1, 1)
+        emitter.addiu(T2, T2, 1)
+        emitter.addiu(T3, T3, -1)
+        emitter.bgtz(T3, "et_cap_cp_heap")
+        emitter.nop
+
+        emitter.label("et_cap_free_ret_ptr")
+        emitter.move(A0, S4)
+        emitter.call("Citrine_PointerFree")
+        emitter.move(V0, S7)
+        emitter.j("et_cap_ret")
+        emitter.nop
+
+        emitter.label("et_cap_empty")
+        emitter.andi(T0, S0, 0x100)
+        emitter.beqz(T0, "et_cap_ret_zero")
+        emitter.nop
+        emitter.ori(A0, ZERO, 1)
+        emitter.call("Citrine_PointerMallocAtomic")
+        emitter.j("et_cap_ret")
+        emitter.nop
+        emitter.label("et_cap_ret_zero")
+        emitter.move(V0, ZERO)
+
+        emitter.label("et_cap_ret")
+        emitter.lw(S7, 28, SP)
+        emitter.lw(S6, 32, SP)
+        emitter.lw(S5, 36, SP)
+        emitter.lw(S4, 40, SP)
+        emitter.lw(S3, 44, SP)
+        emitter.lw(S2, 48, SP)
+        emitter.lw(S1, 52, SP)
+        emitter.lw(S0, 56, SP)
+        emitter.lw(RA, 60, SP)
+        emitter.jr(RA)
+        emitter.addiu(SP, SP, 64)
+      end
     end
   end
 end

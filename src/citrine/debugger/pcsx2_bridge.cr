@@ -14,10 +14,13 @@ module Citrine
       property usb1_msd_image_path : String? = nil
       property usb1_hid_subtype : Int32? = nil
       property usb2_hid_subtype : Int32? = nil
+      property usb1_eyetoy_subtype : Int32? = nil
+      property usb2_eyetoy_subtype : Int32? = nil
 
       def any? : Bool
         !@memcard_slot1_path.nil? || @hostfs || !@hdd_image_path.nil? || @eth_enable ||
-          !@usb1_msd_image_path.nil? || !@usb1_hid_subtype.nil? || !@usb2_hid_subtype.nil?
+          !@usb1_msd_image_path.nil? || !@usb1_hid_subtype.nil? || !@usb2_hid_subtype.nil? ||
+          !@usb1_eyetoy_subtype.nil? || !@usb2_eyetoy_subtype.nil?
       end
     end
 
@@ -367,11 +370,17 @@ module Citrine
           abs_usb = File.expand_path(usb_msd)
           updated = set_ini_key(updated, "USB1", "Type", "Msd")
           updated = set_ini_key(updated, "USB1", "Msd_ImagePathMsd", abs_usb)
+        elsif u1_et = cfg.usb1_eyetoy_subtype
+          updated = set_ini_key(updated, "USB1", "Type", "webcam")
+          updated = set_ini_key(updated, "USB1", "webcam_subtype", u1_et.to_s)
         elsif u1_hid = cfg.usb1_hid_subtype
           u1_type = u1_hid == 1 ? "hidmouse" : "hidkbd"
           updated = set_ini_key(updated, "USB1", "Type", u1_type)
         end
-        if u2_hid = cfg.usb2_hid_subtype
+        if u2_et = cfg.usb2_eyetoy_subtype
+          updated = set_ini_key(updated, "USB2", "Type", "webcam")
+          updated = set_ini_key(updated, "USB2", "webcam_subtype", u2_et.to_s)
+        elsif u2_hid = cfg.usb2_hid_subtype
           u2_type = u2_hid == 1 ? "hidmouse" : "hidkbd"
           updated = set_ini_key(updated, "USB2", "Type", u2_type)
         end

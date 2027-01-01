@@ -47,6 +47,7 @@ module Citrine
     getter name : String
     getter methods : Hash(String, Crystal::Def)
     getter included_module_ids : Array(UInt32) = [] of UInt32
+    property method_missing_macro : Crystal::Macro? = nil
 
     def initialize(@module_id : UInt32, @name : String)
       @methods = Hash(String, Crystal::Def).new
@@ -63,6 +64,8 @@ module Citrine
     property is_struct : Bool = false
     property scratch_only : Bool = false
     property abstract_methods : Set(String) = Set(String).new
+    property method_missing_macro : Crystal::Macro? = nil
+    getter delegates : Array(Tuple(String, Crystal::ASTNode)) = [] of Tuple(String, Crystal::ASTNode)
     getter fields : Hash(String, Int32)
     getter field_types : Hash(String, String)
     getter field_defaults : Hash(String, Crystal::ASTNode)
@@ -129,6 +132,21 @@ module Citrine
     end
   end
 
+  struct WithScopeEntry
+    getter reg : UInt8?
+    getter type_name : String?
+    getter cls : ClassInfo?
+    getter mod_path : Crystal::Path?
+
+    def initialize(
+      @reg : UInt8? = nil,
+      @type_name : String? = nil,
+      @cls : ClassInfo? = nil,
+      @mod_path : Crystal::Path? = nil,
+    )
+    end
+  end
+
   class YieldContext
     getter block : Crystal::Block
     getter self_var_name : String?
@@ -137,6 +155,7 @@ module Citrine
     getter call_break_scope : BreakScope
     getter caller_inline_return_scopes : Array(BreakScope)
     getter caller_namespace : String?
+    getter caller_with_scopes : Array(WithScopeEntry)
 
     def initialize(
       @block : Crystal::Block,
@@ -146,6 +165,7 @@ module Citrine
       @call_break_scope : BreakScope,
       @caller_inline_return_scopes : Array(BreakScope),
       @caller_namespace : String? = nil,
+      @caller_with_scopes : Array(WithScopeEntry) = [] of WithScopeEntry,
     )
     end
   end

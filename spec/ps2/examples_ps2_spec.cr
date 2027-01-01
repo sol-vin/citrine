@@ -1,12 +1,12 @@
 require "../spec_helper"
 require "../../src/citrine/spec/ps2_spec"
 
-describe "Citrine PS2 Examples Suite (67 Basic Crystal 1.22 + 30 Advanced Showcases)" do
-  it "compiles and verifies ELF memory maps for all 67 Basic and 30 Advanced examples" do
+describe "Citrine PS2 Examples Suite (87 Basic Crystal 1.22 & Console + 30 Advanced Showcases)" do
+  it "compiles and verifies ELF memory maps for all 87 Basic and 30 Advanced examples" do
     basic_dirs = Dir.children("examples/basic").select { |d| File.file?("examples/basic/#{d}/main.cr") }.sort
     adv_dirs = Dir.children("examples/advanced").select { |d| File.file?("examples/advanced/#{d}/main.cr") }.sort
 
-    basic_dirs.size.should eq(67)
+    basic_dirs.size.should eq(87)
     adv_dirs.size.should eq(30)
 
     basic_dirs.each do |dir_name|

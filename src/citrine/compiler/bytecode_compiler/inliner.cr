@@ -243,6 +243,7 @@ module Citrine
       old_self_reg = @current_self_reg
       old_class = @current_class
       old_namespace = @current_namespace
+      old_with_scopes = @with_scopes.dup
 
       # Evaluate receiver and arguments in caller's context BEFORE changing @current_class / @current_self_reg / @current_namespace
       effective_args = bind_call_arguments(call_node, def_node)
@@ -318,6 +319,8 @@ module Citrine
         self_mod_path = Crystal::Path.new(cur_ns.split("::"))
       end
 
+      @with_scopes.clear
+
       # Hygienically alpha-rename all local variables assigned inside def_node.body
       local_names = Set(String).new
       collect_def_locals(def_node.body, local_names)
@@ -335,7 +338,7 @@ module Citrine
       caller_inline_returns = @inline_return_scopes.dup
       inl_ret_scope = BreakScope.new(inline_res_reg, @unwind_stack.size)
       call_brk_scope = BreakScope.new(inline_res_reg, @unwind_stack.size)
-      yctx = YieldContext.new(block, self_var_name, old_self_reg, old_class, call_brk_scope, caller_inline_returns, old_namespace)
+      yctx = YieldContext.new(block, self_var_name, old_self_reg, old_class, call_brk_scope, caller_inline_returns, old_namespace, old_with_scopes)
 
       @inline_return_scopes.push(inl_ret_scope)
       @yield_contexts.push(yctx)
@@ -358,6 +361,7 @@ module Citrine
       @current_self_reg = old_self_reg
       @current_class = old_class
       @current_namespace = old_namespace
+      @with_scopes = old_with_scopes
       inline_res_reg
     end
 

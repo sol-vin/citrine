@@ -6,6 +6,7 @@
 # cap belonging to a connected pipe strictly shares that pipe's exact color `cid`.
 
 require "citrine"
+require "citrine/draw3d"
 require "citrine/rng"
 require "../config"
 require "./clock"
@@ -18,7 +19,7 @@ module Pipes3DSim
     getter vz : Pointer(Float32)
     getter vcol : Pointer(UInt32)
     getter vidx : Pointer(Int32)
-    getter batch_desc : Pointer(UInt32)
+    getter batch_desc : BatchDescriptor3D
 
     getter vert_count : Int32
     getter tri_count : Int32
@@ -77,13 +78,8 @@ module Pipes3DSim
       @vcol = Pointer(UInt32).malloc(Config::MAX_VERTS, 0x80FFFFFF_u32)
       @vidx = Pointer(Int32).malloc(Config::MAX_TRIS * 3, 0)
 
-      @batch_desc = Pointer(UInt32).malloc(8, 0_u32)
-      @batch_desc[2] = (@vx.address & 0xFFFFFFFF_u32).to_u32
-      @batch_desc[3] = (@vy.address & 0xFFFFFFFF_u32).to_u32
-      @batch_desc[4] = (@vz.address & 0xFFFFFFFF_u32).to_u32
-      @batch_desc[5] = (@vcol.address & 0xFFFFFFFF_u32).to_u32
-      @batch_desc[6] = (@vidx.address & 0xFFFFFFFF_u32).to_u32
-      @batch_desc[7] = 5_u32 # Gouraud (4) + Backface Cull (1)
+      @batch_desc = BatchDescriptor3D.new
+        .bind(@vx, @vy, @vz, @vcol, @vidx, BatchFlags::Gouraud | BatchFlags::BackfaceCull)
 
       @occ = Pointer(Int32).malloc(Config::GRID_TOTAL, 0)
       @head_x = Pointer(Int32).malloc(Config::MAX_PIPES, 0)
@@ -564,7 +560,7 @@ module Pipes3DSim
       end
       if pad.button_pressed?(Button::Triangle)
         @style_mode = (@style_mode + 1) % 3
-        @batch_desc[7] = @style_mode == 1 ? 3_u32 : 5_u32 # Wireframe+Cull vs Gouraud+Cull
+        @batch_desc.flags = @style_mode == 1 ? (BatchFlags::Wireframe | BatchFlags::BackfaceCull) : (BatchFlags::Gouraud | BatchFlags::BackfaceCull)
       end
       if pad.button_pressed?(Button::Circle)
         reset_lattice(reharvest_hw: true)
@@ -598,8 +594,7 @@ module Pipes3DSim
         end
       end
 
-      @batch_desc[0] = @vert_count.to_u32
-      @batch_desc[1] = @tri_count.to_u32
+      @batch_desc.set_counts(@vert_count, @tri_count)
 
       if @frame_count % Config::HEARTBEAT_INTERVAL == 0
         if @channel.count < @channel.capacity
@@ -633,7 +628,7 @@ module Pipes3DSim
             c_str = @canaries_ok ? "OK" : "FAIL"
             hh = @clock.hours; mm = @clock.minutes; ss = @clock.seconds
             h0 = hh // 10; h1 = hh % 10; m0 = mm // 10; m1 = mm % 10; s0 = ss // 10; s1 = ss % 10
-            Citrine.make_vm_context(:pipes_telemetry) do
+            Citrine.arena do
               msg = "[SOAK] FRAME=#{tick} VERTS=#{@vert_count} TRIS=#{@tri_count} SEGS=#{@total_segments} JNTS=#{@total_joints} RESETS=#{@total_resets} SEED=#{@initial_seed} LIVE_B=#{@last_live_bytes} GC=#{@last_gc_cycles} EXPM=#{@last_explicit_allocs} CANARY=#{c_str} TIME=#{h0}#{h1}:#{m0}#{m1}:#{s0}#{s1} FPS=#{@clock.fps} EE_PCT=#{@clock.ee_load_pct}"
               debug_puts msg
             end

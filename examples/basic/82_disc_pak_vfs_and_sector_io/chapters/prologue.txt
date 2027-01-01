@@ -1,0 +1,3 @@
+CHAPTER I — THE EMOTION ENGINE AWAKENS
+Sector-aligned CPA1 archives eliminate ISO-9660 directory tree seeks on the PS2 CDVD drive.
+Every entry starts on a clean 2,048-byte physical LBA boundary for directIOP DMA streaming.

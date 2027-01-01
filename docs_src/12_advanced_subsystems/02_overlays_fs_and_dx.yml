@@ -9,55 +9,118 @@ related_sources:
   - "src/stubs/citrine/overlay.cr"
   - "src/stubs/citrine/fs.cr"
   - "src/stubs/citrine/system.cr"
+  - "src/stubs/citrine/hardware/eyetoy.cr"
   - "src/stubs/citrine/ui.cr"
   - "src/stubs/citrine/audio.cr"
 sections:
   - id: cov1_overlays_and_disc_layout
-    title: "Typed COV1 Overlays & Contiguous Disc Layout"
-    summary: require "citrine/overlay" + Citrine.disc_layout
+    title: "Declarative overlay DSL, Typed OverlayScene & Contiguous Disc Layout"
+    summary: overlay do ... end + overlays do mount ... end + Citrine.disc_layout
     content: |
-      Inherit from `Citrine::OverlayScene(State)` and export with `Citrine.export_overlay(RoomScene, State)` to compile
-      each room as a dynamically loaded native MIPS R5900 `COV1` overlay (`0x002B8000..0x002F8000`).
-      Unloading an overlay automatically reclaims `:room` GS VRAM textures, SPU2 `.vag` SFX (`0x4001..0x4040`),
-      cooperative fibers, and heap objects.
+      Define dynamically loaded MIPS R5900 `COV1` code overlays (`0x002C0000..0x003DFFFF`) with the top-level
+      `overlay do ... end` DSL (`init`, `step`, `draw`, `shutdown`). State variables declared inside `overlay do ... end`
+      automatically persist in `.ovl_bss` (`0x003C0000`) across frames and are zero-wiped upon `Overlay.unload`
+      alongside GS VRAM textures, SPU2 `.vag` SFX, cooperative fibers, and Tier-2 arena allocations—with zero
+      `__ovl_*` underscore functions or dummy integer returns.
 
-      Pair overlays with `Citrine.disc_layout` (`rooms "src/rooms/r*.cr"`) in `main.cr` to pack every room into a
-      single zero-gap physical LBA `.PAK` block ordered `[COV1 .OVL -> Static Assets -> .CAS Audio Stream]`.
+      In host executables (`main.cr`), register overlays declaratively via `overlays do mount ... end` (auto-numbered
+      1-based IDs) and drive them via `Overlay.load`, `Overlay.step`, `Overlay.draw`, and `Overlay.unload`.
+      For class-based multi-room games sharing a GC-managed `State` instance, inherit from `Citrine::OverlayScene(State)`
+      and export with `Citrine.export_overlay(RoomScene, State)` (or `overlay(State) do ... end`) paired with
+      `Citrine.disc_layout` (`rooms "src/rooms/r*.cr"`).
+    examples:
+      - |
+        ```crystal
+        # overlay.cr — Declarative COV1 overlay lifecycle DSL
+        require "citrine"
+
+        overlay do
+          world : MyWorld? = nil
+
+          init do |seed|
+            world = MyWorld.new(seed)
+          end
+
+          step do |dt|
+            world.try(&.update(dt))
+          end
+
+          draw do
+            world.try(&.draw)
+          end
+
+          shutdown do
+            world.try(&.free)
+            world = nil
+          end
+        end
+        ```
+      - |
+        ```crystal
+        # main.cr — Host overlay registration & typed OverlayScene alternative
+        require "citrine"
+
+        overlays do
+          mount "./scenes/intro.cr", as: "OVL/INTRO.OVL"
+          mount "./scenes/arena.cr", as: "OVL/ARENA.OVL"
+        end
+
+        Overlay.load("OVL/INTRO.OVL", Citrine.rtc_seed)
+        ```
+  - id: typed_native_descriptors_and_batches
+    title: "Typed Hardware Descriptors (native_descriptor!, Batch3D & TexBatch3D)"
+    summary: Zero-allocation SoA 3D batch & VU0 hardware descriptors with @[Flags] BatchFlags.
+    content: |
+      Use `Batch3D`, `TexBatch3D`, `BatchDescriptor3D`, `TexBatchDescriptor3D` (`BatchFlags`), and
+      `VU0::ParticleDescriptor3D`—or generate custom 16-byte-aligned C-ABI wrappers via `native_descriptor!`—instead
+      of manual `Pointer(UInt32).malloc` address-masking and magic bitmask integers:
     examples:
       - |
         ```crystal
         require "citrine"
-        require "citrine/overlay"
+        require "citrine/draw3d"
 
-        class GameState
-          property next_room : Int32 = -1
-        end
-
-        class HubScene < Citrine::OverlayScene(GameState)
-          def update(dt : Float32) : Nil
-          end
-
-          def draw : Nil
-          end
-        end
-
-        Citrine.export_overlay(HubScene, GameState)
+        batch = Batch3D.new(512, 512, BatchFlags::Gouraud | BatchFlags::BackfaceCull)
+        batch.set_counts(vert_count, tri_count)
+        batch.draw
         ```
   - id: managed_vfs_and_binary_reader
-    title: "Managed VFS & Structured Binary Reader (Citrine::FS)"
-    summary: require "citrine/fs"
+    title: "Embedding Disc Files (embed_file), Managed VFS & BinaryReader (Citrine::FS)"
+    summary: embed_file + require "citrine/fs"
     content: |
-      Read raw bytes, UTF-8 text, or structured little-endian binary formats (`.cseq`, level tables, dialog scripts)
-      from `.PAK` archives or `cdrom0:` using GC-managed `Bytes` with zero raw pointers:
+      Embed plain `.txt` or custom binary files onto the PlayStation 2 optical disc at compile time with
+      `embed_file` (either packed into `ASSETS.PAK` / `DISC.TOC` by default, or placed directly onto the
+      ISO-9660 directory tree with `loose: true` for `cdrom0:/...` access), and read them back via `File.read`,
+      `Citrine::FS.read_text`, or `BinaryReader`:
     examples:
       - |
         ```crystal
         require "citrine/fs"
 
-        reader = Citrine::FS.open_reader("r30/timeline.cseq")
-        if reader.magic?(0x51455343_u32)
-          version = reader.read_u16
-          tracks  = reader.read_u16
+        NOTES_PATH = embed_file("notes.txt", as: "NOTES.TXT", loose: true)
+        notes = File.read("cdrom0:/#{NOTES_PATH}")
+
+        PROLOGUE_PATH = embed_file("chapters/prologue.txt", as: "docs/prologue.txt")
+        text = Citrine::FS.read_text(PROLOGUE_PATH)
+        ```
+  - id: eyetoy_usb_camera_and_mic
+    title: "Sony PS2 EyeToy USB Camera & 16 kHz Microphone (Citrine::EyeToy)"
+    summary: require "citrine/hardware/eyetoy"
+    content: |
+      Citrine's pure-Crystal IOP `CIO.IRX` OpenHCI 1.0 driver natively enumerates Sony EyeToy USB cameras
+      (`0x054C:0x0154` Logitech / `0x054C:0x0155` Namtai `OV519` + `OV7648` CMOS I2C sensor) and streams
+      compressed JPEG/MPEG frames from Isochronous `EP 0x81` (`896 B/ms`) alongside 16 kHz 16-bit mono PCM
+      audio from the built-in microphone (`EP 0x82`, `40 B/ms`):
+    examples:
+      - |
+        ```crystal
+        require "citrine/hardware/eyetoy"
+
+        if EyeToy.present?
+          EyeToy.led = true
+          EyeToy.set_resolution(320, 240)
+          jpeg_bytes = EyeToy.capture_frame
+          mic_pcm    = EyeToy.capture_audio_pcm(1600)
         end
         ```
   - id: spritesheet_soundgroup_and_ui_nav

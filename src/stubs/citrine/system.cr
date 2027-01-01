@@ -130,3 +130,9 @@ module Citrine
     end
   end
 end
+
+# Top-level shortcut aliases so `System.*` and `Input.*` work without `include Citrine`.
+{% if flag?(:ps2) %}
+  System = Citrine::System
+{% end %}
+Input = Citrine::Input

@@ -33,7 +33,7 @@ const TEXT_EXTS = new Set(['.cr', '.yml', '.yaml', '.txt', '.md', '.mtl', '.srt'
 const SKIP_EXTS = new Set(['.cbc', '.cbcsym', '.elf', '.iso', '.exe', '.dll', '.pdb', '.o', '.a', '.lib', '.stamp', '.ovl']);
 
 // -----------------------------------------------------------------------------
-// 1. Metadata: 59 Basic Crystal 1.22 Book Examples (`examples/basic/*`)
+// 1. Metadata: 87 Basic Crystal 1.22 & PS2 Console Examples (`examples/basic/*`)
 // -----------------------------------------------------------------------------
 const BASIC_META = {
   // Chapter 1 — Program & Comments
@@ -112,6 +112,29 @@ const BASIC_META = {
   '65_sizeof_alignof_offsetof': { title: '65 · sizeof, alignof & offsetof', tier: '9 · Low-Level & Flags', badge: 'sizeof / offsetof', summary: 'Static memory layout queries (sizeof, instance_sizeof, alignof, offsetof) & uninitialized.' },
   '66_inline_assembly': { title: '66 · Inline MIPS R5900 Assembly', tier: '9 · Low-Level & Flags', badge: 'asm("...")', summary: 'Embedding raw PlayStation 2 MIPS R5900 instructions directly via asm.' },
   '67_compile_time_flags': { title: '67 · Compile-Time Flags', tier: '9 · Low-Level & Flags', badge: 'flag?(:ps2)', summary: 'Architecture and build-profile conditional compilation via {% if flag?(...) %}.' },
+  // Chapter 10 — Generics, Advanced Idioms & DSLs
+  '68_generic_inheritance_and_modules': { title: '68 · Generic Inheritance & Modules', tier: '10 · Generics & Idioms', badge: 'module M(T) & < Base(T)', summary: 'Parametric module M(T) mixins, abstract class Base(T), generic subclassing, super & is_a?.' },
+  '69_generic_factories_numeric_and_variadic': { title: '69 · Generic Factories, N & *T', tier: '10 · Generics & Idioms', badge: 'Result(T,E) / *T / forall', summary: 'Generic def self.ok factories, numeric FixedRing(T, N), variadic *T generics & forall methods.' },
+  '70_with_yield_receiver_dsl': { title: '70 · with ... yield Receiver DSLs', tier: '10 · Generics & Idioms', badge: 'with obj yield', summary: 'Default-receiver block DSLs across classes, modules, and IO::Memory preserving lexical self/@ivar.' },
+  '71_short_block_and_proc_pointers': { title: '71 · Short Blocks & Proc Pointers', tier: '10 · Generics & Idioms', badge: '&.method & ->fn', summary: 'Concise &.method / &.op(x) block forwarding and ->fn(Type) bound/free Proc pointers.' },
+  '72_exhaustive_case_in_and_implicit_obj': { title: '72 · Exhaustive case ... in', tier: '10 · Generics & Idioms', badge: 'case / in & when .pred?', summary: 'Compile-time exhaustive case/in over enums and unions plus implicit-receiver when .pred?.' },
+  '73_records_delegation_and_accessors': { title: '73 · record, delegate & Equality', tier: '10 · Generics & Idioms', badge: 'record & delegate', summary: 'Immutable record structs (.copy_with), delegate forwarding, def_equals_and_hash & getter?/property!.' },
+  '74_double_splats_and_destructuring': { title: '74 · Double-Splats & Destructuring', tier: '10 · Generics & Idioms', badge: '**opts & |(a, b)|', summary: 'Capturing and forwarding **opts keyword arguments alongside tuple block destructuring.' },
+  '75_previous_def_and_method_wrapping': { title: '75 · previous_def & Method Rescue', tier: '10 · Generics & Idioms', badge: 'previous_def', summary: 'Wrapping reopened class and top-level methods via previous_def plus method-level rescue/ensure.' },
+  '76_method_missing_and_module_hooks': { title: '76 · method_missing & Module Hooks', tier: '10 · Generics & Idioms', badge: 'macro method_missing', summary: 'Compile-time macro method_missing(call) dispatchers and included / extended / inherited hooks.' },
+  // Chapter 11 — PS2 Memory, Overlays & Coprocessors
+  '77_arena_and_ps2_memory_tiers': { title: '77 · arena & PS2 Memory Tiers', tier: '11 · PS2 Memory & Overlays', badge: 'arena do ... end', summary: 'Zero-leak Tier-2 arena blocks, @[ScratchOnly] structs, Pointer.open RAII & live EE heap telemetry.' },
+  '78_overlay_and_overlays_dsl': { title: '78 · overlay & overlays COV1 DSL', tier: '11 · PS2 Memory & Overlays', badge: 'overlay / overlays', summary: 'Console-only dynamic COV1 MIPS R5900 code overlays hot-swapped with seed and typed shared state.' },
+  '79_native_descriptors_and_binary_io': { title: '79 · native_descriptor! & Binary I/O', tier: '11 · PS2 Memory & Overlays', badge: 'native_descriptor!', summary: '16-byte-aligned C-ABI hardware descriptors and zero-pointer BinaryReader stream parsing.' },
+  '80_ps2_telemetry_rtc_and_vu0_simd': { title: '80 · PS2 Telemetry, RTC & VU0 SIMD', tier: '11 · PS2 Memory & Overlays', badge: 'System + RTC + VU0', summary: 'Emotion Engine / SPU2 / VRAM telemetry, Mechacon BCD Real-Time Clock & COP2 VU0 SIMD math.' },
+  // Chapter 12 — PS2 Optical Disc, Storage, USB, Network & EyeToy
+  '81_embed_and_read_txt_from_disc': { title: '81 · Embed & Read .txt from Disc', tier: '12 · PS2 Disc, I/O & EyeToy', badge: 'embed_file + cdrom0:', summary: 'Embedding loose ISO-9660 and ASSETS.PAK .txt files at compile time and reading them from disc.' },
+  '82_disc_pak_vfs_and_sector_io': { title: '82 · Disc .PAK VFS & Sector DMA', tier: '12 · PS2 Disc, I/O & EyeToy', badge: 'DISC.TOC + 2048B LBA', summary: 'Inspecting disc_files, resolving physical 2,048B optical LBAs, and raw VFS.read_sectors DMA.' },
+  '83_memory_card_saves': { title: '83 · Memory Card (mc0:) Saves', tier: '12 · PS2 Disc, I/O & EyeToy', badge: 'mc0: + icon.sys', summary: 'Console-only 8 MB MagicGate Memory Card formatting, Shift-JIS PS2D icon.sys & save verification.' },
+  '84_hdd_ata_and_fat32': { title: '84 · Expansion Bay HDD (hdd0:)', tier: '12 · PS2 Disc, I/O & EyeToy', badge: 'ATA DMA8 + FAT32', summary: 'DEV9 ATA IDENTIFY, raw 512-byte LBA28 sector DMA, and FAT32 hdd0:/ formatting & File/Dir I/O.' },
+  '85_usb_storage_hid_and_firewire': { title: '85 · USB (mass:, HID) & FireWire', tier: '12 · PS2 Disc, I/O & EyeToy', badge: 'OHCI USB + i.LINK', summary: 'OpenHCI 1.0 USB enumeration (HID Keyboard/Mouse, mass:/ FAT32 flash) & CXD3222 FireWire probe.' },
+  '86_network_smap_ethernet': { title: '86 · Network SMAP Ethernet & UDP', tier: '12 · PS2 Disc, I/O & EyeToy', badge: 'SMAP IPv4 + UDP', summary: 'DEV9 SMAP 10/100 Ethernet MAC discovery, IPv4 configuration, and UDPSocket packet transmission.' },
+  '87_eyetoy_usb_camera_and_mic': { title: '87 · Sony EyeToy USB Camera & Mic', tier: '12 · PS2 Disc, I/O & EyeToy', badge: 'OV519 + OV7648 + Mic', summary: 'Bare-metal Sony EyeToy USB camera driver: OV7648 I2C sensor, LED, JPEG video & 16 kHz mic PCM.' },
 };
 
 // -----------------------------------------------------------------------------

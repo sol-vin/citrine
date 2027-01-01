@@ -1,5 +1,5 @@
 # Autonomous Soak Telemetry, Canary Auditor, and Cooperative Telemetry Director Fiber
-# Exercises Tier-2 VM Context Arenas (`Citrine.make_vm_context`), `Citrine.spawn`,
+# Exercises Tier-2 Scoped Memory Arenas (`Citrine.arena`), `Citrine.spawn`,
 # `Citrine::Channel(Int32)`, `RingHistory(Int32)`, and direct SPRAM/RDRAM canary checks.
 
 require "citrine"
@@ -155,7 +155,7 @@ module WindmillSim
       m1 = mm % 10
       s0 = ss // 10
       s1 = ss % 10
-      Citrine.make_vm_context(:telemetry_digest) do
+      Citrine.arena do
         msg = "[SOAK] FRAME=#{tick_frame} ACTIVE=#{@snap_active}/#{Config::POOL_CAPACITY} SPAWN=#{@snap_spawned} DEL=#{@snap_despawned} MOVED=#{@snap_moved} WDISP=#{@window_displacement_int} CDISP=#{@cumulative_displacement_int} OOB=#{@snap_oob} ANG=#{@snap_angle} LIVE_B=#{@last_live_bytes} TOT_B=#{@last_total_alloc_bytes} GC=#{@last_gc_cycles} EXPM=#{@last_explicit_allocs} CANARY=#{c_str} TIME=#{h0}#{h1}:#{m0}#{m1}:#{s0}#{s1} FPS=#{@snap_fps} EE_PCT=#{@snap_ee_pct}"
         debug_puts msg
       end

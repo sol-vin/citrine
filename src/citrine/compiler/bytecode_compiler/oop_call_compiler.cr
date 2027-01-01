@@ -146,24 +146,30 @@ module Citrine
         return dest
       end
 
-      # Resolve generic constructor: Pair(Int32, String).new(...) or type-inferred Boxed.new(42)
+      # Resolve generic type / generic module / type-alias receiver for constructors, static factory methods, and class properties
+      if node.obj.is_a?(Crystal::Generic)
+        g_node = node.obj.as(Crystal::Generic)
+        g_base = g_node.name.to_s.gsub(/^::/, "")
+        t_args = g_node.type_vars.map(&.to_s)
+        if generic_template_exists?(g_base)
+          obj_str = ensure_generic_instantiated(g_base, t_args)
+        elsif generic_module_exists?(g_base)
+          obj_str = ensure_generic_module_instantiated(g_base, t_args)
+        end
+      elsif !obj_str.empty? && (prog = @program) && prog.type_aliases.has_key?(obj_str)
+        norm_alias = normalize_type_name(obj_str)
+        obj_str = norm_alias if @classes.has_key?(norm_alias) || @modules.has_key?(norm_alias)
+      end
+
       eff_obj_str = obj_str
       if node.name == "new"
-        if node.obj.is_a?(Crystal::Generic)
-          g_node = node.obj.as(Crystal::Generic)
-          g_base = g_node.name.to_s.gsub(/^::/, "")
-          if generic_template_exists?(g_base)
-            eff_obj_str = ensure_generic_instantiated(g_base, g_node.type_vars.map(&.to_s))
-          end
-        elsif generic_template_exists?(obj_str) && (prog = @program)
-          if tmpl = (prog.generic_structs[obj_str]? || prog.generic_structs[obj_str.split("::").last]?)
-            inferred_targs = (tmpl.type_vars || [] of String).map_with_index do |_, idx|
-              infer_expr_type(node.args[idx]?) || "Int32"
-            end
-            eff_obj_str = ensure_generic_instantiated(obj_str, inferred_targs)
+        if !@classes.has_key?(eff_obj_str) && generic_template_exists?(eff_obj_str) && (prog = @program)
+          if tmpl = (prog.generic_structs[eff_obj_str]? || prog.generic_structs[eff_obj_str.split("::").last]?)
+            inferred_targs = infer_generic_ctor_type_args(tmpl, node.args, node.named_args)
+            eff_obj_str = ensure_generic_instantiated(eff_obj_str, inferred_targs)
           end
         else
-          norm_o = normalize_type_name(obj_str)
+          norm_o = normalize_type_name(eff_obj_str)
           eff_obj_str = norm_o if @classes.has_key?(norm_o)
         end
       end
@@ -356,6 +362,11 @@ module Citrine
         block_target_name ||= node.name if @program_defs.has_key?(node.name)
 
         if block_target_name && (def_node = @program_defs[block_target_name]?)
+          if (fvs_b = def_node.free_vars) && !fvs_b.empty?
+            if spec_bk = specialize_forall_method_if_needed(block_target_name, def_node, node)
+              def_node = @program_defs[spec_bk]? || def_node
+            end
+          end
           if has_yield_node?(def_node.body)
             return inline_block_call(node, def_node, block, allocator, instructions, fn)
           end
@@ -414,7 +425,7 @@ module Citrine
       end
 
       # Instance method call: obj.method(args...) with polymorphic subclass dispatch
-      if node.obj && !node.obj.is_a?(Crystal::Path) && !(node.obj.is_a?(Crystal::Self) && @current_class.nil?)
+      if node.obj && !node.obj.is_a?(Crystal::Path) && !node.obj.is_a?(Crystal::Generic) && !(node.obj.is_a?(Crystal::Self) && @current_class.nil?)
         recv_type = infer_expr_type(node.obj)
 
         matched_method : String? = nil
@@ -430,7 +441,8 @@ module Citrine
           seen_cls = Set(String).new
           while curr_cls && !seen_cls.includes?(curr_cls)
             seen_cls << curr_cls
-            if found_m = resolve_overloaded_callee("#{curr_cls}##{node.name}", exp_args_probe, named_cnt_probe, has_blk_probe)
+            if found_m = (find_and_specialize_forall_callee("#{curr_cls}##{node.name}", node) ||
+                          resolve_overloaded_callee("#{curr_cls}##{node.name}", exp_args_probe, named_cnt_probe, has_blk_probe))
               matched_method = found_m
               break
             end
@@ -538,6 +550,35 @@ module Citrine
           allocator.free_temp(obj_reg)
           arg_regs.each { |ar| allocator.free_temp(ar) }
           return dest
+        elsif base_cls_info && (mm = base_cls_info.method_missing_macro)
+          obj_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+          @inline_counter += 1
+          mm_uid = @inline_counter
+          mm_arg_vars = [] of Crystal::ASTNode
+          node.args.each_with_index do |marg, m_i|
+            tmp_m = "__mm_arg_#{mm_uid}_#{m_i}"
+            t_reg = allocator.allocate_local(tmp_m)
+            if mt = infer_expr_type(marg)
+              @var_types[tmp_m] = mt
+            end
+            ar_reg = compile_node(marg, allocator, instructions, fn)
+            instructions << Instruction.encode_abc(Opcode::Move, t_reg, ar_reg, 0_u8)
+            allocator.free_temp(ar_reg)
+            mm_arg_vars << Crystal::Var.new(tmp_m)
+          end
+          hygienic_call = Crystal::Call.new(nil, node.name, mm_arg_vars, node.block, node.block_arg, node.named_args)
+          expanded_mm = MacroExpander.expand_method_missing_ast(mm, hygienic_call, @filename, allocator.local_map.keys)
+          old_s_mm = @current_self_reg
+          old_c_mm = @current_class
+          @current_self_reg = obj_reg
+          @current_class = base_cls_info
+          mm_res = compile_node(expanded_mm, allocator, instructions, fn)
+          @current_self_reg = old_s_mm
+          @current_class = old_c_mm
+          instructions << Instruction.encode_abc(Opcode::Move, dest, mm_res, 0_u8)
+          allocator.free_temp(mm_res)
+          allocator.free_temp(obj_reg)
+          return dest
         end
       end
 
@@ -602,7 +643,8 @@ module Citrine
         seen_self = Set(String).new
         while self_cls && !seen_self.includes?(self_cls)
           seen_self << self_cls
-          if found_sm = resolve_overloaded_callee("#{self_cls}##{node.name}", exp_self_probe, named_self_cnt, has_blk_self)
+          if found_sm = (find_and_specialize_forall_callee("#{self_cls}##{node.name}", node) ||
+                         resolve_overloaded_callee("#{self_cls}##{node.name}", exp_self_probe, named_self_cnt, has_blk_self))
             matched_self_method = found_sm
             break
           end
@@ -689,6 +731,16 @@ module Citrine
 
           arg_regs.each { |ar| allocator.free_temp(ar) }
           return dest
+        elsif node.args.empty? && node.named_args.nil? && node.block.nil? && node.block_arg.nil? && allocator.get_local(node.name)
+          v_reg = compile_node(Crystal::Var.new(node.name), allocator, instructions, fn)
+          instructions << Instruction.encode_abc(Opcode::Move, dest, v_reg, 0_u8)
+          return dest
+        elsif (mm_self = cls.method_missing_macro) && !@program_defs.has_key?(node.name)
+          expanded_self_mm = MacroExpander.expand_method_missing_ast(mm_self, node, @filename, allocator.local_map.keys)
+          mm_sres = compile_node(expanded_self_mm, allocator, instructions, fn)
+          instructions << Instruction.encode_abc(Opcode::Move, dest, mm_sres, 0_u8)
+          allocator.free_temp(mm_sres)
+          return dest
         end
       end
 
@@ -717,7 +769,8 @@ module Citrine
           cand_prefix = parts[i..-1].join("::")
           [".", "::"].each do |sep|
             cand_name = "#{cand_prefix}#{sep}#{node.name}"
-            if (found_k = resolve_overloaded_callee(cand_name, exp_free_probe, named_free_cnt, has_blk_free)) && (idx = @function_indices[found_k]?)
+            if (found_k = (find_and_specialize_forall_callee(cand_name, node) ||
+                           resolve_overloaded_callee(cand_name, exp_free_probe, named_free_cnt, has_blk_free))) && (idx = @function_indices[found_k]?)
               func_idx = idx
               break
             end
@@ -732,7 +785,8 @@ module Citrine
           cand_prefix = parts[0..(parts.size - 1 - i)].join("::")
           [".", "::"].each do |sep|
             cand_name = "#{cand_prefix}#{sep}#{node.name}"
-            if (found_k = resolve_overloaded_callee(cand_name, exp_free_probe, named_free_cnt, has_blk_free)) && (idx = @function_indices[found_k]?)
+            if (found_k = (find_and_specialize_forall_callee(cand_name, node) ||
+                           resolve_overloaded_callee(cand_name, exp_free_probe, named_free_cnt, has_blk_free))) && (idx = @function_indices[found_k]?)
               func_idx = idx
               break
             end
@@ -744,10 +798,24 @@ module Citrine
       if func_idx.nil?
         [target_func_name, "#{obj_str}::#{node.name}", node.name].each do |cand_b|
           next if cand_b.starts_with?("::")
-          if (found_k = resolve_overloaded_callee(cand_b, exp_free_probe, named_free_cnt, has_blk_free)) && (idx = @function_indices[found_k]?)
+          if (found_k = (find_and_specialize_forall_callee(cand_b, node) ||
+                         resolve_overloaded_callee(cand_b, exp_free_probe, named_free_cnt, has_blk_free))) && (idx = @function_indices[found_k]?)
             func_idx = idx
             break
           end
+        end
+      end
+
+      if func_idx.nil? && !eff_mod_str.empty?
+        if mm_mod = @modules[eff_mod_str]?.try(&.method_missing_macro)
+          old_ns_mm = @current_namespace
+          @current_namespace = eff_mod_str
+          expanded_mod_mm = MacroExpander.expand_method_missing_ast(mm_mod, node, @filename)
+          mm_mres = compile_node(expanded_mod_mm, allocator, instructions, fn)
+          @current_namespace = old_ns_mm
+          instructions << Instruction.encode_abc(Opcode::Move, dest, mm_mres, 0_u8)
+          allocator.free_temp(mm_mres)
+          return dest
         end
       end
 
@@ -900,6 +968,7 @@ module Citrine
 
       named_map = Hash(String, Crystal::ASTNode).new
       dsplat_inits = [] of Crystal::ASTNode
+      passthrough_dsplat : Crystal::ASTNode? = nil
       dsplat_nodes.each do |ds|
         inner_ds = ds.exp
         while inner_ds.is_a?(Crystal::Expressions) && inner_ds.expressions.size == 1
@@ -919,15 +988,51 @@ module Citrine
               named_map[k_name] = Crystal::Call.new(Crystal::Var.new(ds_tmp), "[]", [Crystal::SymbolLiteral.new(k_name)] of Crystal::ASTNode)
             end
           end
+        else
+          passthrough_dsplat = inner_ds
         end
       end
       named.try(&.each { |na| named_map[na.name] = na.value })
+
+      ds_param_name = def_node.double_splat.try { |dsp| dsp.name.empty? ? nil : dsp.name }
+      claimed_named = Set(String).new
+      if ds_param_name
+        raw_params.each do |param|
+          cp = param.name.gsub(/^@/, "")
+          next if cp == ds_param_name
+          claimed_named << cp
+          claimed_named << param.external_name.gsub(/^@/, "")
+        end
+      end
 
       bound = Array(Crystal::ASTNode).new(raw_params.size)
       raw_params.each_with_index do |param, idx|
         clean_p = param.name.gsub(/^@/, "")
         ext_p = param.external_name.gsub(/^@/, "")
-        if idx < supplied_positional.size
+        if ds_param_name && clean_p == ds_param_name
+          unclaimed = [] of Crystal::NamedTupleLiteral::Entry
+          named_map.each do |nk, nv|
+            next if claimed_named.includes?(nk)
+            unclaimed << Crystal::NamedTupleLiteral::Entry.new(nk, nv)
+          end
+          if pt = passthrough_dsplat
+            if unclaimed.empty?
+              bound << pt
+            else
+              @inline_counter += 1
+              pt_var = "__ds_merge_#{@inline_counter}"
+              @var_types[pt_var] = "NamedTuple"
+              merge_stmts = [Crystal::Assign.new(Crystal::Var.new(pt_var), pt).as(Crystal::ASTNode)]
+              unclaimed.each do |uen|
+                merge_stmts << Crystal::Call.new(Crystal::Var.new(pt_var), "[]=", [Crystal::SymbolLiteral.new(uen.key).as(Crystal::ASTNode), uen.value])
+              end
+              merge_stmts << Crystal::Var.new(pt_var)
+              bound << Crystal::Expressions.new(merge_stmts)
+            end
+          else
+            bound << Crystal::NamedTupleLiteral.new(unclaimed)
+          end
+        elsif idx < supplied_positional.size
           bound << supplied_positional[idx]
         elsif extra_proc_arg && def_node.block_arg.try(&.name) == clean_p
           bound << extra_proc_arg

@@ -219,6 +219,8 @@ module Citrine
         "Citrine_UsbPollHid",
         "Citrine_UsbKeyQuery",
         "Citrine_UsbMouseQuery",
+        "Citrine_EyeToyControl",
+        "Citrine_EyeToyCapture",
         "Citrine_NetMacString",
         "Citrine_NetConfigure",
         "Citrine_NetGetIpString",

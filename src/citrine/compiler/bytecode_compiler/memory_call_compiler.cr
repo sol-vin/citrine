@@ -28,36 +28,82 @@ module Citrine
         return dest
       end
 
-      # IO::Memory methods
+      # IO::Memory methods (including `<<`, `print`, `puts` with Char / numeric / Bool auto-formatting)
       io_type = infer_expr_type(node.obj)
       is_io = io_type.try { |it| it.includes?("Memory") || it == "IO" } == true
-      if node.obj && is_io && ["to_s", "write_byte", "write", "print", "puts", "rewind", "pos", "size", "clear"].includes?(node.name)
-        native_op = case node.name
-                    when "write_byte"     then NativeId::MemoryIOWriteByte
-                    when "write", "print" then NativeId::MemoryIOWrite
-                    when "puts"           then NativeId::MemoryIOPuts
-                    when "to_s"           then NativeId::MemoryIOToS
-                    when "rewind"         then NativeId::MemoryIORewind
-                    when "pos"            then NativeId::MemoryIOPos
-                    when "size"           then NativeId::MemoryIOSize
-                    when "clear"          then NativeId::MemoryIOClear
-                    else                       nil
-                    end
-        if native_op && (node.name == "to_s" || node.name == "rewind" || node.name == "pos" || node.name == "size" || node.name == "clear" || !node.args.empty?)
+      if node.obj && is_io && ["to_s", "write_byte", "write", "<<", "print", "puts", "rewind", "pos", "size", "clear"].includes?(node.name)
+        if ["to_s", "rewind", "pos", "size", "clear"].includes?(node.name) && node.args.empty?
+          native_op0 = case node.name
+                       when "to_s"   then NativeId::MemoryIOToS
+                       when "rewind" then NativeId::MemoryIORewind
+                       when "pos"    then NativeId::MemoryIOPos
+                       when "size"   then NativeId::MemoryIOSize
+                       else               NativeId::MemoryIOClear
+                       end
           io_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
-          if node.args.empty?
-            instr_val = Instruction.call_native_raw(dest, io_reg, native_op)
-            instructions << Instruction.new(instr_val)
+          instructions << Instruction.new(Instruction.call_native_raw(dest, io_reg, native_op0))
+          allocator.free_temp(io_reg)
+          return dest
+        elsif node.name == "write_byte" && !node.args.empty?
+          io_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+          val_reg = compile_node(node.args[0], allocator, instructions, fn)
+          seq_base = allocator.alloc_contiguous(2)
+          instructions << Instruction.encode_abc(Opcode::Move, seq_base, io_reg, 0_u8)
+          instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, val_reg, 0_u8)
+          instructions << Instruction.new(Instruction.call_native_raw(dest, seq_base, NativeId::MemoryIOWriteByte))
+          allocator.free_temp(val_reg)
+          allocator.free_temp(seq_base)
+          allocator.free_temp((seq_base + 1).to_u8)
+          allocator.free_temp(io_reg)
+          return dest
+        elsif ["write", "<<", "print", "puts"].includes?(node.name)
+          io_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+          if node.args.empty? && node.name == "puts"
+            nl_reg = emit_string_const_reg("", allocator, instructions)
+            seq_nl = allocator.alloc_contiguous(2)
+            instructions << Instruction.encode_abc(Opcode::Move, seq_nl, io_reg, 0_u8)
+            instructions << Instruction.encode_abc(Opcode::Move, (seq_nl + 1).to_u8, nl_reg, 0_u8)
+            instructions << Instruction.new(Instruction.call_native_raw(dest, seq_nl, NativeId::MemoryIOPuts))
+            allocator.free_temp(nl_reg)
+            allocator.free_temp(seq_nl)
+            allocator.free_temp((seq_nl + 1).to_u8)
           else
-            val_reg = compile_node(node.args[0], allocator, instructions, fn)
-            seq_base = allocator.alloc_contiguous(2)
-            instructions << Instruction.encode_abc(Opcode::Move, seq_base, io_reg, 0_u8)
-            instructions << Instruction.encode_abc(Opcode::Move, (seq_base + 1).to_u8, val_reg, 0_u8)
-            instr_val = Instruction.call_native_raw(dest, seq_base, native_op)
-            instructions << Instruction.new(instr_val)
-            allocator.free_temp(val_reg)
-            allocator.free_temp(seq_base)
-            allocator.free_temp((seq_base + 1).to_u8)
+            node.args.each do |io_arg|
+              arg_t = infer_expr_type(io_arg)
+              raw_v = compile_node(io_arg, allocator, instructions, fn)
+              if arg_t == "Char" && node.name != "puts"
+                seq_ch = allocator.alloc_contiguous(2)
+                instructions << Instruction.encode_abc(Opcode::Move, seq_ch, io_reg, 0_u8)
+                instructions << Instruction.encode_abc(Opcode::Move, (seq_ch + 1).to_u8, raw_v, 0_u8)
+                instructions << Instruction.new(Instruction.call_native_raw(dest, seq_ch, NativeId::MemoryIOWriteByte))
+                allocator.free_temp(raw_v)
+                allocator.free_temp(seq_ch)
+                allocator.free_temp((seq_ch + 1).to_u8)
+              else
+                str_v = if is_string_type?(arg_t) || arg_t == "Bytes" || arg_t.try(&.starts_with?("Slice")) == true
+                          raw_v
+                        elsif arg_t == "Char"
+                          emit_char_to_string(raw_v, allocator, instructions)
+                        elsif is_float_type?(arg_t)
+                          emit_to_string(raw_v, 1_u16, allocator, instructions)
+                        elsif arg_t == "Bool"
+                          emit_to_string(raw_v, 2_u16, allocator, instructions)
+                        else
+                          emit_to_string(raw_v, 0_u16, allocator, instructions)
+                        end
+                op_w = node.name == "puts" ? NativeId::MemoryIOPuts : NativeId::MemoryIOWrite
+                seq_w = allocator.alloc_contiguous(2)
+                instructions << Instruction.encode_abc(Opcode::Move, seq_w, io_reg, 0_u8)
+                instructions << Instruction.encode_abc(Opcode::Move, (seq_w + 1).to_u8, str_v, 0_u8)
+                instructions << Instruction.new(Instruction.call_native_raw(dest, seq_w, op_w))
+                allocator.free_temp(str_v)
+                allocator.free_temp(seq_w)
+                allocator.free_temp((seq_w + 1).to_u8)
+              end
+            end
+          end
+          if node.name == "<<"
+            instructions << Instruction.encode_abc(Opcode::Move, dest, io_reg, 0_u8)
           end
           allocator.free_temp(io_reg)
           return dest
@@ -326,40 +372,49 @@ module Citrine
         return dest
       end
 
-      # Context with block auto-cleanup: vm_context(:name) / make_vm_context(:name) do ... end
-      if (node.name == "vm_context" || node.name == "make_vm_context") && (obj_str.empty? || obj_str == "Citrine") && (block = node.block)
-        arg_node = node.args.first?
-        ctx_val = case arg_node
-                  when Crystal::SymbolLiteral then arg_node.value
-                  when Crystal::StringLiteral then arg_node.value
-                  else                             arg_node.to_s
+      # Scoped temporary memory arena / context with block auto-cleanup:
+      # arena([:tag]) / Citrine.arena([:tag]) / vm_context(:name) / make_vm_context(:name) do ... end
+      if (node.name == "arena" || node.name == "vm_context" || node.name == "make_vm_context") &&
+         (obj_str.empty? || obj_str == "Citrine") && (block = node.block)
+        ctx_reg = if arg_node = node.args.first?
+                    ctx_val = case arg_node
+                              when Crystal::SymbolLiteral then arg_node.value
+                              when Crystal::StringLiteral then arg_node.value
+                              else                             arg_node.to_s
+                              end
+                    s_idx = add_string(ctx_val)
+                    cr = allocator.alloc_temp
+                    c_idx = add_constant(ConstValue.new(ConstType::String, int_val: s_idx, str_val: ctx_val))
+                    instructions << Instruction.encode_ab_imm(Opcode::LoadConst, cr, c_idx.to_u16)
+                    cr
+                  else
+                    0_u8
                   end
-        s_idx = add_string(ctx_val)
-        ctx_reg = allocator.alloc_temp
-        c_idx = add_constant(ConstValue.new(ConstType::String, int_val: s_idx, str_val: ctx_val))
-        instructions << Instruction.encode_ab_imm(Opcode::LoadConst, ctx_reg, c_idx.to_u16)
-        instr_val = Instruction.call_native_raw(dest, ctx_reg, NativeId::ContextSet)
-        instructions << Instruction.new(instr_val)
+        set_tmp = allocator.alloc_temp
+        instructions << Instruction.new(Instruction.call_native_raw(set_tmp, ctx_reg, NativeId::ContextSet))
+        allocator.free_temp(set_tmp)
 
-        # Compile body of block inside context with scoped block-local variable cleanup
+        # Compile body of block inside arena with scoped block-local variable cleanup
         saved_locals = allocator.local_map.dup
         body_reg = compile_node(block.body, allocator, instructions, fn)
-        allocator.free_temp(body_reg)
+        instructions << Instruction.encode_abc(Opcode::Move, dest, body_reg, 0_u8) if body_reg != dest
+        allocator.free_temp(body_reg) if body_reg != dest
         allocator.local_map.each do |lname, lreg|
           unless saved_locals.has_key?(lname)
-            allocator.free_temp(lreg)
+            allocator.free_temp(lreg) if lreg != dest
           end
         end
         allocator.restore_locals(saved_locals)
         allocator.dead_temp_registers.each do |dead_r|
-          next if dead_r == dest || dead_r == ctx_reg
+          next if dead_r == dest || (ctx_reg != 0_u8 && dead_r == ctx_reg)
           instructions << Instruction.encode_load_int(dead_r, 0_u16)
         end
 
-        # Auto-rewind/clear context arena on block exit
-        clear_val = Instruction.call_native_raw(dest, ctx_reg, NativeId::ContextClear)
-        instructions << Instruction.new(clear_val)
-        allocator.free_temp(ctx_reg)
+        # Auto-rewind/clear arena on block exit while keeping `dest` live if a value escaped
+        clr_tmp = allocator.alloc_temp
+        instructions << Instruction.new(Instruction.call_native_raw(clr_tmp, ctx_reg, NativeId::ContextClear))
+        allocator.free_temp(clr_tmp)
+        allocator.free_temp(ctx_reg) if ctx_reg != 0_u8
         return dest
       end
 

@@ -29,6 +29,11 @@ module Citrine
       false
     end
 
+    def self.eyetoy_connected? : Bool
+      # Native NativeId::PeripheralProbe (flag 0x80)
+      false
+    end
+
     def self.mass_total_sectors : Int32
       # Native NativeId::PeripheralProbe(3)
       0

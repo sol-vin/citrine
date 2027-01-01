@@ -3,6 +3,7 @@
 # 3D Perspective Neon Depth-Ribbon Tunnel mode! Zero steady-state heap allocations.
 
 require "citrine"
+require "citrine/draw3d"
 require "citrine/rng"
 require "../config"
 require "./clock"
@@ -15,7 +16,7 @@ module MystifySim
     getter rib_vz : Pointer(Float32)
     getter rib_col : Pointer(UInt32)
     getter rib_idx : Pointer(Int32)
-    getter rib_desc : Pointer(UInt32)
+    getter rib_desc : BatchDescriptor3D
     getter rib_tri_count : Int32
 
     getter clock : SimClock
@@ -77,7 +78,7 @@ module MystifySim
       @rib_vz = Pointer(Float32).malloc(Config::MAX_RIBBON_VERTS, 10.0_f32)
       @rib_col = Pointer(UInt32).malloc(Config::MAX_RIBBON_VERTS, 0_u32)
       @rib_idx = Pointer(Int32).malloc(Config::MAX_RIBBON_TRIS * 3, 0)
-      @rib_desc = Pointer(UInt32).malloc(8, 0_u32)
+      @rib_desc = BatchDescriptor3D.new
       @rib_tri_count = 0
 
       @clock = SimClock.new
@@ -100,14 +101,9 @@ module MystifySim
       @channel = Citrine::Channel(Int32).new(8)
       @freed = false
 
-      @rib_desc[0] = Config::MAX_RIBBON_VERTS.to_u32
-      @rib_desc[1] = 0_u32
-      @rib_desc[2] = @rib_vx.address.to_u32
-      @rib_desc[3] = @rib_vy.address.to_u32
-      @rib_desc[4] = @rib_vz.address.to_u32
-      @rib_desc[5] = @rib_col.address.to_u32
-      @rib_desc[6] = @rib_idx.address.to_u32
-      @rib_desc[7] = 12_u32 # flags = 4 (Gouraud IIP) | 8 (Alpha Blend ABE)
+      @rib_desc
+        .bind(@rib_vx, @rib_vy, @rib_vz, @rib_col, @rib_idx, BatchFlags::Gouraud | BatchFlags::AlphaBlend)
+        .set_counts(Config::MAX_RIBBON_VERTS, 0)
 
       randomize_polygons
       # Pre-warm 18 frames of trail so screen opens with lush flowing trails immediately!
@@ -320,7 +316,7 @@ module MystifySim
       depth = @filled_depth
       if depth < 2
         @rib_tri_count = 0
-        @rib_desc[1] = 0_u32
+        @rib_desc.triangle_count = 0
         return
       end
 
@@ -380,8 +376,7 @@ module MystifySim
       end
 
       @rib_tri_count = t_cursor
-      @rib_desc[0] = v_cursor.to_u32
-      @rib_desc[1] = t_cursor.to_u32
+      @rib_desc.set_counts(v_cursor, t_cursor)
     end
 
     def sample_hardware_memory
@@ -409,7 +404,7 @@ module MystifySim
             hh = @clock.hours; mm = @clock.minutes; ss = @clock.seconds
             h0 = hh // 10; h1 = hh % 10; m0 = mm // 10; m1 = mm % 10; s0 = ss // 10; s1 = ss % 10
             m_num = @mode_3d ? 1 : 0
-            Citrine.make_vm_context(:mystify_telemetry) do
+            Citrine.arena do
               msg = "[SOAK] FRAME=#{tick} POLYS=#{@active_polys} VERTS=#{@vert_count} BOUNCES=#{@bounces_total} MODE3D=#{m_num} SEED=#{@initial_seed} LIVE_B=#{@last_live_bytes} GC=#{@last_gc_cycles} EXPM=#{@last_explicit_allocs} CANARY=#{c_str} TIME=#{h0}#{h1}:#{m0}#{m1}:#{s0}#{s1} FPS=#{@clock.fps} EE_PCT=#{@clock.ee_load_pct}"
               debug_puts msg
             end

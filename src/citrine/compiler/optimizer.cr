@@ -437,7 +437,7 @@ module Citrine
         if inst1.opcode == Opcode::Compare && inst2.opcode == Opcode::BranchZ
           cmp_dst = inst1.dst
           branch_cond = inst2.dst
-          if cmp_dst == branch_cond && inst1.subop <= CompareSubOp::Ge.value
+          if cmp_dst == branch_cond && inst1.subop <= CompareSubOp::Ge.value && !register_read_outside_pair?(result, cmp_dst, i, i + 1)
             offset = inst2.branch_offset
             if offset >= -128 && offset <= 127
               cmp_op = inst1.subop
@@ -492,7 +492,8 @@ module Citrine
         if inst1.opcode == Opcode::Mul && inst2.opcode == Opcode::Add
           prod_reg = inst1.dst
           add_dst = inst2.dst
-          if (inst2.a == prod_reg && inst2.b == add_dst) || (inst2.b == prod_reg && inst2.a == add_dst)
+          if ((inst2.a == prod_reg && inst2.b == add_dst) || (inst2.b == prod_reg && inst2.a == add_dst)) &&
+             (prod_reg == add_dst || !register_read_outside_pair?(result, prod_reg, i, i + 1))
             result[i] = Instruction.encode_rrr(Opcode::Sys, SysSubOp::Nop.value, 0_u8, 0_u8, 0_u8)
             result[i + 1] = Instruction.encode_fused_madd(FusedMaddSubOp::MaddI32, add_dst, inst1.a, inst1.b)
             i += 2
@@ -504,7 +505,8 @@ module Citrine
         if inst1.opcode == Opcode::Mul && inst2.opcode == Opcode::Sub
           prod_reg = inst1.dst
           sub_dst = inst2.dst
-          if inst2.a == sub_dst && inst2.b == prod_reg
+          if inst2.a == sub_dst && inst2.b == prod_reg &&
+             (prod_reg == sub_dst || !register_read_outside_pair?(result, prod_reg, i, i + 1))
             result[i] = Instruction.encode_rrr(Opcode::Sys, SysSubOp::Nop.value, 0_u8, 0_u8, 0_u8)
             result[i + 1] = Instruction.encode_fused_madd(FusedMaddSubOp::MsubI32, sub_dst, inst1.a, inst1.b)
             i += 2
@@ -516,12 +518,14 @@ module Citrine
         if inst1.opcode == Opcode::FloatAlu && inst1.subop == FloatAluSubOp::Fmul.value && inst2.opcode == Opcode::FloatAlu
           prod_reg = inst1.dst
           float_dst = inst2.dst
-          if inst2.subop == FloatAluSubOp::Fadd.value && ((inst2.a == prod_reg && inst2.b == float_dst) || (inst2.b == prod_reg && inst2.a == float_dst))
+          if inst2.subop == FloatAluSubOp::Fadd.value && ((inst2.a == prod_reg && inst2.b == float_dst) || (inst2.b == prod_reg && inst2.a == float_dst)) &&
+             (prod_reg == float_dst || !register_read_outside_pair?(result, prod_reg, i, i + 1))
             result[i] = Instruction.encode_rrr(Opcode::Sys, SysSubOp::Nop.value, 0_u8, 0_u8, 0_u8)
             result[i + 1] = Instruction.encode_fused_madd(FusedMaddSubOp::MaddF32, float_dst, inst1.a, inst1.b)
             i += 2
             next
-          elsif inst2.subop == FloatAluSubOp::Fsub.value && (inst2.a == float_dst && inst2.b == prod_reg)
+          elsif inst2.subop == FloatAluSubOp::Fsub.value && (inst2.a == float_dst && inst2.b == prod_reg) &&
+                (prod_reg == float_dst || !register_read_outside_pair?(result, prod_reg, i, i + 1))
             result[i] = Instruction.encode_rrr(Opcode::Sys, SysSubOp::Nop.value, 0_u8, 0_u8, 0_u8)
             result[i + 1] = Instruction.encode_fused_madd(FusedMaddSubOp::MsubF32, float_dst, inst1.a, inst1.b)
             i += 2
@@ -534,7 +538,8 @@ module Citrine
           prod_reg = inst1.dst
           if inst2.opcode == Opcode::FloatAlu && inst2.subop == FloatAluSubOp::Fadd.value
             dot_dst = inst2.dst
-            if (inst2.a == prod_reg && inst2.b == dot_dst) || (inst2.b == prod_reg && inst2.a == dot_dst)
+            if ((inst2.a == prod_reg && inst2.b == dot_dst) || (inst2.b == prod_reg && inst2.a == dot_dst)) &&
+               (prod_reg == dot_dst || !register_read_outside_pair?(result, prod_reg, i, i + 1))
               result[i] = Instruction.encode_rrr(Opcode::Sys, SysSubOp::Nop.value, 0_u8, 0_u8, 0_u8)
               result[i + 1] = Instruction.encode_fused_madd(FusedMaddSubOp::DotProductVec2, dot_dst, inst1.a, inst1.b)
               i += 2
@@ -542,7 +547,8 @@ module Citrine
             end
           elsif inst2.opcode == Opcode::Add
             dot_dst = inst2.dst
-            if (inst2.a == prod_reg && inst2.b == dot_dst) || (inst2.b == prod_reg && inst2.a == dot_dst)
+            if ((inst2.a == prod_reg && inst2.b == dot_dst) || (inst2.b == prod_reg && inst2.a == dot_dst)) &&
+               (prod_reg == dot_dst || !register_read_outside_pair?(result, prod_reg, i, i + 1))
               result[i] = Instruction.encode_rrr(Opcode::Sys, SysSubOp::Nop.value, 0_u8, 0_u8, 0_u8)
               result[i + 1] = Instruction.encode_fused_madd(FusedMaddSubOp::DotProductVec2, dot_dst, inst1.a, inst1.b)
               i += 2
@@ -555,6 +561,38 @@ module Citrine
       end
 
       result
+    end
+
+    # Conservatively checks whether `reg` may be read by any instruction outside `[idx1, idx2]`,
+    # ensuring peephole fusions never elide an intermediate destination register that remains live.
+    private def register_read_outside_pair?(instructions : Array(Instruction), reg : UInt8, idx1 : Int32, idx2 : Int32) : Bool
+      instructions.each_with_index do |inst, idx|
+        next if idx == idx1 || idx == idx2
+        case inst.opcode
+        when Opcode::Sys, Opcode::LoadImm, Opcode::LoadConst, Opcode::Jump, Opcode::InlineAsm
+          next
+        when Opcode::Move
+          return true if inst.a == reg || (inst.subop == MoveSubOp::Swap.value && inst.dst == reg)
+        when Opcode::Add, Opcode::Sub, Opcode::Mul, Opcode::DivMod, Opcode::Bitwise, Opcode::Shift,
+             Opcode::Compare, Opcode::FloatAlu, Opcode::Vec2Math, Opcode::Test, Opcode::LoadMem
+          return true if inst.a == reg || inst.b == reg
+        when Opcode::FusedMadd, Opcode::StoreMem
+          return true if inst.dst == reg || inst.a == reg || inst.b == reg
+        when Opcode::BranchZ, Opcode::LoopDecBr
+          return true if inst.dst == reg
+        when Opcode::BranchCmp
+          return true if inst.dst == reg || inst.a == reg
+        when Opcode::Return
+          return true if inst.subop == ReturnSubOp::Val.value && inst.dst == reg
+        when Opcode::Call
+          return true if reg > inst.dst && reg.to_i32 <= inst.dst.to_i32 + 16
+        when Opcode::CallNative, Opcode::FiberOp, Opcode::ChannelOp, Opcode::Ps2Hw
+          return true if reg >= inst.a && reg.to_i32 <= inst.a.to_i32 + 8
+        else
+          return true if inst.dst == reg || inst.a == reg || inst.b == reg
+        end
+      end
+      false
     end
 
     private def run_dead_code_elimination(instructions : Array(Instruction)) : Array(Instruction)

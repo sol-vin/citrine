@@ -292,7 +292,7 @@ module CrystalCathedral
             c_str = @canaries_ok ? "OK" : "FAIL"
             hh = @clock.hours; mm = @clock.minutes; ss = @clock.seconds
             h0 = hh // 10; h1 = hh % 10; m0 = mm // 10; m1 = mm % 10; s0 = ss // 10; s1 = ss % 10
-            Citrine.make_vm_context(:cathedral_telemetry) do
+            Citrine.arena do
               msg = "[SOAK] FRAME=#{tick} THEME=#{@light_theme} FLOOR=#{@floor_mode} MIRROR=#{@show_mirror ? 1 : 0} RAYS=#{@show_godrays ? 1 : 0} SEED=#{@initial_seed} LIVE_B=#{@last_live_bytes} GC=#{@last_gc_cycles} EXPM=#{@last_explicit_allocs} CANARY=#{c_str} TIME=#{h0}#{h1}:#{m0}#{m1}:#{s0}#{s1} FPS=#{@clock.fps} EE_PCT=#{@clock.ee_load_pct}"
               debug_puts msg
             end

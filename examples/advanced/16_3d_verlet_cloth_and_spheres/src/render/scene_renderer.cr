@@ -25,7 +25,7 @@ module Cloth3DSim
     @cloth_col : Pointer(UInt32)
     @cloth_idx : Pointer(Int32)
     @cloth_tri_count : Int32
-    @cloth_batch : Pointer(UInt32)
+    @cloth_batch : BatchDescriptor3D
 
     # Unit sphere template normals/positions
     @tpl_x : Pointer(Float32)
@@ -39,7 +39,7 @@ module Cloth3DSim
     @sph_vz : Pointer(Float32)
     @sph_col : Pointer(UInt32)
     @sph_idx : Pointer(Int32)
-    @sph_batch : Pointer(UInt32)
+    @sph_batch : BatchDescriptor3D
 
     @cam : Camera3D
     @freed : Bool
@@ -76,15 +76,9 @@ module Cloth3DSim
         r += 1
       end
 
-      @cloth_batch = Pointer(UInt32).malloc(8, 0_u32)
-      @cloth_batch[0] = Config::CLOTH_NODES.to_u32
-      @cloth_batch[1] = @cloth_tri_count.to_u32
-      @cloth_batch[2] = (world.cx.address & 0xFFFFFFFF_u32).to_u32
-      @cloth_batch[3] = (world.cy.address & 0xFFFFFFFF_u32).to_u32
-      @cloth_batch[4] = (world.cz.address & 0xFFFFFFFF_u32).to_u32
-      @cloth_batch[5] = (@cloth_col.address & 0xFFFFFFFF_u32).to_u32
-      @cloth_batch[6] = (@cloth_idx.address & 0xFFFFFFFF_u32).to_u32
-      @cloth_batch[7] = 4_u32 # double-sided Gouraud (IIP=1, cull=0 so underside of cloth renders!)
+      @cloth_batch = BatchDescriptor3D.new
+        .bind(world.cx, world.cy, world.cz, @cloth_col, @cloth_idx, BatchFlags::Gouraud)
+        .set_counts(Config::CLOTH_NODES, @cloth_tri_count)
 
       # 2. Precompute unit sphere template & allocate dynamic sphere batch
       @tpl_x = Pointer(Float32).malloc(VERTS_PER_SPH, 0.0_f32)
@@ -100,13 +94,8 @@ module Cloth3DSim
       @sph_vz = Pointer(Float32).malloc(max_v, 0.0_f32)
       @sph_col = Pointer(UInt32).malloc(max_v, 0x80FFFFFF_u32)
       @sph_idx = Pointer(Int32).malloc(max_t * 3, 0)
-      @sph_batch = Pointer(UInt32).malloc(8, 0_u32)
-      @sph_batch[2] = (@sph_vx.address & 0xFFFFFFFF_u32).to_u32
-      @sph_batch[3] = (@sph_vy.address & 0xFFFFFFFF_u32).to_u32
-      @sph_batch[4] = (@sph_vz.address & 0xFFFFFFFF_u32).to_u32
-      @sph_batch[5] = (@sph_col.address & 0xFFFFFFFF_u32).to_u32
-      @sph_batch[6] = (@sph_idx.address & 0xFFFFFFFF_u32).to_u32
-      @sph_batch[7] = 5_u32 # Gouraud (4) + Backface Cull (1)
+      @sph_batch = BatchDescriptor3D.new
+        .bind(@sph_vx, @sph_vy, @sph_vz, @sph_col, @sph_idx, BatchFlags::Gouraud | BatchFlags::BackfaceCull)
     end
 
     private def build_unit_sphere
@@ -323,8 +312,7 @@ module Cloth3DSim
         i += 1
       end
 
-      @sph_batch[0] = v_off.to_u32
-      @sph_batch[1] = t_off.to_u32
+      @sph_batch.set_counts(v_off, t_off)
       Citrine.draw_batch_3d(@sph_batch)
 
       Citrine.end_mode_3d

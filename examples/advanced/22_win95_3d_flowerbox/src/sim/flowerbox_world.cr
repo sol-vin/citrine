@@ -5,6 +5,7 @@
 # and Blinn-Phong metallic specular shading every frame with 0 heap allocations!
 
 require "citrine"
+require "citrine/draw3d"
 require "citrine/rng"
 require "../config"
 require "./clock"
@@ -16,7 +17,7 @@ module FlowerBoxSim
     getter mesh_vz : Pointer(Float32)
     getter mesh_col : Pointer(UInt32)
     getter mesh_idx : Pointer(Int32)
-    getter mesh_desc : Pointer(UInt32)
+    getter mesh_desc : BatchDescriptor3D
 
     getter clock : SimClock
     getter frame_count : Int32
@@ -71,7 +72,7 @@ module FlowerBoxSim
       @mesh_vz = Pointer(Float32).malloc(tv, 0.0_f32)
       @mesh_col = Pointer(UInt32).malloc(tv, 0x80FFFFFF_u32)
       @mesh_idx = Pointer(Int32).malloc(Config::TOTAL_TRIS * 3, 0)
-      @mesh_desc = Pointer(UInt32).malloc(8, 0_u32)
+      @mesh_desc = BatchDescriptor3D.new
 
       @base_cx = Pointer(Float32).malloc(tv, 0.0_f32)
       @base_cy = Pointer(Float32).malloc(tv, 0.0_f32)
@@ -178,14 +179,9 @@ module FlowerBoxSim
         f += 1
       end
 
-      @mesh_desc[0] = Config::TOTAL_VERTS.to_u32
-      @mesh_desc[1] = Config::TOTAL_TRIS.to_u32
-      @mesh_desc[2] = @mesh_vx.address.to_u32
-      @mesh_desc[3] = @mesh_vy.address.to_u32
-      @mesh_desc[4] = @mesh_vz.address.to_u32
-      @mesh_desc[5] = @mesh_col.address.to_u32
-      @mesh_desc[6] = @mesh_idx.address.to_u32
-      @mesh_desc[7] = 4_u32 # Gouraud Z-buffered
+      @mesh_desc
+        .bind(@mesh_vx, @mesh_vy, @mesh_vz, @mesh_col, @mesh_idx, BatchFlags::Gouraud)
+        .set_counts(Config::TOTAL_VERTS, Config::TOTAL_TRIS)
     end
 
     def step_frame
@@ -205,7 +201,7 @@ module FlowerBoxSim
       end
       if Citrine.button_pressed?(0, Button::Square)
         @wireframe = !@wireframe
-        @mesh_desc[7] = @wireframe ? 6_u32 : 4_u32
+        @mesh_desc.flags = @wireframe ? (BatchFlags::Gouraud | BatchFlags::Wireframe) : BatchFlags::Gouraud
       end
 
       if @shape_timer >= Config::SHAPE_CYCLE_FRAMES
@@ -465,7 +461,7 @@ module FlowerBoxSim
             c_str = @canaries_ok ? "OK" : "FAIL"
             hh = @clock.hours; mm = @clock.minutes; ss = @clock.seconds
             h0 = hh // 10; h1 = hh % 10; m0 = mm // 10; m1 = mm % 10; s0 = ss // 10; s1 = ss % 10
-            Citrine.make_vm_context(:flowerbox_telemetry) do
+            Citrine.arena do
               msg = "[SOAK] FRAME=#{tick} VERTS=#{Config::TOTAL_VERTS} TRIS=#{Config::TOTAL_TRIS} SHAPE=#{@shape_mode} PAL=#{@palette_mode} SEED=#{@initial_seed} LIVE_B=#{@last_live_bytes} GC=#{@last_gc_cycles} EXPM=#{@last_explicit_allocs} CANARY=#{c_str} TIME=#{h0}#{h1}:#{m0}#{m1}:#{s0}#{s1} FPS=#{@clock.fps} EE_PCT=#{@clock.ee_load_pct}"
               debug_puts msg
             end

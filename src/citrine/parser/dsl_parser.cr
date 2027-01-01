@@ -11,6 +11,8 @@ module Citrine
     property structs : Hash(String, Crystal::ClassDef)
     property generic_structs : Hash(String, Crystal::ClassDef)
     property modules : Hash(String, Crystal::ModuleDef)
+    property generic_modules : Hash(String, Crystal::ModuleDef) = {} of String => Crystal::ModuleDef
+    property type_aliases : Hash(String, Crystal::ASTNode) = {} of String => Crystal::ASTNode
     property enums : Hash(String, Crystal::EnumDef)
     property top_level_nodes : Array(Crystal::ASTNode)
     property main_loop_body : Crystal::ASTNode?
@@ -83,7 +85,8 @@ module Citrine
       ast = expander.expand(ast)
 
       process_node(ast, program)
-      if existing_program.nil? && program.vm_contexts.empty? && program.loaded_requires.includes?("citrine")
+      is_sdk_stub = @filename.try { |f| f.gsub('\\', '/').includes?("/stubs/") } == true
+      if !is_sdk_stub && program.vm_contexts.empty? && (program.loaded_requires.includes?("citrine") || !existing_program.nil?)
         auto_load_citrine_submodules(ast, program)
       end
       program
@@ -96,6 +99,8 @@ module Citrine
          (src_str.includes?("Citrine::Model") || src_str.includes?("Model.load") || src_str.includes?("Model.new") ||
          src_str.includes?("Citrine::Mesh") || src_str.includes?("Mesh.") ||
          src_str.includes?("Citrine::Material") || src_str.includes?("Material.") ||
+         src_str.includes?("Batch3D") || src_str.includes?("TexBatch3D") || src_str.includes?("BatchFlags") ||
+         src_str.includes?("BatchDescriptor3D") || src_str.includes?("TexBatchDescriptor3D") ||
          src_str.includes?("Draw3D") || src_str.includes?("BoundingBox") || src_str.includes?("Matrix4") ||
          src_str.includes?("load_model") || src_str.includes?("draw_model") || src_str.includes?("draw_3d"))
         handle_require("citrine/draw3d", program)
@@ -104,6 +109,32 @@ module Citrine
          (src_str.includes?("Draw2D") || src_str.includes?("draw_rectangle_rotated") ||
          src_str.includes?("draw_rounded_rectangle"))
         handle_require("citrine/draw2d", program)
+      end
+      if !program.loaded_requires.includes?("citrine/overlay") &&
+         !program.modules.has_key?("Overlay") && !program.modules.has_key?("Citrine::Overlay") &&
+         (src_str.includes?("Overlay.") || src_str.includes?("Citrine::Overlay") || src_str.includes?("OverlayScene"))
+        handle_require("citrine/overlay", program)
+      end
+      if !program.loaded_requires.includes?("citrine/system") &&
+         !program.modules.has_key?("System") && !program.modules.has_key?("Citrine::System") &&
+         (src_str.includes?("System.") || src_str.includes?("Citrine::System") ||
+         src_str.includes?("Input.") || src_str.includes?("Citrine::Input"))
+        handle_require("citrine/system", program)
+      end
+      if !program.loaded_requires.includes?("citrine/hardware/eyetoy") &&
+         !program.modules.has_key?("EyeToy") && !program.modules.has_key?("Citrine::EyeToy") &&
+         (src_str.includes?("EyeToy.") || src_str.includes?("EyeToy::") || src_str.includes?("Citrine::EyeToy"))
+        handle_require("citrine/hardware/eyetoy", program)
+      end
+      if !program.loaded_requires.includes?("citrine/fs") &&
+         !program.modules.has_key?("FS") && !program.structs.has_key?("BinaryReader") &&
+         (src_str.includes?("FS.") || src_str.includes?("Citrine::FS") || src_str.includes?("BinaryReader"))
+        handle_require("citrine/fs", program)
+      end
+      if !program.loaded_requires.includes?("citrine/time") &&
+         !program.structs.has_key?("Time") &&
+         (src_str.includes?("Time.local") || src_str.includes?("Time.utc") || src_str.includes?("Time.monotonic"))
+        handle_require("citrine/time", program)
       end
     end
 
@@ -193,7 +224,22 @@ module Citrine
         cls_names.uniq!
         if (tvs = node.type_vars) && !tvs.empty?
           cls_names.each do |cname|
-            program.generic_structs[cname] = node
+            if existing_g = program.generic_structs[cname]?
+              ex_nodes = existing_g.body.is_a?(Crystal::Expressions) ? existing_g.body.as(Crystal::Expressions).expressions : [existing_g.body].compact
+              nw_nodes = node.body.is_a?(Crystal::Expressions) ? node.body.as(Crystal::Expressions).expressions : [node.body].compact
+              merged_g = Crystal::ClassDef.new(
+                existing_g.name,
+                Crystal::Expressions.new(ex_nodes + nw_nodes),
+                node.superclass || existing_g.superclass,
+                existing_g.type_vars,
+                existing_g.abstract? || node.abstract?,
+                existing_g.struct?,
+                existing_g.splat_index
+              )
+              program.generic_structs[cname] = merged_g
+            else
+              program.generic_structs[cname] = node
+            end
           end
           return
         end
@@ -227,6 +273,23 @@ module Citrine
           end
         end
         mod_names.uniq!
+        if (mtvs = node.type_vars) && !mtvs.empty?
+          mod_names.each do |mname|
+            if existing_gm = program.generic_modules[mname]?
+              ex_nodes = existing_gm.body.is_a?(Crystal::Expressions) ? existing_gm.body.as(Crystal::Expressions).expressions : [existing_gm.body].compact
+              nw_nodes = node.body.is_a?(Crystal::Expressions) ? node.body.as(Crystal::Expressions).expressions : [node.body].compact
+              program.generic_modules[mname] = Crystal::ModuleDef.new(
+                existing_gm.name,
+                Crystal::Expressions.new(ex_nodes + nw_nodes),
+                existing_gm.type_vars,
+                existing_gm.splat_index
+              )
+            else
+              program.generic_modules[mname] = node
+            end
+          end
+          return
+        end
         mod_names.each do |mname|
           if existing = program.modules[mname]?
             existing_nodes = existing.body.is_a?(Crystal::Expressions) ? existing.body.as(Crystal::Expressions).expressions : [existing.body].compact
@@ -261,6 +324,16 @@ module Citrine
         end
       when Crystal::Alias
         aname = node.name.to_s
+        alias_names = [aname]
+        unless namespace.empty?
+          (0...namespace.size).each do |i|
+            alias_names << (namespace[i..-1] + [aname]).join("::")
+          end
+        end
+        alias_names.uniq!
+        alias_names.each do |n|
+          program.type_aliases[n] = node.value
+        end
         target = node.value.to_s
         target_struct = program.structs[target]?
         unless target_struct
@@ -275,12 +348,6 @@ module Citrine
           end
         end
         if target_struct
-          alias_names = [aname]
-          unless namespace.empty?
-            (0...namespace.size).each do |i|
-              alias_names << (namespace[i..-1] + [aname]).join("::")
-            end
-          end
           alias_names.each do |n|
             program.structs[n] = target_struct
             if ctx = @current_context

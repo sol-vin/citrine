@@ -29,6 +29,146 @@ struct Pointer(T)
   end
 end
 
+# Generates a typed zero-overhead hardware C-ABI descriptor wrapper around a 16-byte-aligned `Pointer(UInt32)`.
+macro native_descriptor!(type_name, words = 8, &block)
+  class {{type_name}}
+    WORDS = {{words}}
+    getter raw : Pointer(UInt32)
+    @freed : Bool
+
+    def initialize
+      @raw = Pointer(UInt32).malloc({{words}}, 0_u32)
+      @freed = false
+    end
+
+    def self.wrap(ptr : Pointer(UInt32)) : {{type_name}}
+      inst = {{type_name}}.new
+      inst.raw.free
+      inst.set_external_raw!(ptr)
+      inst
+    end
+
+    def set_external_raw!(ptr : Pointer(UInt32)) : Nil
+      @raw = ptr
+      @freed = true
+      nil
+    end
+
+    def [](idx : Int32) : UInt32
+      @raw[idx]
+    end
+
+    def []=(idx : Int32, val : UInt32 | Int32) : UInt32
+      u = val.to_u32!
+      @raw[idx] = u
+      u
+    end
+
+    def address : UInt64
+      @raw.address
+    end
+
+    def to_unsafe : Pointer(UInt32)
+      @raw
+    end
+
+    def free : Nil
+      return if @freed
+      @freed = true
+      @raw.free
+      nil
+    end
+
+    {% stmts = block.body.is_a?(Expressions) ? block.body.expressions : [block.body] %}
+    {% next_slot = 0 %}
+    {% for stmt in stmts %}
+      {% if stmt.is_a?(Call) && stmt.receiver.is_a?(Nop) && ["u32", "i32", "f32", "bool", "ptr", "flags"].includes?(stmt.name.stringify) %}
+        {% fname = stmt.args[0].id %}
+        {% slot_idx = next_slot %}
+        {% if stmt.named_args %}
+          {% for na in stmt.named_args %}
+            {% if na.name.stringify == "slot" || na.name.stringify == "at" %}
+              {% slot_idx = na.value %}
+            {% end %}
+          {% end %}
+        {% end %}
+        {% next_slot = slot_idx + 1 %}
+        {% if stmt.name.stringify == "u32" %}
+          def {{fname}} : UInt32
+            @raw[{{slot_idx}}]
+          end
+
+          def {{fname}}=(val : UInt32 | Int32) : UInt32
+            u = val.to_u32!
+            @raw[{{slot_idx}}] = u
+            u
+          end
+        {% elsif stmt.name.stringify == "i32" %}
+          def {{fname}} : Int32
+            @raw[{{slot_idx}}].to_i32!
+          end
+
+          def {{fname}}=(val : Int32 | UInt32) : Int32
+            @raw[{{slot_idx}}] = val.to_u32!
+            val.to_i32!
+          end
+        {% elsif stmt.name.stringify == "bool" %}
+          def {{fname}} : Bool
+            @raw[{{slot_idx}}] != 0_u32
+          end
+
+          def {{fname}}=(val : Bool) : Bool
+            @raw[{{slot_idx}}] = val ? 1_u32 : 0_u32
+            val
+          end
+        {% elsif stmt.name.stringify == "f32" %}
+          def {{fname}} : Float32
+            Pointer(Float32).new(@raw.address)[{{slot_idx}}]
+          end
+
+          def {{fname}}=(val : Float32) : Float32
+            Pointer(Float32).new(@raw.address)[{{slot_idx}}] = val
+            val
+          end
+        {% elsif stmt.name.stringify == "ptr" %}
+          {% elem_t = stmt.args.size >= 2 ? stmt.args[1] : "UInt32".id %}
+          def {{fname}} : Pointer({{elem_t}})
+            Pointer({{elem_t}}).new(@raw[{{slot_idx}}].to_u64)
+          end
+
+          def {{fname}}=(p : Pointer({{elem_t}})) : Nil
+            @raw[{{slot_idx}}] = (p.address & 0xFFFFFFFF_u32).to_u32
+            nil
+          end
+
+          def {{fname}}_address : UInt32
+            @raw[{{slot_idx}}]
+          end
+        {% elsif stmt.name.stringify == "flags" %}
+          {% enum_t = stmt.args[1] %}
+          def {{fname}} : {{enum_t}}
+            {{enum_t}}.new(@raw[{{slot_idx}}])
+          end
+
+          def {{fname}}=(val : {{enum_t}}) : UInt32
+            u = val.value.to_u32!
+            @raw[{{slot_idx}}] = u
+            u
+          end
+
+          def {{fname}}=(val : UInt32 | Int32) : UInt32
+            u = val.to_u32!
+            @raw[{{slot_idx}}] = u
+            u
+          end
+        {% end %}
+      {% else %}
+        {{stmt}}
+      {% end %}
+    {% end %}
+  end
+end
+
 # 2D mathematical vector with single-precision floating point coordinates.
 struct Vector2
   # Horizontal coordinate.
@@ -1562,6 +1702,89 @@ module Citrine
     nil
   end
 
+  # Lifecycle builder yielded inside `overlay do ... end` dynamic `COV1` overlay modules.
+  class OverlayDslBuilder
+    def init(&block : UInt32 ->); end
+
+    def init(&block : ->); end
+
+    def enter(&block : UInt32 ->); end
+
+    def enter(&block : ->); end
+
+    def step(&block : Float32 ->); end
+
+    def step(&block : ->); end
+
+    def update(&block : Float32 ->); end
+
+    def update(&block : ->); end
+
+    def draw(&block : ->); end
+
+    def render(&block : ->); end
+
+    def shutdown(&block : ->); end
+
+    def unload(&block : ->); end
+
+    def exit(&block : ->); end
+  end
+
+  # Registration builder yielded inside `overlays do ... end` host disc manifests.
+  class OverlaysDslBuilder
+    def mount(source_cr : String, as disc_path : String? = nil, id : Int32? = nil) : Int32
+      _ = source_cr
+      _ = disc_path
+      id || 1
+    end
+
+    def mount(source_cr : String, disc_path : String, id : Int32? = nil) : Int32
+      _ = source_cr
+      _ = disc_path
+      id || 1
+    end
+
+    def overlay(source_cr : String, as disc_path : String? = nil, id : Int32? = nil) : Int32
+      mount(source_cr, as: disc_path, id: id)
+    end
+  end
+
+  # Declaratively defines a `COV1` dynamic code overlay (`init`, `step`, `draw`, `shutdown`) without magic `__ovl_*` hooks.
+  def self.overlay(state_class = nil, &block : OverlayDslBuilder -> Nil) : Nil
+    _ = state_class
+    b = OverlayDslBuilder.new
+    with b yield b
+    nil
+  end
+
+  # Declaratively registers one or more `COV1` dynamic code overlays with automatic 1-based IDs.
+  def self.overlays(start_id : Int32 = 1, &block : OverlaysDslBuilder -> Nil) : Nil
+    _ = start_id
+    b = OverlaysDslBuilder.new
+    with b yield b
+    nil
+  end
+
+  # Executes `block` inside a scoped Tier-2 temporary memory arena that automatically reclaims
+  # non-escaping allocations and rewinds `heap_top` upon block exit.
+  def self.arena(tag : Symbol | String = :arena, &block)
+    _ = tag
+    yield
+  end
+
+  # Backwards-compatible alias for `Citrine.arena(tag) { ... }`.
+  def self.make_vm_context(tag : Symbol | String = :context, &block)
+    _ = tag
+    yield
+  end
+
+  # Backwards-compatible alias for `Citrine.arena(tag) { ... }`.
+  def self.vm_context(tag : Symbol | String = :context, &block)
+    _ = tag
+    yield
+  end
+
   # Invokes `__ovl_shutdown`, reaps overlay fibers, frees overlay GS VRAM textures, rewinds the overlay
   # Tier-2 VM Context Arena, and wipes/traps `.ovl_text`, `.ovl_rodata`, and `.ovl_bss` from PS2 RAM.
   def self.overlay_unload : Int32
@@ -1690,13 +1913,16 @@ module Citrine
     nil
   end
 
-  # Submits a batched Gouraud-shaded Z-buffered 3D triangle mesh via a 32-byte SoA descriptor.
-  def self.draw_batch_3d(batch_desc_ptr : Pointer(UInt32)) : Int32
+  # Submits a batched Gouraud-shaded Z-buffered 3D triangle mesh via an 8-word SoA descriptor (`Batch3D`, `BatchDescriptor3D`, or `Pointer(UInt32)`).
+  def self.draw_batch_3d(batch_desc) : Int32
+    _ = batch_desc
     0
   end
 
-  # Submits a perspective-correct STQ hardware-textured Z-buffered 3D triangle mesh with near-plane clipping.
-  def self.draw_tex_batch_3d(tex : Texture | UInt32 | Int32, batch_desc_ptr : Pointer(UInt32)) : Int32
+  # Submits a perspective-correct STQ hardware-textured Z-buffered 3D triangle mesh (`TexBatch3D`, `TexBatchDescriptor3D`, or `Pointer(UInt32)`).
+  def self.draw_tex_batch_3d(tex : Texture | UInt32 | Int32, batch_desc) : Int32
+    _ = tex
+    _ = batch_desc
     0
   end
 
@@ -1873,6 +2099,32 @@ module Citrine
   # Queries GS texture slot metadata (0=valid, 1=width, 2=height, 3=tbp0, 4=cbp, 5=psm, 6=blocks, 7=free_pool_blocks).
   def self.texture_query(handle : UInt32 | Int32, field : Int32) : Int32
     field == 7 ? 7424 : 64
+  end
+
+  # Returns the pixel width of a GS VRAM texture (`Texture` or integer handle).
+  def self.texture_width(tex : Texture | UInt32 | Int32) : Int32
+    tex.is_a?(Texture) ? tex.width : texture_query(tex, 1)
+  end
+
+  # Returns the pixel height of a GS VRAM texture (`Texture` or integer handle).
+  def self.texture_height(tex : Texture | UInt32 | Int32) : Int32
+    tex.is_a?(Texture) ? tex.height : texture_query(tex, 2)
+  end
+
+  # Returns `true` if `tex` (`Texture` or integer handle) references a live GS VRAM texture slot.
+  def self.texture_valid?(tex : Texture | UInt32 | Int32) : Bool
+    h = tex.is_a?(Texture) ? tex.handle : tex
+    h > 0 && texture_query(h, 0) != 0
+  end
+
+  # Returns the number of free 256-byte GS VRAM blocks remaining in the dynamic texture pool (`0..7424`).
+  def self.vram_free_blocks : Int32
+    texture_query(0_u32, 7)
+  end
+
+  # Returns the free GS VRAM capacity remaining in kilobytes (`vram_free_blocks >> 2`).
+  def self.vram_free_kb : Int32
+    texture_query(0_u32, 7) >> 2
   end
 
   # =========================================================================
@@ -2615,6 +2867,13 @@ module Citrine
     [] of String
   end
 
+  # Embeds a plain `.txt` or custom data file onto the ISO-9660 disc image (either packed into `ASSETS.PAK` / `DISC.TOC`
+  # or placed as a raw loose ISO-9660 file when `loose: true`) and returns its virtual disc path.
+  def self.embed_file(path : String, target : String? = nil, *, as as_target : String? = nil, loose : Bool = false) : String
+    _ = loose
+    as_target || target || File.basename(path)
+  end
+
   def self.run_tool(tool_path : String, *args)
     _ = tool_path
     _ = args
@@ -2628,8 +2887,16 @@ module Citrine
 end
 
 # Bakes an asset file into a PS2-optimized disc resource at compile time and returns its virtual disc path.
-def bake(path : String, target : String? = nil) : String
-  Citrine.bake(path, target)
+def bake(path : String, target : String? = nil, *, as as_target : String? = nil, loose : Bool = false) : String
+  Citrine.embed_file(path, target, as: as_target, loose: loose)
+end
+
+# Embeds a `.txt` or custom data file onto the PlayStation 2 optical disc image at compile time and returns its virtual disc path.
+#
+# - Default (`loose: false`): packed into `ASSETS.PAK` / `DISC.TOC`, readable via `File.read(path)` or `Citrine::FS.read_text(path)`.
+# - `loose: true`: written directly to the ISO-9660 filesystem (e.g. `cdrom0:/NOTES.TXT`), readable via `File.read("cdrom0:/NOTES.TXT")` or `File.read("NOTES.TXT")`.
+def embed_file(path : String, target : String? = nil, *, as as_target : String? = nil, loose : Bool = false) : String
+  Citrine.embed_file(path, target, as: as_target, loose: loose)
 end
 
 # Converts a source image (`.png`, `.jpg`, `.bmp`, `.webp`) into a hardware GS `CBT1` indexed CLUT texture at compile time.
@@ -2696,6 +2963,61 @@ end
 # Registers a dynamic `COV1` code overlay `.cr` source file to be compiled to `disc_path` (`.OVL`) during ISO mastering.
 def register_overlay(id : Int32, disc_path : String, source_cr : String) : Int32
   Citrine.register_overlay(id, disc_path, source_cr)
+end
+
+# Declaratively defines a dynamic `COV1` code overlay's lifecycle (`init`, `step`, `draw`, `shutdown`).
+#
+# ```
+# overlay do
+#   init { |seed| setup_world(seed) }
+#   step { update_world }
+#   draw { render_world }
+#   shutdown { cleanup_world }
+# end
+# ```
+def overlay(state_class = nil, &block : Citrine::OverlayDslBuilder -> Nil) : Nil
+  Citrine.overlay(state_class, &block)
+end
+
+# Declaratively mounts one or more `COV1` dynamic code overlays onto the optical disc with automatic IDs.
+#
+# ```
+# overlays do
+#   mount "./rooms/intro.cr", as: "OVL/INTRO.OVL"
+# end
+# ```
+def overlays(start_id : Int32 = 1, &block : Citrine::OverlaysDslBuilder -> Nil) : Nil
+  Citrine.overlays(start_id, &block)
+end
+
+# Executes `block` inside a scoped Tier-2 temporary memory arena that reclaims non-escaping allocations on exit.
+def arena(tag : Symbol | String = :arena, &block)
+  Citrine.arena(tag, &block)
+end
+
+# Returns the pixel width of a GS VRAM texture (`Texture` or integer handle).
+def texture_width(tex : Texture | UInt32 | Int32) : Int32
+  Citrine.texture_width(tex)
+end
+
+# Returns the pixel height of a GS VRAM texture (`Texture` or integer handle).
+def texture_height(tex : Texture | UInt32 | Int32) : Int32
+  Citrine.texture_height(tex)
+end
+
+# Returns `true` if `tex` references a live GS VRAM texture slot.
+def texture_valid?(tex : Texture | UInt32 | Int32) : Bool
+  Citrine.texture_valid?(tex)
+end
+
+# Returns the number of free 256-byte GS VRAM blocks remaining in the dynamic texture pool (`0..7424`).
+def vram_free_blocks : Int32
+  Citrine.vram_free_blocks
+end
+
+# Returns the free GS VRAM capacity remaining in kilobytes.
+def vram_free_kb : Int32
+  Citrine.vram_free_kb
 end
 
 # Reads a 32-bit entropy seed from the PlayStation 2 CDVD real-time clock (RTC).
@@ -2812,6 +3134,7 @@ require "./citrine/hardware/vu0"
 require "./citrine/hardware/virtual_pad"
 require "./citrine/hardware/gif"
 require "./citrine/hardware/dma"
+require "./citrine/hardware/eyetoy"
 require "./citrine/audio"
 require "./citrine/video"
 require "./citrine/rng"

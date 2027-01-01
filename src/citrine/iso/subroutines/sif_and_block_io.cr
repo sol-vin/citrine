@@ -284,6 +284,7 @@ module Citrine
         emitter.lw(T2, 16, T1); emitter.sw(T2, 0x20, S0)
         emitter.lw(T2, 20, T1); emitter.sw(T2, 0x24, S0)
         emitter.lw(T2, 24, T1); emitter.sw(T2, 0x28, S0)
+        emitter.lw(T2, 28, T1); emitter.sw(T2, 0x2C, S0)
         # Copy MAC bytes into Net config at 0xB0..0xB5 as well
         emitter.lw(T2, 8, T1); emitter.sw(T2, 0xB0, S0)
         emitter.lhu(T2, 12, T1); emitter.sh(T2, 0xB4, S0)

@@ -86,8 +86,8 @@ shuffle_rng = 0x517CC1B7
 # Keep raw GS integer texture handle in SPRAM so Tier-1 per-frame Scratch resets never clobber it!
 cur_album = albums[0]
 hero_tex = Citrine.load_texture(cur_album.cover_path)
-hero_w = hero_tex > 0 ? Citrine.texture_query(hero_tex, 1) : DEFAULT_HERO_ART_DIM
-hero_h = hero_tex > 0 ? Citrine.texture_query(hero_tex, 2) : DEFAULT_HERO_ART_DIM
+hero_w = hero_tex > 0 ? Citrine.texture_width(hero_tex) : DEFAULT_HERO_ART_DIM
+hero_h = hero_tex > 0 ? Citrine.texture_height(hero_tex) : DEFAULT_HERO_ART_DIM
 
 bg_top_r = cur_album.top_r.to_f32
 bg_top_g = cur_album.top_g.to_f32
@@ -273,8 +273,8 @@ Citrine.main_loop do
         # Swap 1.00 MB PSMCT32 Hero Cover cleanly (free previous 4,096 GS blocks before loading next!)
         Citrine.unload_texture(hero_tex) if hero_tex > 0
         hero_tex = Citrine.load_texture(cur_album.cover_path)
-        hero_w = hero_tex > 0 ? Citrine.texture_query(hero_tex, 1) : 512
-        hero_h = hero_tex > 0 ? Citrine.texture_query(hero_tex, 2) : 512
+        hero_w = hero_tex > 0 ? Citrine.texture_width(hero_tex) : 512
+        hero_h = hero_tex > 0 ? Citrine.texture_height(hero_tex) : 512
         Citrine::Audio.play_music(cur_tracks[0].cas_path)
       end
       grid_open = false
@@ -431,8 +431,8 @@ Citrine.main_loop do
           cur_track_count = cur_tracks.size
           Citrine.unload_texture(hero_tex) if hero_tex > 0
           hero_tex = Citrine.load_texture(cur_album.cover_path)
-          hero_w = hero_tex > 0 ? Citrine.texture_query(hero_tex, 1) : 512
-          hero_h = hero_tex > 0 ? Citrine.texture_query(hero_tex, 2) : 512
+          hero_w = hero_tex > 0 ? Citrine.texture_width(hero_tex) : 512
+          hero_h = hero_tex > 0 ? Citrine.texture_height(hero_tex) : 512
         end
         playing_track_idx = 0
         focus_track_idx = 0

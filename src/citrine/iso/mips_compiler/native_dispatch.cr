@@ -205,6 +205,8 @@ module Citrine
         NativeId::UsbPollHid        => NativeAbiSpec.new("Citrine_UsbPollHid", 0),
         NativeId::UsbKeyQuery       => NativeAbiSpec.new("Citrine_UsbKeyQuery", 2),
         NativeId::UsbMouseQuery     => NativeAbiSpec.new("Citrine_UsbMouseQuery", 1),
+        NativeId::EyeToyControl     => NativeAbiSpec.new("Citrine_EyeToyControl", 3),
+        NativeId::EyeToyCapture     => NativeAbiSpec.new("Citrine_EyeToyCapture", 3),
         NativeId::NetMacString      => NativeAbiSpec.new("Citrine_NetMacString", 0),
         NativeId::NetConfigure      => NativeAbiSpec.new("Citrine_NetConfigure", 3),
         NativeId::NetGetIpString    => NativeAbiSpec.new("Citrine_NetGetIpString", 1),

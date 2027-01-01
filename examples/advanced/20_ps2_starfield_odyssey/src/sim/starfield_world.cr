@@ -9,6 +9,7 @@
 # Zero per-frame heap allocations in steady state.
 
 require "citrine"
+require "citrine/draw3d"
 require "citrine/rng"
 require "../config"
 require "./clock"
@@ -26,7 +27,7 @@ module StarfieldSim
     getter star_vz : Pointer(Float32)
     getter star_col : Pointer(UInt32)
     getter star_idx : Pointer(Int32)
-    getter star_desc : Pointer(UInt32)
+    getter star_desc : BatchDescriptor3D
 
     # 2) Scratch single-planet STQ batch (reused per active planet so each can bind its own texture!)
     getter pl_vx : Pointer(Float32)
@@ -36,7 +37,7 @@ module StarfieldSim
     getter pl_vv : Pointer(Float32)
     getter pl_col : Pointer(UInt32)
     getter pl_idx : Pointer(Int32)
-    getter pl_desc : Pointer(UInt32)
+    getter pl_desc : TexBatchDescriptor3D
 
     # 3) Scratch planetary ring annulus STQ batch
     getter ring_vx : Pointer(Float32)
@@ -46,7 +47,7 @@ module StarfieldSim
     getter ring_vv : Pointer(Float32)
     getter ring_col : Pointer(UInt32)
     getter ring_idx : Pointer(Int32)
-    getter ring_desc : Pointer(UInt32)
+    getter ring_desc : TexBatchDescriptor3D
 
     # 4) Orbiting 3D Moons Gouraud batch (up to 4 moons batched together)
     getter moon_vx : Pointer(Float32)
@@ -54,7 +55,7 @@ module StarfieldSim
     getter moon_vz : Pointer(Float32)
     getter moon_col : Pointer(UInt32)
     getter moon_idx : Pointer(Int32)
-    getter moon_desc : Pointer(UInt32)
+    getter moon_desc : BatchDescriptor3D
     getter active_moon_tris : Int32
 
     # 5) 14 Tumbling 3D Faceted Asteroids Gouraud batch
@@ -63,7 +64,7 @@ module StarfieldSim
     getter ast_vz : Pointer(Float32)
     getter ast_col : Pointer(UInt32)
     getter ast_idx : Pointer(Int32)
-    getter ast_desc : Pointer(UInt32)
+    getter ast_desc : BatchDescriptor3D
 
     # 6) Volumetric 3D Nebula Billboards (STQ additive + read-only Z)
     getter neb_vx : Pointer(Float32)
@@ -73,7 +74,7 @@ module StarfieldSim
     getter neb_vv : Pointer(Float32)
     getter neb_col : Pointer(UInt32)
     getter neb_idx : Pointer(Int32)
-    getter neb_desc : Pointer(UInt32)
+    getter neb_desc : TexBatchDescriptor3D
 
     # 7) Blazing 3D Comets + 64 Ion-Tail Billboards (STQ additive + read-only Z)
     getter tail_vx : Pointer(Float32)
@@ -83,7 +84,7 @@ module StarfieldSim
     getter tail_vv : Pointer(Float32)
     getter tail_col : Pointer(UInt32)
     getter tail_idx : Pointer(Int32)
-    getter tail_desc : Pointer(UInt32)
+    getter tail_desc : TexBatchDescriptor3D
 
     # Starship 3D camera & flight telemetry
     getter clock : SimClock
@@ -196,7 +197,7 @@ module StarfieldSim
       @star_vz = Pointer(Float32).malloc(sv, 0.0_f32)
       @star_col = Pointer(UInt32).malloc(sv, 0x80FFFFFF_u32)
       @star_idx = Pointer(Int32).malloc(sv, 0)
-      @star_desc = Pointer(UInt32).malloc(8, 0_u32)
+      @star_desc = BatchDescriptor3D.new
       @st_x = Pointer(Float32).malloc(Config::NUM_STARS, 0.0_f32)
       @st_y = Pointer(Float32).malloc(Config::NUM_STARS, 0.0_f32)
       @st_z = Pointer(Float32).malloc(Config::NUM_STARS, 0.0_f32)
@@ -212,7 +213,7 @@ module StarfieldSim
       @pl_vv = Pointer(Float32).malloc(Config::PLANET_VERTS, 0.0_f32)
       @pl_col = Pointer(UInt32).malloc(Config::PLANET_VERTS, 0x80808080_u32)
       @pl_idx = Pointer(Int32).malloc(Config::PLANET_TRIS * 3, 0)
-      @pl_desc = Pointer(UInt32).malloc(10, 0_u32)
+      @pl_desc = TexBatchDescriptor3D.new
       @unit_sph_x = Pointer(Float32).malloc(Config::PLANET_VERTS, 0.0_f32)
       @unit_sph_y = Pointer(Float32).malloc(Config::PLANET_VERTS, 0.0_f32)
       @unit_sph_z = Pointer(Float32).malloc(Config::PLANET_VERTS, 0.0_f32)
@@ -225,7 +226,7 @@ module StarfieldSim
       @ring_vv = Pointer(Float32).malloc(Config::RING_VERTS, 0.0_f32)
       @ring_col = Pointer(UInt32).malloc(Config::RING_VERTS, 0x78909090_u32)
       @ring_idx = Pointer(Int32).malloc(Config::RING_TRIS * 3, 0)
-      @ring_desc = Pointer(UInt32).malloc(10, 0_u32)
+      @ring_desc = TexBatchDescriptor3D.new
 
       # 4. Moons
       @moon_vx = Pointer(Float32).malloc(Config::MAX_MOON_VERTS, 0.0_f32)
@@ -233,7 +234,7 @@ module StarfieldSim
       @moon_vz = Pointer(Float32).malloc(Config::MAX_MOON_VERTS, 0.0_f32)
       @moon_col = Pointer(UInt32).malloc(Config::MAX_MOON_VERTS, 0x80C0C0C0_u32)
       @moon_idx = Pointer(Int32).malloc(Config::MAX_MOON_TRIS * 3, 0)
-      @moon_desc = Pointer(UInt32).malloc(8, 0_u32)
+      @moon_desc = BatchDescriptor3D.new
       @unit_moon_x = Pointer(Float32).malloc(Config::MOON_VERTS_ONE, 0.0_f32)
       @unit_moon_y = Pointer(Float32).malloc(Config::MOON_VERTS_ONE, 0.0_f32)
       @unit_moon_z = Pointer(Float32).malloc(Config::MOON_VERTS_ONE, 0.0_f32)
@@ -260,7 +261,7 @@ module StarfieldSim
       @ast_vz = Pointer(Float32).malloc(Config::MAX_AST_VERTS, 0.0_f32)
       @ast_col = Pointer(UInt32).malloc(Config::MAX_AST_VERTS, 0x80808080_u32)
       @ast_idx = Pointer(Int32).malloc(Config::MAX_AST_TRIS * 3, 0)
-      @ast_desc = Pointer(UInt32).malloc(8, 0_u32)
+      @ast_desc = BatchDescriptor3D.new
       @unit_ast_x = Pointer(Float32).malloc(Config::AST_VERTS_ONE, 0.0_f32)
       @unit_ast_y = Pointer(Float32).malloc(Config::AST_VERTS_ONE, 0.0_f32)
       @unit_ast_z = Pointer(Float32).malloc(Config::AST_VERTS_ONE, 0.0_f32)
@@ -282,7 +283,7 @@ module StarfieldSim
       @neb_vv = Pointer(Float32).malloc(Config::MAX_NEB_VERTS, 0.0_f32)
       @neb_col = Pointer(UInt32).malloc(Config::MAX_NEB_VERTS, 0x50804090_u32)
       @neb_idx = Pointer(Int32).malloc(Config::MAX_NEB_TRIS * 3, 0)
-      @neb_desc = Pointer(UInt32).malloc(10, 0_u32)
+      @neb_desc = TexBatchDescriptor3D.new
       @neb_px = Pointer(Float32).malloc(Config::NUM_NEBULAE, 0.0_f32)
       @neb_py = Pointer(Float32).malloc(Config::NUM_NEBULAE, 0.0_f32)
       @neb_pz = Pointer(Float32).malloc(Config::NUM_NEBULAE, 0.0_f32)
@@ -297,7 +298,7 @@ module StarfieldSim
       @tail_vv = Pointer(Float32).malloc(Config::MAX_TAIL_VERTS, 0.0_f32)
       @tail_col = Pointer(UInt32).malloc(Config::MAX_TAIL_VERTS, 0x80FFFFFF_u32)
       @tail_idx = Pointer(Int32).malloc(Config::MAX_TAIL_TRIS * 3, 0)
-      @tail_desc = Pointer(UInt32).malloc(10, 0_u32)
+      @tail_desc = TexBatchDescriptor3D.new
       @com_x = Pointer(Float32).malloc(Config::NUM_COMETS, 0.0_f32)
       @com_y = Pointer(Float32).malloc(Config::NUM_COMETS, 0.0_f32)
       @com_z = Pointer(Float32).malloc(Config::NUM_COMETS, 0.0_f32)
@@ -374,14 +375,9 @@ module StarfieldSim
         @star_idx[i] = i
         i += 1
       end
-      @star_desc[0] = (Config::NUM_STARS * 3).to_u32
-      @star_desc[1] = Config::NUM_STARS.to_u32
-      @star_desc[2] = @star_vx.address.to_u32
-      @star_desc[3] = @star_vy.address.to_u32
-      @star_desc[4] = @star_vz.address.to_u32
-      @star_desc[5] = @star_col.address.to_u32
-      @star_desc[6] = @star_idx.address.to_u32
-      @star_desc[7] = 12_u32 # flags = 4 (Gouraud IIP) | 8 (Alpha Blend ABE)
+      @star_desc
+        .bind(@star_vx, @star_vy, @star_vz, @star_col, @star_idx, BatchFlags::Gouraud | BatchFlags::AlphaBlend)
+        .set_counts(Config::NUM_STARS * 3, Config::NUM_STARS)
 
       # Planet unit UV-sphere (11 x 17 = 187 verts, 320 tris)
       pi = 3.14159265_f32
@@ -423,16 +419,9 @@ module StarfieldSim
         end
         r += 1
       end
-      @pl_desc[0] = Config::PLANET_VERTS.to_u32
-      @pl_desc[1] = Config::PLANET_TRIS.to_u32
-      @pl_desc[2] = @pl_vx.address.to_u32
-      @pl_desc[3] = @pl_vy.address.to_u32
-      @pl_desc[4] = @pl_vz.address.to_u32
-      @pl_desc[5] = @pl_vu.address.to_u32
-      @pl_desc[6] = @pl_vv.address.to_u32
-      @pl_desc[7] = @pl_col.address.to_u32
-      @pl_desc[8] = @pl_idx.address.to_u32
-      @pl_desc[9] = 6_u32 # flags = 2 (bilinear) | 4 (Gouraud lit!)
+      @pl_desc
+        .bind(@pl_vx, @pl_vy, @pl_vz, @pl_vu, @pl_vv, @pl_col, @pl_idx, BatchFlags::Bilinear | BatchFlags::Gouraud)
+        .set_counts(Config::PLANET_VERTS, Config::PLANET_TRIS)
 
       # Planetary Ring Annulus indices & UVs (U = 0 inner, U = 1 outer)
       s = 0
@@ -451,16 +440,12 @@ module StarfieldSim
         @ring_idx[bi + 3] = v_in; @ring_idx[bi + 4] = vn_out; @ring_idx[bi + 5] = vn_in
         s += 1
       end
-      @ring_desc[0] = Config::RING_VERTS.to_u32
-      @ring_desc[1] = Config::RING_TRIS.to_u32
-      @ring_desc[2] = @ring_vx.address.to_u32
-      @ring_desc[3] = @ring_vy.address.to_u32
-      @ring_desc[4] = @ring_vz.address.to_u32
-      @ring_desc[5] = @ring_vu.address.to_u32
-      @ring_desc[6] = @ring_vv.address.to_u32
-      @ring_desc[7] = @ring_col.address.to_u32
-      @ring_desc[8] = @ring_idx.address.to_u32
-      @ring_desc[9] = 62_u32 # flags = 2(bilinear) | 4(Gouraud) | 8(ABE) | 16(alpha cutout) | 32(clamp)
+      @ring_desc
+        .bind(
+          @ring_vx, @ring_vy, @ring_vz, @ring_vu, @ring_vv, @ring_col, @ring_idx,
+          BatchFlags::Bilinear | BatchFlags::Gouraud | BatchFlags::AlphaBlend | BatchFlags::AlphaCutout | BatchFlags::ClampUV
+        )
+        .set_counts(Config::RING_VERTS, Config::RING_TRIS)
 
       # Moon unit sphere (6x8)
       r = 0
@@ -503,14 +488,9 @@ module StarfieldSim
         end
         m += 1
       end
-      @moon_desc[0] = 0_u32
-      @moon_desc[1] = 0_u32
-      @moon_desc[2] = @moon_vx.address.to_u32
-      @moon_desc[3] = @moon_vy.address.to_u32
-      @moon_desc[4] = @moon_vz.address.to_u32
-      @moon_desc[5] = @moon_col.address.to_u32
-      @moon_desc[6] = @moon_idx.address.to_u32
-      @moon_desc[7] = 4_u32 # Gouraud Z-buffered
+      @moon_desc
+        .bind(@moon_vx, @moon_vy, @moon_vz, @moon_col, @moon_idx, BatchFlags::Gouraud)
+        .set_counts(0, 0)
 
       # Asteroid unit craggy 14-vertex polyhedron (2 poles + 2 staggered 6-vert rings = 24 tris)
       @unit_ast_x[0] = 0.0_f32; @unit_ast_y[0] = 1.08_f32; @unit_ast_z[0] = 0.05_f32
@@ -553,40 +533,24 @@ module StarfieldSim
         end
         ai += 1
       end
-      @ast_desc[0] = Config::MAX_AST_VERTS.to_u32
-      @ast_desc[1] = Config::MAX_AST_TRIS.to_u32
-      @ast_desc[2] = @ast_vx.address.to_u32
-      @ast_desc[3] = @ast_vy.address.to_u32
-      @ast_desc[4] = @ast_vz.address.to_u32
-      @ast_desc[5] = @ast_col.address.to_u32
-      @ast_desc[6] = @ast_idx.address.to_u32
-      @ast_desc[7] = 4_u32
+      @ast_desc
+        .bind(@ast_vx, @ast_vy, @ast_vz, @ast_col, @ast_idx, BatchFlags::Gouraud)
+        .set_counts(Config::MAX_AST_VERTS, Config::MAX_AST_TRIS)
+
+      volumetric_flags = BatchFlags::Bilinear | BatchFlags::Gouraud | BatchFlags::AlphaBlend |
+                         BatchFlags::AlphaCutout | BatchFlags::ClampUV | BatchFlags::DepthReadOnly
 
       # Nebula quads (6 quads)
       init_quad_uv_and_indices(@neb_vu, @neb_vv, @neb_idx, Config::NUM_NEBULAE)
-      @neb_desc[0] = Config::MAX_NEB_VERTS.to_u32
-      @neb_desc[1] = Config::MAX_NEB_TRIS.to_u32
-      @neb_desc[2] = @neb_vx.address.to_u32
-      @neb_desc[3] = @neb_vy.address.to_u32
-      @neb_desc[4] = @neb_vz.address.to_u32
-      @neb_desc[5] = @neb_vu.address.to_u32
-      @neb_desc[6] = @neb_vv.address.to_u32
-      @neb_desc[7] = @neb_col.address.to_u32
-      @neb_desc[8] = @neb_idx.address.to_u32
-      @neb_desc[9] = 126_u32 # 2(bilinear)|4(Gouraud)|8(ABE)|16(cutout)|32(clamp)|64(ZMSK read-only Z)
+      @neb_desc
+        .bind(@neb_vx, @neb_vy, @neb_vz, @neb_vu, @neb_vv, @neb_col, @neb_idx, volumetric_flags)
+        .set_counts(Config::MAX_NEB_VERTS, Config::MAX_NEB_TRIS)
 
       # Comet + tail quads (66 quads)
       init_quad_uv_and_indices(@tail_vu, @tail_vv, @tail_idx, Config::MAX_TAIL_QUADS)
-      @tail_desc[0] = Config::MAX_TAIL_VERTS.to_u32
-      @tail_desc[1] = Config::MAX_TAIL_TRIS.to_u32
-      @tail_desc[2] = @tail_vx.address.to_u32
-      @tail_desc[3] = @tail_vy.address.to_u32
-      @tail_desc[4] = @tail_vz.address.to_u32
-      @tail_desc[5] = @tail_vu.address.to_u32
-      @tail_desc[6] = @tail_vv.address.to_u32
-      @tail_desc[7] = @tail_col.address.to_u32
-      @tail_desc[8] = @tail_idx.address.to_u32
-      @tail_desc[9] = 126_u32
+      @tail_desc
+        .bind(@tail_vx, @tail_vy, @tail_vz, @tail_vu, @tail_vv, @tail_col, @tail_idx, volumetric_flags)
+        .set_counts(Config::MAX_TAIL_VERTS, Config::MAX_TAIL_TRIS)
     end
 
     private def init_quad_uv_and_indices(vu : Pointer(Float32), vv : Pointer(Float32), idx : Pointer(Int32), quads : Int32)
@@ -1092,8 +1056,7 @@ module StarfieldSim
         s += 1
       end
       @active_moon_tris = moon_slot * Config::MOON_TRIS_ONE
-      @moon_desc[0] = (moon_slot * Config::MOON_VERTS_ONE).to_u32
-      @moon_desc[1] = @active_moon_tris.to_u32
+      @moon_desc.set_counts(moon_slot * Config::MOON_VERTS_ONE, @active_moon_tris)
 
       # Tumbling 3D Asteroids
       ast_vx = @ast_vx
@@ -1238,7 +1201,7 @@ module StarfieldSim
             c_str = @canaries_ok ? "OK" : "FAIL"
             hh = @clock.hours; mm = @clock.minutes; ss = @clock.seconds
             h0 = hh // 10; h1 = hh % 10; m0 = mm // 10; m1 = mm % 10; s0 = ss // 10; s1 = ss % 10
-            Citrine.make_vm_context(:starfield_telemetry) do
+            Citrine.arena do
               msg = "[SOAK] FRAME=#{tick} STARS=#{Config::NUM_STARS} FLYBY=#{@planets_passed} PHASE=#{@phase} SEED=#{@initial_seed} LIVE_B=#{@last_live_bytes} GC=#{@last_gc_cycles} EXPM=#{@last_explicit_allocs} CANARY=#{c_str} TIME=#{h0}#{h1}:#{m0}#{m1}:#{s0}#{s1} FPS=#{@clock.fps} EE_PCT=#{@clock.ee_load_pct}"
               debug_puts msg
             end

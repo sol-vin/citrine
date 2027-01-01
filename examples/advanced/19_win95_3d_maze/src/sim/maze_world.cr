@@ -3,6 +3,7 @@
 # Zero runtime heap allocations in main_loop (all mesh & grid buffers pre-allocated in Tier 3).
 
 require "citrine"
+require "citrine/draw3d"
 require "citrine/rng"
 require "../config"
 require "./clock"
@@ -30,7 +31,7 @@ module Maze3DSim
     getter wall_vv : Pointer(Float32)
     getter wall_col : Pointer(UInt32)
     getter wall_idx : Pointer(Int32)
-    getter wall_desc : Pointer(UInt32)
+    getter wall_desc : TexBatchDescriptor3D
     getter wall_vert_count : Int32
     getter wall_tri_count : Int32
 
@@ -42,7 +43,7 @@ module Maze3DSim
     getter panel_vv : Pointer(Float32)
     getter panel_col : Pointer(UInt32)
     getter panel_idx : Pointer(Int32)
-    getter panel_desc : Pointer(UInt32)
+    getter panel_desc : TexBatchDescriptor3D
     getter panel_vert_count : Int32
     getter panel_tri_count : Int32
 
@@ -54,7 +55,7 @@ module Maze3DSim
     getter floor_vv : Pointer(Float32)
     getter floor_col : Pointer(UInt32)
     getter floor_idx : Pointer(Int32)
-    getter floor_desc : Pointer(UInt32)
+    getter floor_desc : TexBatchDescriptor3D
 
     getter ceil_vx : Pointer(Float32)
     getter ceil_vy : Pointer(Float32)
@@ -63,7 +64,7 @@ module Maze3DSim
     getter ceil_vv : Pointer(Float32)
     getter ceil_col : Pointer(UInt32)
     getter ceil_idx : Pointer(Int32)
-    getter ceil_desc : Pointer(UInt32)
+    getter ceil_desc : TexBatchDescriptor3D
     getter floor_vert_count : Int32
     getter floor_tri_count : Int32
 
@@ -73,7 +74,7 @@ module Maze3DSim
     getter poly_vz : Pointer(Float32)
     getter poly_col : Pointer(UInt32)
     getter poly_idx : Pointer(Int32)
-    getter poly_desc : Pointer(UInt32)
+    getter poly_desc : BatchDescriptor3D
 
     # 5) Dynamic single-quad 3D billboard scratch (4 verts, 2 tris) reused for Start, Smiley & Rat!
     getter bb_vx : Pointer(Float32)
@@ -83,7 +84,7 @@ module Maze3DSim
     getter bb_vv : Pointer(Float32)
     getter bb_col : Pointer(UInt32)
     getter bb_idx : Pointer(Int32)
-    getter bb_desc : Pointer(UInt32)
+    getter bb_desc : TexBatchDescriptor3D
 
     # Maze cell data & solver state
     getter cells : Pointer(Int32)
@@ -160,7 +161,7 @@ module Maze3DSim
       @wall_vv = Pointer(Float32).malloc(Config::MAX_WALL_VERTS, 0.0_f32)
       @wall_col = Pointer(UInt32).malloc(Config::MAX_WALL_VERTS, 0x80808080_u32)
       @wall_idx = Pointer(Int32).malloc(Config::MAX_WALL_TRIS * 3, 0)
-      @wall_desc = alloc_tex_desc(@wall_vx, @wall_vy, @wall_vz, @wall_vu, @wall_vv, @wall_col, @wall_idx, 5_u32)
+      @wall_desc = TexBatchDescriptor3D.new.bind(@wall_vx, @wall_vy, @wall_vz, @wall_vu, @wall_vv, @wall_col, @wall_idx, BatchFlags::Gouraud | BatchFlags::BackfaceCull)
 
       @panel_vx = Pointer(Float32).malloc(Config::MAX_PANEL_VERTS, 0.0_f32)
       @panel_vy = Pointer(Float32).malloc(Config::MAX_PANEL_VERTS, 0.0_f32)
@@ -169,7 +170,7 @@ module Maze3DSim
       @panel_vv = Pointer(Float32).malloc(Config::MAX_PANEL_VERTS, 0.0_f32)
       @panel_col = Pointer(UInt32).malloc(Config::MAX_PANEL_VERTS, 0x80808080_u32)
       @panel_idx = Pointer(Int32).malloc(Config::MAX_PANEL_TRIS * 3, 0)
-      @panel_desc = alloc_tex_desc(@panel_vx, @panel_vy, @panel_vz, @panel_vu, @panel_vv, @panel_col, @panel_idx, 37_u32)
+      @panel_desc = TexBatchDescriptor3D.new.bind(@panel_vx, @panel_vy, @panel_vz, @panel_vu, @panel_vv, @panel_col, @panel_idx, BatchFlags::Gouraud | BatchFlags::BackfaceCull | BatchFlags::ClampUV)
 
       @floor_vx = Pointer(Float32).malloc(Config::MAX_FLOOR_VERTS, 0.0_f32)
       @floor_vy = Pointer(Float32).malloc(Config::MAX_FLOOR_VERTS, 0.0_f32)
@@ -178,7 +179,7 @@ module Maze3DSim
       @floor_vv = Pointer(Float32).malloc(Config::MAX_FLOOR_VERTS, 0.0_f32)
       @floor_col = Pointer(UInt32).malloc(Config::MAX_FLOOR_VERTS, 0x80808080_u32)
       @floor_idx = Pointer(Int32).malloc(Config::MAX_FLOOR_TRIS * 3, 0)
-      @floor_desc = alloc_tex_desc(@floor_vx, @floor_vy, @floor_vz, @floor_vu, @floor_vv, @floor_col, @floor_idx, 4_u32)
+      @floor_desc = TexBatchDescriptor3D.new.bind(@floor_vx, @floor_vy, @floor_vz, @floor_vu, @floor_vv, @floor_col, @floor_idx, BatchFlags::Gouraud)
 
       @ceil_vx = Pointer(Float32).malloc(Config::MAX_FLOOR_VERTS, 0.0_f32)
       @ceil_vy = Pointer(Float32).malloc(Config::MAX_FLOOR_VERTS, 0.0_f32)
@@ -187,22 +188,16 @@ module Maze3DSim
       @ceil_vv = Pointer(Float32).malloc(Config::MAX_FLOOR_VERTS, 0.0_f32)
       @ceil_col = Pointer(UInt32).malloc(Config::MAX_FLOOR_VERTS, 0x80808080_u32)
       @ceil_idx = Pointer(Int32).malloc(Config::MAX_FLOOR_TRIS * 3, 0)
-      @ceil_desc = alloc_tex_desc(@ceil_vx, @ceil_vy, @ceil_vz, @ceil_vu, @ceil_vv, @ceil_col, @ceil_idx, 4_u32)
+      @ceil_desc = TexBatchDescriptor3D.new.bind(@ceil_vx, @ceil_vy, @ceil_vz, @ceil_vu, @ceil_vv, @ceil_col, @ceil_idx, BatchFlags::Gouraud)
 
       @poly_vx = Pointer(Float32).malloc(Config::POLY_VERTS, 0.0_f32)
       @poly_vy = Pointer(Float32).malloc(Config::POLY_VERTS, 0.0_f32)
       @poly_vz = Pointer(Float32).malloc(Config::POLY_VERTS, 0.0_f32)
       @poly_col = Pointer(UInt32).malloc(Config::POLY_VERTS, 0x80FFFFFF_u32)
       @poly_idx = Pointer(Int32).malloc(Config::POLY_TRIS * 3, 0)
-      @poly_desc = Pointer(UInt32).malloc(8, 0_u32)
-      @poly_desc[0] = Config::POLY_VERTS.to_u32
-      @poly_desc[1] = Config::POLY_TRIS.to_u32
-      @poly_desc[2] = (@poly_vx.address & 0xFFFFFFFF_u32).to_u32
-      @poly_desc[3] = (@poly_vy.address & 0xFFFFFFFF_u32).to_u32
-      @poly_desc[4] = (@poly_vz.address & 0xFFFFFFFF_u32).to_u32
-      @poly_desc[5] = (@poly_col.address & 0xFFFFFFFF_u32).to_u32
-      @poly_desc[6] = (@poly_idx.address & 0xFFFFFFFF_u32).to_u32
-      @poly_desc[7] = 4_u32 # Gouraud two-sided so upside-down rolls render cleanly
+      @poly_desc = BatchDescriptor3D.new
+        .bind(@poly_vx, @poly_vy, @poly_vz, @poly_col, @poly_idx, BatchFlags::Gouraud)
+        .set_counts(Config::POLY_VERTS, Config::POLY_TRIS)
 
       @bb_vx = Pointer(Float32).malloc(4, 0.0_f32)
       @bb_vy = Pointer(Float32).malloc(4, 0.0_f32)
@@ -217,10 +212,9 @@ module Maze3DSim
       @bb_vu[1] = 1.0_f32; @bb_vv[1] = 0.0_f32
       @bb_vu[2] = 1.0_f32; @bb_vv[2] = 1.0_f32
       @bb_vu[3] = 0.0_f32; @bb_vv[3] = 1.0_f32
-      # Flags = 4 (Gouraud) | 16 (Alpha-Cutout ATE=1) | 32 (UV Clamp) = 52
-      @bb_desc = alloc_tex_desc(@bb_vx, @bb_vy, @bb_vz, @bb_vu, @bb_vv, @bb_col, @bb_idx, 52_u32)
-      @bb_desc[0] = 4_u32
-      @bb_desc[1] = 2_u32
+      @bb_desc = TexBatchDescriptor3D.new
+        .bind(@bb_vx, @bb_vy, @bb_vz, @bb_vu, @bb_vv, @bb_col, @bb_idx, BatchFlags::Gouraud | BatchFlags::AlphaCutout | BatchFlags::ClampUV)
+        .set_counts(4, 2)
 
       @cells = Pointer(Int32).malloc(Config::MAZE_CELLS, 15)
       @visited_trail = Pointer(Int32).malloc(Config::MAZE_CELLS, 0)
@@ -277,23 +271,6 @@ module Maze3DSim
       generate_new_maze(reharvest_hw: false)
       sample_hardware_memory
       start_telemetry_fiber
-    end
-
-    private def alloc_tex_desc(
-      vx : Pointer(Float32), vy : Pointer(Float32), vz : Pointer(Float32),
-      vu : Pointer(Float32), vv : Pointer(Float32), col : Pointer(UInt32),
-      idx : Pointer(Int32), flags : UInt32,
-    ) : Pointer(UInt32)
-      d = Pointer(UInt32).malloc(10, 0_u32)
-      d[2] = (vx.address & 0xFFFFFFFF_u32).to_u32
-      d[3] = (vy.address & 0xFFFFFFFF_u32).to_u32
-      d[4] = (vz.address & 0xFFFFFFFF_u32).to_u32
-      d[5] = (vu.address & 0xFFFFFFFF_u32).to_u32
-      d[6] = (vv.address & 0xFFFFFFFF_u32).to_u32
-      d[7] = (col.address & 0xFFFFFFFF_u32).to_u32
-      d[8] = (idx.address & 0xFFFFFFFF_u32).to_u32
-      d[9] = flags
-      d
     end
 
     private def init_polyhedra_indices
@@ -544,14 +521,10 @@ module Maze3DSim
         gz += 1
       end
 
-      @wall_desc[0] = @wall_vert_count.to_u32
-      @wall_desc[1] = @wall_tri_count.to_u32
-      @panel_desc[0] = @panel_vert_count.to_u32
-      @panel_desc[1] = @panel_tri_count.to_u32
-      @floor_desc[0] = @floor_vert_count.to_u32
-      @floor_desc[1] = @floor_tri_count.to_u32
-      @ceil_desc[0] = @floor_vert_count.to_u32
-      @ceil_desc[1] = @floor_tri_count.to_u32
+      @wall_desc.set_counts(@wall_vert_count, @wall_tri_count)
+      @panel_desc.set_counts(@panel_vert_count, @panel_tri_count)
+      @floor_desc.set_counts(@floor_vert_count, @floor_tri_count)
+      @ceil_desc.set_counts(@floor_vert_count, @floor_tri_count)
     end
 
     # Updates only wall & panel top Y vertices during the 32-frame intro wall-rise animation
@@ -902,7 +875,7 @@ module Maze3DSim
             c_str = @canaries_ok ? "OK" : "FAIL"
             hh = @clock.hours; mm = @clock.minutes; ss = @clock.seconds
             h0 = hh // 10; h1 = hh % 10; m0 = mm // 10; m1 = mm % 10; s0 = ss // 10; s1 = ss % 10
-            Citrine.make_vm_context(:maze_telemetry) do
+            Citrine.arena do
               msg = "[SOAK] FRAME=#{tick} STEPS=#{@steps_walked} SOLVED=#{@mazes_solved} FLIPS=#{@flips_triggered} WALL_TRIS=#{@wall_tri_count} SEED=#{@initial_seed} LIVE_B=#{@last_live_bytes} GC=#{@last_gc_cycles} EXPM=#{@last_explicit_allocs} CANARY=#{c_str} TIME=#{h0}#{h1}:#{m0}#{m1}:#{s0}#{s1} FPS=#{@clock.fps} EE_PCT=#{@clock.ee_load_pct}"
               debug_puts msg
             end

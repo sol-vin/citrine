@@ -244,8 +244,8 @@ class ThumbSheetCache
       if @tick_a <= @tick_b
         Citrine.unload_texture(@handle_a) if @handle_a > 0
         @handle_a = Citrine.load_texture(path)
-        @w_a = @handle_a > 0 ? Citrine.texture_query(@handle_a, 1) : 256
-        @h_a = @handle_a > 0 ? Citrine.texture_query(@handle_a, 2) : 256
+        @w_a = @handle_a > 0 ? Citrine.texture_width(@handle_a) : 256
+        @h_a = @handle_a > 0 ? Citrine.texture_height(@handle_a) : 256
         @page_a = page
         @tick_a = @clock
         th = @handle_a
@@ -254,8 +254,8 @@ class ThumbSheetCache
       else
         Citrine.unload_texture(@handle_b) if @handle_b > 0
         @handle_b = Citrine.load_texture(path)
-        @w_b = @handle_b > 0 ? Citrine.texture_query(@handle_b, 1) : 256
-        @h_b = @handle_b > 0 ? Citrine.texture_query(@handle_b, 2) : 256
+        @w_b = @handle_b > 0 ? Citrine.texture_width(@handle_b) : 256
+        @h_b = @handle_b > 0 ? Citrine.texture_height(@handle_b) : 256
         @page_b = page
         @tick_b = @clock
         th = @handle_b

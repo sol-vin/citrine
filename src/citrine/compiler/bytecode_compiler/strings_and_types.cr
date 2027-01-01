@@ -384,7 +384,8 @@ module Citrine
     end
 
     private def resolve_type_id(type_name : String) : UInt32?
-      clean = type_name.split("(").first.strip
+      norm_tn = normalize_type_name(type_name)
+      clean = norm_tn.split("(").first.strip
       clean = clean[2..-1] if clean.starts_with?("::")
       if clean.includes?("::")
         prefix = clean.split("::")[0...-1].join("::")

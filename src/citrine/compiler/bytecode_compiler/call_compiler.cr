@@ -5,12 +5,92 @@ require "../register_alloc"
 
 module Citrine
   class BytecodeCompiler
+    private def module_responds_to_with_call?(mod_name : String, method_name : String) : Bool
+      if mi = @modules[mod_name]?
+        return true if mi.methods.has_key?(method_name) || !mi.method_missing_macro.nil?
+      end
+      return true if @program_defs.keys.any? do |k|
+                       k == "#{mod_name}.#{method_name}" || k.starts_with?("#{mod_name}.#{method_name}$") ||
+                       k == "#{mod_name}::#{method_name}" || k.starts_with?("#{mod_name}::#{method_name}$")
+                     end
+      if mod_name == "Citrine::Draw2D" || mod_name == "Draw2D"
+        return ["rect", "rect_outline", "rect_gradient_v", "rect_gradient_h", "rect_rounded", "circle", "circle_outline", "line", "triangle", "poly", "text", "font_text", "sprite", "sprite_ex", "scissor", "clear_scissor", "push_matrix", "pop_matrix", "translate", "rotate", "scale", "blend_mode"].includes?(method_name)
+      elsif mod_name == "Citrine::UI" || mod_name == "UI"
+        return ["panel", "label", "button", "checkbox", "slider_float", "slider_int", "progress_bar", "separator", "spacing", "row"].includes?(method_name)
+      end
+      false
+    end
+
+    private def with_scope_responds_to?(ws : WithScopeEntry, method_name : String) : Bool
+      cls = ws.cls || (ws.type_name ? resolve_class_info(ws.type_name.not_nil!.split("(").first.strip) : nil)
+      if cls
+        curr : ClassInfo? = cls
+        seen = Set(String).new
+        while curr && !seen.includes?(curr.name)
+          seen << curr.name
+          return true if curr.methods.has_key?(method_name) || !curr.method_missing_macro.nil?
+          cname = curr.name
+          return true if @program_defs.keys.any? { |k| k == "#{cname}##{method_name}" || k.starts_with?("#{cname}##{method_name}$") }
+          curr = curr.superclass_name.try { |sn| resolve_class_info(sn) }
+        end
+      elsif t = ws.type_name
+        if t == "IO::Memory" || t == "MemoryIO"
+          return ["<<", "print", "puts", "write", "write_byte", "write_bytes", "to_s", "bytesize", "size", "pos", "tell", "seek", "rewind", "clear", "close", "closed?", "eof?", "gets", "read_byte", "read_u8", "read_u16", "read_i16", "read_i32", "read_u32", "read_f32", "read_string"].includes?(method_name)
+        elsif t == "Array" || t.starts_with?("Array(")
+          return ["<<", "push", "pop", "shift", "unshift", "size", "empty?", "clear", "first", "last", "includes?", "reverse!", "sort!", "concat", "delete", "delete_at", "each", "map", "select", "reject", "join", "sum", "min", "max"].includes?(method_name)
+        elsif t == "Hash" || t.starts_with?("Hash(")
+          return ["[]", "[]=", "[]?", "size", "empty?", "clear", "has_key?", "keys", "values", "delete", "each"].includes?(method_name)
+        elsif t == "String"
+          return ["size", "bytesize", "empty?", "upcase", "downcase", "strip", "chomp", "includes?", "starts_with?", "ends_with?", "split", "gsub", "sub", "replace", "byte_at"].includes?(method_name)
+        end
+      end
+      false
+    end
+
     private def compile_call(
       node : Crystal::Call,
       allocator : RegisterAllocator,
       instructions : Array(Instruction),
       fn : CompiledFunction,
     ) : UInt8
+      # Crystal `with <receiver> yield` scope stack resolution (innermost scope first, preserving caller lexical `self`/`@ivar`)
+      if node.obj.nil? && !@with_scopes.empty? &&
+         !(node.args.empty? && node.named_args.nil? && node.block.nil? && node.block_arg.nil? && allocator.get_local(node.name)) &&
+         !["super", "previous_def", "asm", "raise", "puts", "print", "p", "typeof", "sizeof", "instance_sizeof", "offsetof", "pointerof"].includes?(node.name)
+        (@with_scopes.size - 1).downto(0) do |ws_i|
+          ws = @with_scopes[ws_i]
+          if (mpath = ws.mod_path) && module_responds_to_with_call?(mpath.names.join("::"), node.name)
+            rewritten_m = Crystal::Call.new(mpath.clone, node.name, node.args, node.block, node.block_arg, node.named_args)
+            return compile_call(rewritten_m, allocator, instructions, fn)
+          elsif (sreg = ws.reg) && with_scope_responds_to?(ws, node.name)
+            with_var = "__with_recv_#{ws_i}_#{sreg}"
+            w_reg = allocator.allocate_local(with_var)
+            instructions << Instruction.encode_abc(Opcode::Move, w_reg, sreg, 0_u8) if w_reg != sreg
+            prev_wt = @var_types[with_var]?
+            @var_types[with_var] = ws.cls.try(&.name) || ws.type_name || "Object"
+            rewritten_o = Crystal::Call.new(Crystal::Var.new(with_var), node.name, node.args, node.block, node.block_arg, node.named_args)
+            res_w = compile_call(rewritten_o, allocator, instructions, fn)
+            if pwt = prev_wt
+              @var_types[with_var] = pwt
+            end
+            return res_w
+          end
+        end
+      elsif node.obj.nil? && !@with_scopes.empty? && (node.name == "puts" || node.name == "print")
+        # Allow `puts` / `print` on explicit `with io yield` when receiver is `IO::Memory` or defines `#puts` / `#print`
+        (@with_scopes.size - 1).downto(0) do |ws_i|
+          ws = @with_scopes[ws_i]
+          if (sreg = ws.reg) && with_scope_responds_to?(ws, node.name)
+            with_var = "__with_recv_#{ws_i}_#{sreg}"
+            w_reg = allocator.allocate_local(with_var)
+            instructions << Instruction.encode_abc(Opcode::Move, w_reg, sreg, 0_u8) if w_reg != sreg
+            @var_types[with_var] = ws.cls.try(&.name) || ws.type_name || "Object"
+            rewritten_io = Crystal::Call.new(Crystal::Var.new(with_var), node.name, node.args, node.block, node.block_arg, node.named_args)
+            return compile_call(rewritten_io, allocator, instructions, fn)
+          end
+        end
+      end
+
       dest = allocator.alloc_temp
 
       # Crystal parses `arr[idx].field = val` as a setter Call (`name: "field="`, `obj: Call("[]")`).
@@ -334,6 +414,36 @@ module Citrine
           res_reg = emit_native_call(NativeId::OverlayCall, [op_reg], allocator, instructions, dest)
           allocator.free_temp(op_reg)
           return res_reg
+        elsif (node.name == "texture_width" || node.name == "texture_height") && node.args.size == 1
+          th_r = compile_texture_handle_arg(node.args[0], allocator, instructions, fn)
+          op_r = emit_int32_const_reg(node.name == "texture_width" ? 1 : 2, allocator, instructions)
+          res_r = emit_native_call(NativeId::TextureQuery, [th_r, op_r], allocator, instructions, dest)
+          allocator.free_temp(th_r)
+          allocator.free_temp(op_r)
+          return res_r
+        elsif node.name == "texture_valid?" && node.args.size == 1
+          th_r = compile_texture_handle_arg(node.args[0], allocator, instructions, fn)
+          op_r = emit_int32_const_reg(0, allocator, instructions)
+          q_r = emit_native_call(NativeId::TextureQuery, [th_r, op_r], allocator, instructions)
+          z_r = emit_int32_const_reg(0, allocator, instructions)
+          instructions << Instruction.encode_cmp(CompareSubOp::Ne, dest, q_r, z_r)
+          [th_r, op_r, q_r, z_r].each { |r| allocator.free_temp(r) }
+          return dest
+        elsif node.name == "vram_free_blocks" && node.args.empty?
+          z_r = emit_int32_const_reg(0, allocator, instructions)
+          op_r = emit_int32_const_reg(7, allocator, instructions)
+          res_r = emit_native_call(NativeId::TextureQuery, [z_r, op_r], allocator, instructions, dest)
+          allocator.free_temp(z_r)
+          allocator.free_temp(op_r)
+          return res_r
+        elsif node.name == "vram_free_kb" && node.args.empty?
+          z_r = emit_int32_const_reg(0, allocator, instructions)
+          op_r = emit_int32_const_reg(7, allocator, instructions)
+          blk_r = emit_native_call(NativeId::TextureQuery, [z_r, op_r], allocator, instructions)
+          sh_r = emit_int32_const_reg(2, allocator, instructions)
+          instructions << Instruction.encode_rrr(Opcode::Shift, ShiftSubOp::Sra.value, dest, blk_r, sh_r)
+          [z_r, op_r, blk_r, sh_r].each { |r| allocator.free_temp(r) }
+          return dest
         end
       end
 
@@ -1110,8 +1220,8 @@ module Citrine
         return dest
       end
 
-      # Number & String conversions: .to_i, .to_i32, .to_i64, .to_u8, .to_u16, .to_u32, .to_u64, .to_f, .to_f32, .to_f64
-      if ["to_i", "to_i8", "to_i16", "to_i32", "to_i64", "to_u8", "to_u16", "to_u32", "to_u64", "to_f", "to_f32", "to_f64"].includes?(node.name) && node.obj && node.args.empty? && !user_type_defines_method?(node.obj, node.name)
+      # Number & String conversions: .to_i, .to_i32, .to_i32!, .to_i64, .to_u8, .to_u16, .to_u32, .to_u32!, .to_u64, .to_f, .to_f32, .to_f64
+      if ["to_i", "to_i!", "to_i8", "to_i8!", "to_i16", "to_i16!", "to_i32", "to_i32!", "to_i64", "to_i64!", "to_u8", "to_u8!", "to_u16", "to_u16!", "to_u32", "to_u32!", "to_u64", "to_u64!", "to_f", "to_f32", "to_f64"].includes?(node.name) && node.obj && node.args.empty? && !user_type_defines_method?(node.obj, node.name)
         obj_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
         want_float = ["to_f", "to_f32", "to_f64"].includes?(node.name)
         conv_op = want_float ? NativeId::StringToF : NativeId::StringToI
@@ -1715,8 +1825,10 @@ module Citrine
                 arg_regs << compile_non_escaping_text_arg(a, allocator, instructions, fn)
               elsif idx == 0 && (native_id == NativeId::PlaySound || native_id == NativeId::StopSound || native_id == NativeId::AudioUnloadSound)
                 arg_regs << compile_sound_handle_arg(a, allocator, instructions, fn)
-              elsif idx == 0 && (native_id == NativeId::UnloadTexture || native_id == NativeId::TextureQuery)
+              elsif idx == 0 && (native_id == NativeId::UnloadTexture || native_id == NativeId::TextureQuery || native_id == NativeId::GSDrawTexBatch3D)
                 arg_regs << compile_texture_handle_arg(a, allocator, instructions, fn)
+              elsif is_descriptor_ptr_arg?(native_id, idx)
+                arg_regs << compile_descriptor_ptr_arg(a, allocator, instructions, fn)
               elsif is_2d_pixel_int_arg?(native_id, idx)
                 arg_regs << compile_2d_int32_arg(a, allocator, instructions, fn)
               elsif (native_id == NativeId::DrawModel && idx == 2) || (native_id == NativeId::DrawModelEx && idx == 3)
@@ -2304,6 +2416,35 @@ module Citrine
       else
         compile_node(arg, allocator, instructions, fn)
       end
+    end
+
+    private def is_descriptor_ptr_arg?(native_id : NativeId, idx : Int32) : Bool
+      case native_id
+      when NativeId::GSDrawBatch3D, NativeId::VU0ParticleStep3D, NativeId::GSFlushParticles3D,
+           NativeId::VU0VerletIntegrate, NativeId::VU0Verlet3DIntegrate, NativeId::RaytraceScene
+        idx == 0
+      when NativeId::GSDrawTexBatch3D
+        idx == 1
+      when NativeId::SpatialGridStep, NativeId::Verlet3DSolveConstraints, NativeId::ShadeMeshLights
+        idx == 0 || idx == 1
+      else
+        false
+      end
+    end
+
+    private def compile_descriptor_ptr_arg(
+      arg : Crystal::ASTNode,
+      allocator : RegisterAllocator,
+      instructions : Array(Instruction),
+      fn : CompiledFunction,
+    ) : UInt8
+      arg_t = strip_nilable_type(infer_expr_type(arg))
+      if arg_t && !arg_t.starts_with?("Pointer") && arg_t != "Int32" && arg_t != "UInt32"
+        if (cls = resolve_class_info(arg_t)) && cls.methods.has_key?("to_unsafe")
+          return compile_node(Crystal::Call.new(arg, "to_unsafe"), allocator, instructions, fn)
+        end
+      end
+      compile_node(arg, allocator, instructions, fn)
     end
 
     private def is_2d_pixel_int_arg?(native_id : NativeId, idx : Int32) : Bool

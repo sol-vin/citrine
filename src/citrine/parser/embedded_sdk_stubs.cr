@@ -55,6 +55,7 @@ module Citrine
            "citrine/hardware/cdvd",
            "citrine/hardware/dma",
            "citrine/hardware/dmac",
+           "citrine/hardware/eyetoy",
            "citrine/hardware/firewire",
            "citrine/hardware/gif",
            "citrine/hardware/gs",

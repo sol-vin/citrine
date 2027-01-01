@@ -51,8 +51,8 @@ loop_clip = (VIDEO_COUNT == 1 && cur_vid.duration_ms < SHORT_CLIP_AUTO_LOOP_MS)
 stream = VideoStream.open(cur_vid.cvf_path, loop_clip)
 
 poster_tex = Citrine.load_texture(cur_vid.poster_path)
-poster_w = poster_tex > 0 ? Citrine.texture_query(poster_tex, 1) : DEFAULT_POSTER_WIDTH
-poster_h = poster_tex > 0 ? Citrine.texture_query(poster_tex, 2) : DEFAULT_POSTER_HEIGHT
+poster_w = poster_tex > 0 ? Citrine.texture_width(poster_tex) : DEFAULT_POSTER_WIDTH
+poster_h = poster_tex > 0 ? Citrine.texture_height(poster_tex) : DEFAULT_POSTER_HEIGHT
 
 # Active subtitle index: -1 = Off, 0..subtitles.size-1 = active track
 active_sub_idx = cur_vid.subtitles.size > 0 ? 0 : -1
@@ -407,8 +407,8 @@ Citrine.main_loop do
     stream.play
 
     poster_tex = Citrine.load_texture(cur_vid.poster_path)
-    poster_w = poster_tex > 0 ? Citrine.texture_query(poster_tex, 1) : 256
-    poster_h = poster_tex > 0 ? Citrine.texture_query(poster_tex, 2) : 144
+    poster_w = poster_tex > 0 ? Citrine.texture_width(poster_tex) : 256
+    poster_h = poster_tex > 0 ? Citrine.texture_height(poster_tex) : 144
 
     active_sub_idx = cur_vid.subtitles.size > 0 ? 0 : -1
     if active_sub_idx >= 0
@@ -440,8 +440,8 @@ Citrine.main_loop do
       stream.volume = vol_pct.to_f32 * 0.01_f32
       stream.play
       poster_tex = Citrine.load_texture(cur_vid.poster_path)
-      poster_w = poster_tex > 0 ? Citrine.texture_query(poster_tex, 1) : 256
-      poster_h = poster_tex > 0 ? Citrine.texture_query(poster_tex, 2) : 144
+      poster_w = poster_tex > 0 ? Citrine.texture_width(poster_tex) : 256
+      poster_h = poster_tex > 0 ? Citrine.texture_height(poster_tex) : 144
       active_sub_idx = cur_vid.subtitles.size > 0 ? 0 : -1
       sub_player.load_track(cur_vid.subtitles[0]) if active_sub_idx >= 0
     end

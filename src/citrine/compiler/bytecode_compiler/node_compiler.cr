@@ -921,10 +921,17 @@ module Citrine
 
         scope_reg : UInt8? = nil
         scope_cls : ClassInfo? = nil
+        scope_type_str : String? = nil
         scope_mod_path : Crystal::Path? = nil
         if sc_node = node.scope
-          if sc_node.is_a?(Crystal::Path)
-            cand_sc = sc_node.names.join("::")
+          if sc_node.is_a?(Crystal::Generic)
+            g_base = sc_node.name.to_s.gsub(/^::/, "")
+            if generic_module_exists?(g_base)
+              inst_m = ensure_generic_module_instantiated(g_base, sc_node.type_vars.map(&.to_s))
+              scope_mod_path = Crystal::Path.new(inst_m.split("::"))
+            end
+          elsif sc_node.is_a?(Crystal::Path)
+            cand_sc = normalize_type_name(sc_node.names.join("::"))
             res_sc_mod = if @modules.has_key?(cand_sc) && !@classes.has_key?(cand_sc)
                            cand_sc
                          elsif @modules.has_key?("Citrine::#{cand_sc}") && !@classes.has_key?("Citrine::#{cand_sc}")
@@ -938,10 +945,13 @@ module Citrine
           end
           unless scope_mod_path
             sc_t = infer_expr_type(sc_node)
+            scope_type_str = sc_t
             scope_reg = compile_node(sc_node, allocator, instructions, fn)
             if sc_t
-              base_sc = sc_t.split("(").first.strip
-              scope_cls = @classes[base_sc]? || @classes[base_sc.split("::").last]?
+              norm_sc = normalize_type_name(sc_t)
+              scope_type_str = norm_sc
+              base_sc = norm_sc.split("(").first.strip
+              scope_cls = resolve_class_info(base_sc)
             end
           end
         end
@@ -951,11 +961,21 @@ module Citrine
         saved_class = @current_class
         saved_namespace = @current_namespace
         saved_inl_rets = @inline_return_scopes
+        saved_with_scopes = @with_scopes
 
-        @current_self_reg = scope_reg || yctx.caller_self_reg
-        @current_class = scope_cls || yctx.caller_class
+        @current_self_reg = yctx.caller_self_reg
+        @current_class = yctx.caller_class
         @current_namespace = yctx.caller_namespace
         @inline_return_scopes = yctx.caller_inline_return_scopes.dup
+        @with_scopes = yctx.caller_with_scopes.dup
+        if scope_mod_path || scope_reg
+          @with_scopes << WithScopeEntry.new(
+            reg: scope_reg,
+            type_name: scope_cls.try(&.name) || scope_type_str,
+            cls: scope_cls,
+            mod_path: scope_mod_path
+          )
+        end
 
         eff_block_body = yctx.block.body
         if !mod_aliases.empty? || (scope_mod_path && node.exps.empty? && yctx.block.args.size > 0)
@@ -969,7 +989,7 @@ module Citrine
         end
 
         if scope_reg && node.exps.empty? && yctx.block.args.size > 0
-          bind_block_arg(yctx.block, 0, scope_reg, scope_cls.try(&.name), allocator, instructions, fn)
+          bind_block_arg(yctx.block, 0, scope_reg, scope_cls.try(&.name) || scope_type_str, allocator, instructions, fn)
         elsif !(scope_mod_path && node.exps.empty?)
           yctx.block.args.each_with_index do |_, idx|
             next if mod_aliases.has_key?(idx)
@@ -988,6 +1008,7 @@ module Citrine
         res = compile_block_body(eff_block_body, allocator, instructions, fn)
         @break_scopes.pop
 
+        @with_scopes = saved_with_scopes
         @inline_return_scopes = saved_inl_rets
         @current_namespace = saved_namespace
         @current_class = saved_class

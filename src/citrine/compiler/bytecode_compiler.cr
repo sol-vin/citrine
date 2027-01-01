@@ -63,13 +63,16 @@ module Citrine
     property current_namespace : String? = nil
     property program_defs : Hash(String, Crystal::Def) = Hash(String, Crystal::Def).new
     property program_constants : Hash(String, Crystal::ASTNode) = Hash(String, Crystal::ASTNode).new
+    @compiling_functions : Bool = false
     property var_types : Hash(String, String) = Hash(String, String).new
     getter enums : Hash(String, Hash(String, Int64)) = Hash(String, Hash(String, Int64)).new
     property inline_counter : Int32 = 0
+    property prev_def_counter : Int32 = 0
     property break_scopes : Array(BreakScope) = [] of BreakScope
     property next_scopes : Array(NextScope) = [] of NextScope
     property inline_return_scopes : Array(BreakScope) = [] of BreakScope
     property yield_contexts : Array(YieldContext) = [] of YieldContext
+    property with_scopes : Array(WithScopeEntry) = [] of WithScopeEntry
     property unwind_stack : Array(UnwindEntry) = [] of UnwindEntry
     property boxed_vars : Set(String) = Set(String).new
     property allocated_boxes : Set(String) = Set(String).new
@@ -92,14 +95,32 @@ module Citrine
       strip_debug_nodes(program) if @release_mode
 
       @program_defs = Hash(String, Crystal::Def).new
+      @prev_def_counter = 0
       top_defs_source = program.all_defs.empty? ? program.defs.to_a : program.all_defs
       top_defs_source.each do |(dname, dnode)|
-        norm_def = if (barg = dnode.block_arg) && !barg.name.empty? && !dnode.args.any? { |a| a.name == barg.name }
-                     extra = Crystal::Arg.new(barg.name, restriction: barg.restriction)
-                     Crystal::Def.new(dnode.name, dnode.args + [extra], dnode.body, return_type: dnode.return_type, block_arg: barg)
-                   else
+        extra_args = [] of Crystal::Arg
+        if (ds_arg = dnode.double_splat) && !ds_arg.name.empty? && !dnode.args.any? { |a| a.name == ds_arg.name }
+          extra_args << Crystal::Arg.new(ds_arg.name, default_value: Crystal::NamedTupleLiteral.new([] of Crystal::NamedTupleLiteral::Entry))
+        end
+        if (barg = dnode.block_arg) && !barg.name.empty? && !dnode.args.any? { |a| a.name == barg.name }
+          extra_args << Crystal::Arg.new(barg.name, restriction: barg.restriction)
+        end
+        norm_def = if extra_args.empty?
                      dnode
+                   else
+                     Crystal::Def.new(
+                       dnode.name,
+                       dnode.args + extra_args,
+                       dnode.body,
+                       receiver: dnode.receiver,
+                       block_arg: dnode.block_arg,
+                       return_type: dnode.return_type,
+                       free_vars: dnode.free_vars,
+                       splat_index: dnode.splat_index,
+                       double_splat: dnode.double_splat
+                     )
                    end
+        norm_def = archive_and_rewrite_previous_def(dname, norm_def, @program_defs[dname]?, is_instance: false)
         register_overloaded_def(dname, norm_def.args, norm_def)
       end
       @program_constants = program.constants.dup
@@ -117,10 +138,12 @@ module Citrine
       @next_scopes.clear
       @inline_return_scopes.clear
       @yield_contexts.clear
+      @with_scopes.clear
       @unwind_stack.clear
       @boxed_vars.clear
       @allocated_boxes.clear
       @main_loop_exit_jumps.clear
+      @compiling_functions = false
 
       program.constants.each do |cname, cnode|
         if inf = infer_expr_type(cnode)
@@ -167,17 +190,19 @@ module Citrine
             while child.is_a?(Crystal::VisibilityModifier)
               child = child.exp
             end
-            inc_name = if child.is_a?(Crystal::Include) || child.is_a?(Crystal::Extend)
-                         child.name.to_s
-                       elsif child.is_a?(Crystal::Call) && (child.name == "include" || child.name == "extend") && child.args.size > 0
-                         child.args[0].to_s
-                       else
-                         nil
-                       end
+            inc_ast = if child.is_a?(Crystal::Include) || child.is_a?(Crystal::Extend)
+                        child.name
+                      elsif child.is_a?(Crystal::Call) && (child.name == "include" || child.name == "extend") && child.args.size > 0
+                        child.args[0]
+                      else
+                        nil
+                      end
+            inc_name = inc_ast ? resolve_included_module_name(inc_ast) : nil
             if inc_name && (inc_mod = @modules[inc_name]?)
               mod_info.included_module_ids << inc_mod.module_id
               mod_info.included_module_ids.concat(inc_mod.included_module_ids)
               mod_info.included_module_ids.uniq!
+              mod_info.method_missing_macro ||= inc_mod.method_missing_macro
               inc_mod.methods.each do |m_name, m_def|
                 mod_info.methods[m_name] ||= m_def
               end
@@ -214,6 +239,7 @@ module Citrine
             sc_info.method_return_types.each do |m_name, r_t|
               cls_info.method_return_types[m_name] ||= r_t
             end
+            cls_info.method_missing_macro ||= sc_info.method_missing_macro
             anc_name = sc_info.superclass_name
           else
             break
@@ -221,11 +247,16 @@ module Citrine
         end
       end
 
+      # 3a. Synthesize forwarding methods for `delegate m1, m2, to: target`
+      @classes.each_value { |ci| resolve_class_delegates!(ci) }
+
       # 3b. Infer @ivar field types and method return types across the program AST
       infer_program_types(program)
 
       # 4. Pre-register all function signatures in @functions so recursive and forward calls resolve
+      @compiling_functions = true
       @program_defs.each do |name, def_node|
+        next if (fvs = def_node.free_vars) && !fvs.empty?
         raw_args = def_node.args.map(&.name)
         argc = if name.includes?("#") && (raw_args.empty? || raw_args.first != "self")
                  (raw_args.size + 1).to_u8
@@ -237,6 +268,7 @@ module Citrine
 
       # 5. Compile helper functions / methods
       @program_defs.to_a.each do |(name, def_node)|
+        next if (fvs = def_node.free_vars) && !fvs.empty?
         compile_function(def_node, name)
       end
 
@@ -356,6 +388,7 @@ module Citrine
       old_nexts = @next_scopes
       old_inl_rets = @inline_return_scopes
       old_yields = @yield_contexts
+      old_withs = @with_scopes
       old_unwinds = @unwind_stack
       old_boxed = @boxed_vars
       old_alloc_boxes = @allocated_boxes
@@ -363,6 +396,7 @@ module Citrine
       @next_scopes = [] of NextScope
       @inline_return_scopes = [] of BreakScope
       @yield_contexts = [] of YieldContext
+      @with_scopes = [] of WithScopeEntry
       @unwind_stack = [] of UnwindEntry
       @boxed_vars = Set(String).new
       @allocated_boxes = Set(String).new
@@ -371,6 +405,10 @@ module Citrine
 
       cand_locals = Set(String).new(@current_method_arg_names)
       scan_boxed_locals(node.body, cand_locals, @boxed_vars)
+
+      if (ds_p = node.double_splat) && !ds_p.name.empty?
+        @var_types[ds_p.name] = "NamedTuple"
+      end
 
       node.args.each do |arg|
         if r = arg.restriction
@@ -427,6 +465,7 @@ module Citrine
       @next_scopes = old_nexts
       @inline_return_scopes = old_inl_rets
       @yield_contexts = old_yields
+      @with_scopes = old_withs
       @unwind_stack = old_unwinds
       @boxed_vars = old_boxed
       @allocated_boxes = old_alloc_boxes

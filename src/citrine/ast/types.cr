@@ -114,6 +114,7 @@ module Citrine
     UploadTextureRaw         =  56
     UpdateTextureRaw         =  57
     TextureQuery             =  58
+    EyeToyCapture            =  59
     SetDebugOverlay          =  60
     StrBufBegin              =  61
     StrBufAppendStr          =  62
@@ -172,6 +173,7 @@ module Citrine
     BlockWriteSectors        = 116
     Fat32Format              = 117
     Fat32FreeSpaceKB         = 118
+    EyeToyControl            = 119
     ArrayNew                 = 120
     ArrayGet                 = 121
     ArraySet                 = 122

@@ -639,6 +639,7 @@ module Citrine
     getter scanned_macro_files : Set(String)
     getter inherited_hooks : Hash(String, Crystal::Macro)
     getter included_hooks : Hash(String, Crystal::Macro)
+    getter extended_hooks : Hash(String, Crystal::Macro)
     getter top_finished_hooks : Array(Crystal::Macro)
     getter constant_arrays : Hash(String, Crystal::ArrayLiteral)
     getter constant_literals : Hash(String, Crystal::ASTNode)
@@ -665,6 +666,7 @@ module Citrine
       @scanned_macro_files = scanned_macro_files || Set(String).new
       @inherited_hooks = {} of String => Crystal::Macro
       @included_hooks = {} of String => Crystal::Macro
+      @extended_hooks = {} of String => Crystal::Macro
       @top_finished_hooks = [] of Crystal::Macro
       @constant_arrays = {} of String => Crystal::ArrayLiteral
       @constant_literals = {} of String => Crystal::ASTNode
@@ -740,9 +742,15 @@ module Citrine
           elsif child.is_a?(Crystal::Include)
             expanded_exprs << child
             run_included_hook_for(child.name.to_s.gsub(/^::/, ""), child, expanded_exprs)
+          elsif child.is_a?(Crystal::Extend)
+            expanded_exprs << child
+            run_extended_hook_for(child.name.to_s.gsub(/^::/, ""), child, expanded_exprs)
           elsif child.is_a?(Crystal::Call) && child.obj.nil? && child.name == "include" && child.args.size == 1
             expanded_exprs << child
             run_included_hook_for(child.args[0].to_s.gsub(/^::/, ""), child, expanded_exprs)
+          elsif child.is_a?(Crystal::Call) && child.obj.nil? && child.name == "extend" && child.args.size == 1
+            expanded_exprs << child
+            run_extended_hook_for(child.args[0].to_s.gsub(/^::/, ""), child, expanded_exprs)
           elsif child.is_a?(Crystal::Call) && is_macro_call?(child)
             expanded = expand_call(child)
             if expanded.same?(child)
@@ -962,12 +970,17 @@ module Citrine
     end
 
     private def register_macro_node(child : Crystal::Macro) : Crystal::ASTNode
-      if child.name == "inherited" && (ct = @current_type)
+      if child.name == "method_missing" && (@current_type || @current_module_name)
+        return child
+      elsif child.name == "inherited" && (ct = @current_type)
         @inherited_hooks[ct.name] = child
         @inherited_hooks[ct.name.split("::").last] = child
       elsif child.name == "included" && (cm = @current_module_name)
         @included_hooks[cm] = child
         @included_hooks[cm.split("::").last] = child
+      elsif child.name == "extended" && (cm = @current_module_name)
+        @extended_hooks[cm] = child
+        @extended_hooks[cm.split("::").last] = child
       elsif child.name == "finished"
         if ct = @current_type
           ct.finished_hooks << child
@@ -981,6 +994,78 @@ module Citrine
         end
       end
       Crystal::Nop.new
+    end
+
+    private def run_extended_hook_for(mod_n : String, site : Crystal::ASTNode, out_exprs : Array(Crystal::ASTNode)) : Nil
+      if hook = (@extended_hooks[mod_n]? || @extended_hooks[mod_n.split("::").last]?)
+        h_scope = make_default_scope
+        if ct = @current_type
+          h_scope["@type"] = MacroValue.type_val(ct)
+        end
+        hook_src = String.build { |io| dump_macro_body(hook.body, h_scope, io) }
+        hook_ast = expand_node(parse_macro_generated_code(hook_src, "#{mod_n}::extended", site))
+        if hook_ast.is_a?(Crystal::Expressions)
+          hook_ast.expressions.each do |he|
+            register_generated_member_on_current_type(he)
+            out_exprs << he
+          end
+        else
+          register_generated_member_on_current_type(hook_ast)
+          out_exprs << hook_ast
+        end
+      end
+      nil
+    end
+
+    private class HygienicVarRestorer < Crystal::Transformer
+      def initialize(@var_names : Set(String))
+      end
+
+      def transform(node : Crystal::Call) : Crystal::ASTNode
+        if node.obj.nil? && node.args.empty? && node.named_args.nil? && node.block.nil? && node.block_arg.nil? &&
+           (@var_names.includes?(node.name) || node.name.starts_with?("__mm_arg_"))
+          return Crystal::Var.new(node.name)
+        end
+        super
+      end
+    end
+
+    def self.expand_method_missing_ast(
+      macro_node : Crystal::Macro,
+      call_node : Crystal::Call,
+      filename : String? = nil,
+      known_locals : Iterable(String)? = nil,
+    ) : Crystal::ASTNode
+      exp = MacroExpander.new(filename)
+      local_set = Set(String).new
+      known_locals.try(&.each { |ln| local_set << ln })
+      call_node.args.each do |ca|
+        if ca.is_a?(Crystal::Var)
+          local_set << ca.name
+        end
+      end
+      res = exp.expand_method_missing_call(macro_node, call_node)
+      local_set.empty? ? res : res.transform(HygienicVarRestorer.new(local_set))
+    end
+
+    def expand_method_missing_call(
+      macro_node : Crystal::Macro,
+      call_node : Crystal::Call,
+    ) : Crystal::ASTNode
+      scope = make_default_scope
+      param_name = macro_node.args.first?.try(&.name) || "call"
+      clean_call = Crystal::Call.new(
+        nil,
+        call_node.name,
+        call_node.args,
+        block: call_node.block,
+        block_arg: call_node.block_arg,
+        named_args: call_node.named_args
+      )
+      scope[param_name] = MacroValue.from_ast(clean_call)
+      src = String.build { |io| dump_macro_body(macro_node.body, scope, io) }
+      parsed = parse_macro_generated_code(src, "method_missing(#{call_node.name})", call_node)
+      expand(parsed)
     end
 
     private def run_included_hook_for(mod_n : String, site : Crystal::ASTNode, out_exprs : Array(Crystal::ASTNode)) : Nil
@@ -1256,6 +1341,8 @@ module Citrine
       is_citrine_bake_macro = (call.obj.nil? || call.obj.to_s == "Citrine") && [
         "bake",
         "bake_asset",
+        "bake_file",
+        "embed_file",
         "bake_texture",
         "bake_model",
         "bake_mesh",
@@ -1273,8 +1360,16 @@ module Citrine
         "run_tool",
       ].includes?(call.name)
 
+      is_citrine_block_dsl = (call.obj.nil? || call.obj.to_s == "Citrine") && !call.block.nil? && [
+        "overlay",
+        "overlays",
+        "native_descriptor!",
+        "native_descriptor",
+      ].includes?(call.name)
+
       is_citrine_bake_macro ||
-        (call.obj.nil? && (call.name == "record" || call.name == "fsm" || call.name == "fsm!" || call.name == "citrine_ecs" || call.name == "citrine_ecs!")) ||
+        is_citrine_block_dsl ||
+        (call.obj.nil? && ["record", "def_equals", "def_equals_and_hash", "fsm", "fsm!", "citrine_ecs", "citrine_ecs!"].includes?(call.name)) ||
         (call.obj.nil? && @macros.has_key?(call.name))
     end
 
@@ -1282,11 +1377,13 @@ module Citrine
       case call.name
       when "record"
         expand_record(call)
+      when "def_equals", "def_equals_and_hash"
+        expand_def_equals(call, with_hash: call.name == "def_equals_and_hash")
       when "citrine_ecs!", "citrine_ecs"
         expand_ecs(call)
       when "fsm!", "fsm"
         expand_fsm(call)
-      when "bake", "bake_asset"
+      when "bake", "bake_asset", "bake_file", "embed_file"
         expand_bake(call)
       when "bake_texture"
         expand_bake_texture(call)
@@ -1310,6 +1407,12 @@ module Citrine
         expand_disc_layout(call)
       when "export_overlay"
         expand_export_overlay(call)
+      when "overlay"
+        expand_overlay_dsl(call)
+      when "overlays"
+        expand_overlays_dsl(call)
+      when "native_descriptor!", "native_descriptor"
+        expand_native_descriptor(call)
       when "zone_id"
         expand_zone_id(call)
       when "bake_spu2_sound"
@@ -1355,7 +1458,7 @@ module Citrine
           collect_macros_from_ast(b, origin_file)
         end
       when Crystal::Macro
-        if node.name != "inherited" && node.name != "included" && node.name != "finished"
+        if !["inherited", "included", "extended", "finished", "method_missing"].includes?(node.name)
           @macros[node.name] = node
           @macro_origins[node.name] = origin_file
         end
@@ -2163,7 +2266,39 @@ module Citrine
       when "strip"
         return wrap_text.call(s.strip) if call.args.empty?
       when "chomp"
+        if call.args.size == 1
+          suf = eval_macro_node(call.args[0], scope).to_raw_s
+          return wrap_text.call(s.chomp(suf))
+        end
         return wrap_text.call(s.chomp) if call.args.empty?
+      when "rchop"
+        return wrap_text.call(s.rchop) if call.args.empty?
+      when "lchop"
+        return wrap_text.call(s.lchop) if call.args.empty?
+      when "[]", "[]?"
+        if call.args.size == 1
+          a0 = call.args[0]
+          if a0.is_a?(Crystal::RangeLiteral)
+            b_i = eval_macro_node(a0.from, scope).to_i64?(@constant_literals).try(&.to_i) || 0
+            e_i = eval_macro_node(a0.to, scope).to_i64?(@constant_literals).try(&.to_i) || (s.size - 1)
+            rng = a0.exclusive? ? (b_i...e_i) : (b_i..e_i)
+            sliced = s[rng]?
+            return sliced ? wrap_text.call(sliced) : (mname == "[]?" ? MacroValue.nil_val : wrap_text.call(""))
+          elsif idx64 = eval_macro_node(a0, scope).to_i64?(@constant_literals)
+            idx_i = idx64.to_i
+            idx_i += s.size if idx_i < 0
+            if idx_i >= 0 && idx_i < s.size
+              return wrap_text.call(s[idx_i].to_s)
+            else
+              return mname == "[]?" ? MacroValue.nil_val : wrap_text.call("")
+            end
+          end
+        elsif call.args.size == 2
+          st_i = eval_macro_node(call.args[0], scope).to_i64?(@constant_literals).try(&.to_i) || 0
+          cn_i = eval_macro_node(call.args[1], scope).to_i64?(@constant_literals).try(&.to_i) || 0
+          sliced2 = s[st_i, cn_i]?
+          return sliced2 ? wrap_text.call(sliced2) : (mname == "[]?" ? MacroValue.nil_val : wrap_text.call(""))
+        end
       when "size", "bytesize", "length"
         return MacroValue.int_val(s.size.to_i64) if call.args.empty?
       when "empty?"
@@ -2463,14 +2598,61 @@ module Citrine
       File.expand_path(rel_path, base_dir)
     end
 
+    private def expand_def_equals(call : Crystal::Call, with_hash : Bool = false) : Crystal::ASTNode
+      fields = call.args.map do |a|
+        s = a.to_s.strip
+        s.starts_with?("@") ? s[1..-1] : s.lchop(':')
+      end
+      t_restrict = @current_type.try(&.name)
+      code = String.build do |io|
+        if tr = t_restrict
+          io << "def ==(other : " << tr << ") : Bool\n"
+        else
+          io << "def ==(other) : Bool\n"
+        end
+        if fields.empty?
+          io << "  true\n"
+        else
+          conds = fields.map { |f| "@#{f} == other.@#{f}" }.join(" && ")
+          io << "  " << conds << "\n"
+        end
+        io << "end\n"
+        if with_hash
+          io << "def hash : Int32\n"
+          if fields.empty?
+            io << "  0\n"
+          else
+            h_terms = fields.map_with_index { |f, idx| "(@#{f}.to_s.bytesize * #{31 + idx * 17})" }.join(" ^ ")
+            io << "  " << h_terms << "\n"
+          end
+          io << "end\n"
+        end
+      end
+      parse_macro_generated_code(code, call.name, call)
+    end
+
     private def expand_bake(call : Crystal::Call) : Crystal::ASTNode
       return Crystal::StringLiteral.new("") if call.args.empty?
       arg0 = call.args[0]
-      src_rel = arg0.is_a?(Crystal::StringLiteral) ? arg0.value : arg0.to_s
+      src_rel = arg0.is_a?(Crystal::StringLiteral) ? arg0.value : extract_macro_str(arg0)
       target_rel = (call.args.size > 1 && call.args[1].is_a?(Crystal::StringLiteral)) ? call.args[1].as(Crystal::StringLiteral).value : nil
+      is_loose = false
+      call.named_args.try(&.each do |na|
+        case na.name
+        when "as", "target"
+          target_rel = extract_macro_str(na.value)
+        when "loose"
+          is_loose = (na.value.to_s == "true")
+        end
+      end)
 
       full_src = resolve_asset_path(src_rel)
-      asset = Citrine::ISO::DiscManifest.current.add_file(full_src, target_rel)
+      meta = {} of String => String
+      meta["loose"] = "true" if is_loose
+      asset = Citrine::ISO::DiscManifest.current.add_file(full_src, target_rel, meta)
+      if is_loose
+        Citrine::ISO::DiscManifest.current.add_loose_pattern(asset.target_name)
+      end
       Crystal::StringLiteral.new(asset.target_name)
     end
 
@@ -3022,6 +3204,636 @@ module Citrine
              end
 
       parse_macro_generated_code(code, "Citrine.export_overlay", call)
+    end
+
+    # Rewrites references/assignments to `overlay do ... end` hoisted state variables and helper defs
+    # onto a hygienic `.ovl_bss` module (`CitrineOverlayDslHost_<id>`).
+    private class OverlayStateRewriter < Crystal::Transformer
+      def initialize(
+        @host_mod_name : String,
+        @state_vars : Set(String),
+        @helper_defs : Set(String),
+        shadowed : Set(String) = Set(String).new,
+        @in_hook_body : Bool = true,
+      )
+        @shadowed = shadowed.dup
+      end
+
+      def transform(node : Crystal::Var) : Crystal::ASTNode
+        if @state_vars.includes?(node.name) && !@shadowed.includes?(node.name)
+          Crystal::ClassVar.new("@@#{node.name}")
+        else
+          node
+        end
+      end
+
+      def transform(node : Crystal::InstanceVar) : Crystal::ASTNode
+        clean = node.name.lstrip('@')
+        if @state_vars.includes?(clean)
+          Crystal::ClassVar.new("@@#{clean}")
+        else
+          node
+        end
+      end
+
+      def transform(node : Crystal::Call) : Crystal::ASTNode
+        has_named = !(node.named_args.nil? || node.named_args.not_nil!.empty?)
+        if (node.obj.nil? || node.obj.is_a?(Crystal::Self)) && node.args.empty? && node.block.nil? && node.block_arg.nil? && !has_named &&
+           @state_vars.includes?(node.name) && (node.obj.is_a?(Crystal::Self) || !@shadowed.includes?(node.name))
+          return Crystal::ClassVar.new("@@#{node.name}")
+        end
+        if node.obj.is_a?(Crystal::Self) && node.name.ends_with?("=") && node.args.size == 1 && node.block.nil? && !has_named
+          base_n = node.name[0...-1]
+          if @state_vars.includes?(base_n)
+            rhs = node.args[0].transform(self)
+            return Crystal::Assign.new(Crystal::ClassVar.new("@@#{base_n}"), rhs)
+          end
+        end
+
+        if obj = node.obj
+          node.obj = obj.transform(self)
+        end
+        node.args = node.args.map { |a| a.transform(self).as(Crystal::ASTNode) }
+        node.named_args.try(&.each { |na| na.value = na.value.transform(self) })
+        if ba = node.block_arg
+          node.block_arg = ba.transform(self)
+        end
+        if blk = node.block
+          node.block = blk.transform(self).as(Crystal::Block)
+        end
+
+        if node.obj.nil? && @helper_defs.includes?(node.name) && !@shadowed.includes?(node.name)
+          node.obj = Crystal::Path.new([@host_mod_name])
+        end
+        node
+      end
+
+      def transform(node : Crystal::Block) : Crystal::ASTNode
+        old_sh = @shadowed.dup
+        node.args.each { |a| @shadowed << a.name unless a.name.empty? }
+        node.body = node.body.transform(self)
+        @shadowed = old_sh
+        node
+      end
+
+      def transform(node : Crystal::ProcLiteral) : Crystal::ASTNode
+        old_sh = @shadowed.dup
+        old_hk = @in_hook_body
+        @in_hook_body = false
+        node.def.args.each { |a| @shadowed << a.name unless a.name.empty? }
+        if b = node.def.body
+          node.def.body = b.transform(self)
+        end
+        @shadowed = old_sh
+        @in_hook_body = old_hk
+        node
+      end
+
+      def transform(node : Crystal::Return) : Crystal::ASTNode
+        node = super.as(Crystal::Return)
+        if @in_hook_body && node.exp.nil?
+          Crystal::Return.new(Crystal::NumberLiteral.new(1))
+        else
+          node
+        end
+      end
+
+      def transform(node : Crystal::ClassDef) : Crystal::ASTNode
+        node
+      end
+
+      def transform(node : Crystal::ModuleDef) : Crystal::ASTNode
+        node
+      end
+    end
+
+    private def collect_overlay_ivars(node : Crystal::ASTNode?, out_names : Set(String)) : Nil
+      return unless node
+      case node
+      when Crystal::InstanceVar
+        clean = node.name.lstrip('@')
+        out_names << clean unless clean.empty?
+      when Crystal::ClassDef, Crystal::ModuleDef
+        # Do not steal @ivars belonging to nested classes/structs/modules
+      when Crystal::Expressions
+        node.expressions.each { |e| collect_overlay_ivars(e, out_names) }
+      when Crystal::Assign
+        collect_overlay_ivars(node.target, out_names)
+        collect_overlay_ivars(node.value, out_names)
+      when Crystal::OpAssign
+        collect_overlay_ivars(node.target, out_names)
+        collect_overlay_ivars(node.value, out_names)
+      when Crystal::TypeDeclaration
+        collect_overlay_ivars(node.var, out_names)
+        collect_overlay_ivars(node.value, out_names)
+      when Crystal::If
+        collect_overlay_ivars(node.cond, out_names)
+        collect_overlay_ivars(node.then, out_names)
+        collect_overlay_ivars(node.else, out_names)
+      when Crystal::Unless
+        collect_overlay_ivars(node.cond, out_names)
+        collect_overlay_ivars(node.then, out_names)
+        collect_overlay_ivars(node.else, out_names)
+      when Crystal::While
+        collect_overlay_ivars(node.cond, out_names)
+        collect_overlay_ivars(node.body, out_names)
+      when Crystal::Until
+        collect_overlay_ivars(node.cond, out_names)
+        collect_overlay_ivars(node.body, out_names)
+      when Crystal::Call
+        collect_overlay_ivars(node.obj, out_names)
+        node.args.each { |a| collect_overlay_ivars(a, out_names) }
+        node.named_args.try(&.each { |na| collect_overlay_ivars(na.value, out_names) })
+        if blk = node.block
+          collect_overlay_ivars(blk.body, out_names)
+        end
+      when Crystal::And, Crystal::Or
+        collect_overlay_ivars(node.left, out_names)
+        collect_overlay_ivars(node.right, out_names)
+      when Crystal::Not
+        collect_overlay_ivars(node.exp, out_names)
+      when Crystal::StringInterpolation
+        node.expressions.each { |e| collect_overlay_ivars(e, out_names) }
+      when Crystal::Def
+        collect_overlay_ivars(node.body, out_names)
+      when Crystal::Case
+        collect_overlay_ivars(node.cond, out_names)
+        node.whens.each { |w| collect_overlay_ivars(w.body, out_names) }
+        collect_overlay_ivars(node.else, out_names)
+      when Crystal::ExceptionHandler
+        collect_overlay_ivars(node.body, out_names)
+        node.rescues.try(&.each { |r| collect_overlay_ivars(r.body, out_names) })
+        collect_overlay_ivars(node.else, out_names)
+        collect_overlay_ivars(node.ensure, out_names)
+      end
+      nil
+    end
+
+    # Declarative block-based COV1 dynamic code overlay lifecycle DSL:
+    #
+    #   overlay do
+    #     world : MyWorld? = nil
+    #     init { |seed| world = MyWorld.new(seed) }
+    #     step { world.try(&.step_frame) }
+    #     draw { world.try(&.draw) }
+    #     shutdown { world.try(&.free); world = nil }
+    #   end
+    private def expand_overlay_dsl(call : Crystal::Call) : Crystal::ASTNode
+      blk = call.block
+      peeled_state_arg : String? = nil
+      if blk.nil? && call.args.size == 1 && (ic = call.args[0]).is_a?(Crystal::Call) && (iblk = ic.block)
+        blk = iblk
+        peeled_state_arg = ic.obj ? "#{ic.obj}::#{ic.name}" : ic.name
+      end
+      return call unless blk
+
+      @@hygiene_counter += 1
+      host_mod_name = "CitrineOverlayDslHost_#{@@hygiene_counter}"
+      state_type_str = if psa = peeled_state_arg
+                         (psa.empty? || psa == "nil" || psa == "Nil") ? nil : psa
+                       elsif !call.args.empty?
+                         st = call.args[0].to_s.strip
+                         (st.empty? || st == "nil" || st == "Nil") ? nil : st
+                       else
+                         nil
+                       end
+      init_abi_type_str = state_type_str || "UInt32"
+      init_type_node = Crystal::Parser.parse(init_abi_type_str)
+
+      raw_body = blk.body
+      stmts = raw_body.is_a?(Crystal::Expressions) ? raw_body.expressions : [raw_body]
+
+      state_vars = Set(String).new
+      helper_defs = Set(String).new
+      hoisted_types = [] of Crystal::ASTNode
+      mod_decls = [] of Crystal::ASTNode
+      extra_init_stmts = [] of Crystal::ASTNode
+      raw_helpers = [] of Crystal::Def
+      init_blocks = [] of Crystal::Block
+      step_blocks = [] of Crystal::Block
+      draw_blocks = [] of Crystal::Block
+      shutdown_blocks = [] of Crystal::Block
+
+      stmts.each do |stmt|
+        if stmt.is_a?(Crystal::Call) && stmt.obj.nil? && (hblk = stmt.block) &&
+           ["init", "enter", "step", "update", "draw", "render", "shutdown", "unload", "exit"].includes?(stmt.name)
+          case stmt.name
+          when "init", "enter"
+            init_blocks << hblk
+          when "step", "update"
+            step_blocks << hblk
+          when "draw", "render"
+            draw_blocks << hblk
+          when "shutdown", "unload", "exit"
+            shutdown_blocks << hblk
+          end
+        elsif stmt.is_a?(Crystal::TypeDeclaration)
+          vname = stmt.var.to_s.lstrip('@')
+          state_vars << vname
+          t_str = stmt.declared_type.to_s
+          def_val = if dv = stmt.value
+                      dv.clone
+                    elsif t_str.ends_with?("?") || t_str.includes?("Nil")
+                      Crystal::NilLiteral.new
+                    else
+                      nil
+                    end
+          mod_decls << Crystal::TypeDeclaration.new(
+            Crystal::ClassVar.new("@@#{vname}"),
+            stmt.declared_type.clone,
+            def_val
+          )
+        elsif stmt.is_a?(Crystal::Assign)
+          if stmt.target.is_a?(Crystal::Var) || stmt.target.is_a?(Crystal::InstanceVar) || stmt.target.is_a?(Crystal::ClassVar)
+            vname = stmt.target.to_s.lstrip('@')
+            state_vars << vname
+            mod_decls << Crystal::Assign.new(Crystal::ClassVar.new("@@#{vname}"), stmt.value.clone)
+          else
+            mod_decls << stmt.clone
+          end
+        elsif stmt.is_a?(Crystal::Def)
+          helper_defs << stmt.name if stmt.receiver.nil?
+          raw_helpers << stmt
+        elsif stmt.is_a?(Crystal::ClassDef) || stmt.is_a?(Crystal::ModuleDef) ||
+              stmt.is_a?(Crystal::EnumDef) || stmt.is_a?(Crystal::Alias)
+          hoisted_types << stmt.clone
+        elsif !stmt.is_a?(Crystal::Nop)
+          extra_init_stmts << stmt
+        end
+      end
+
+      discovered_ivars = Set(String).new
+      init_blocks.each { |b| collect_overlay_ivars(b.body, discovered_ivars) }
+      step_blocks.each { |b| collect_overlay_ivars(b.body, discovered_ivars) }
+      draw_blocks.each { |b| collect_overlay_ivars(b.body, discovered_ivars) }
+      shutdown_blocks.each { |b| collect_overlay_ivars(b.body, discovered_ivars) }
+      raw_helpers.each { |h| collect_overlay_ivars(h.body, discovered_ivars) }
+      extra_init_stmts.each { |s| collect_overlay_ivars(s, discovered_ivars) }
+
+      discovered_ivars.each do |iv|
+        unless state_vars.includes?(iv)
+          state_vars << iv
+          mod_decls << Crystal::Assign.new(Crystal::ClassVar.new("@@#{iv}"), Crystal::NilLiteral.new)
+        end
+      end
+
+      mod_body_nodes = [] of Crystal::ASTNode
+      mod_body_nodes.concat(mod_decls)
+
+      raw_helpers.each do |hdef|
+        sh = Set(String).new
+        hdef.args.each { |a| sh << a.name.lstrip('@') unless a.name.empty? }
+        rewriter = OverlayStateRewriter.new(host_mod_name, state_vars, helper_defs, sh, in_hook_body: false)
+        new_body = hdef.body.clone.transform(rewriter)
+        mod_body_nodes << Crystal::Def.new(
+          hdef.name,
+          hdef.args.map(&.clone),
+          new_body,
+          receiver: hdef.receiver ? hdef.receiver.not_nil!.clone : Crystal::Self.new,
+          block_arg: hdef.block_arg.try(&.clone),
+          return_type: hdef.return_type.try(&.clone)
+        )
+      end
+
+      # 1. self.init(__ovl_init_arg : UInt32 | StateType) : Int32
+      init_exprs = [] of Crystal::ASTNode
+      init_exprs << Crystal::Assign.new(Crystal::Underscore.new, Crystal::Var.new("__ovl_init_arg"))
+      unless extra_init_stmts.empty?
+        rw_extra = OverlayStateRewriter.new(host_mod_name, state_vars, helper_defs)
+        extra_init_stmts.each { |es| init_exprs << es.clone.transform(rw_extra) }
+      end
+      init_blocks.each do |ib|
+        sh = Set(String).new
+        if (a0 = ib.args.first?) && !a0.name.empty?
+          sh << a0.name
+          init_exprs << Crystal::Assign.new(Crystal::Var.new(a0.name), Crystal::Var.new("__ovl_init_arg"))
+        end
+        rw = OverlayStateRewriter.new(host_mod_name, state_vars, helper_defs, sh)
+        init_exprs << ib.body.clone.transform(rw) unless ib.body.is_a?(Crystal::Nop)
+      end
+      init_exprs << Crystal::NumberLiteral.new(1)
+      mod_body_nodes << Crystal::Def.new(
+        "init",
+        [Crystal::Arg.new("__ovl_init_arg", restriction: init_type_node.clone)],
+        Crystal::Expressions.new(init_exprs),
+        receiver: Crystal::Self.new,
+        return_type: Crystal::Path.new(["Int32"])
+      )
+
+      # 2. self.step : Int32
+      step_exprs = [] of Crystal::ASTNode
+      step_blocks.each do |sb|
+        sh = Set(String).new
+        if (a0 = sb.args.first?) && !a0.name.empty?
+          sh << a0.name
+          step_exprs << Crystal::Assign.new(
+            Crystal::Var.new(a0.name),
+            Crystal::Call.new(Crystal::Path.new(["Citrine"]), "delta_time")
+          )
+        end
+        rw = OverlayStateRewriter.new(host_mod_name, state_vars, helper_defs, sh)
+        step_exprs << sb.body.clone.transform(rw) unless sb.body.is_a?(Crystal::Nop)
+      end
+      step_exprs << Crystal::NumberLiteral.new(1)
+      mod_body_nodes << Crystal::Def.new(
+        "step",
+        [] of Crystal::Arg,
+        Crystal::Expressions.new(step_exprs),
+        receiver: Crystal::Self.new,
+        return_type: Crystal::Path.new(["Int32"])
+      )
+
+      # 3. self.draw : Int32
+      draw_exprs = [] of Crystal::ASTNode
+      draw_blocks.each do |db|
+        rw = OverlayStateRewriter.new(host_mod_name, state_vars, helper_defs)
+        draw_exprs << db.body.clone.transform(rw) unless db.body.is_a?(Crystal::Nop)
+      end
+      draw_exprs << Crystal::NumberLiteral.new(1)
+      mod_body_nodes << Crystal::Def.new(
+        "draw",
+        [] of Crystal::Arg,
+        Crystal::Expressions.new(draw_exprs),
+        receiver: Crystal::Self.new,
+        return_type: Crystal::Path.new(["Int32"])
+      )
+
+      # 4. self.shutdown : Int32
+      shutdown_exprs = [] of Crystal::ASTNode
+      shutdown_blocks.each do |xb|
+        rw = OverlayStateRewriter.new(host_mod_name, state_vars, helper_defs)
+        shutdown_exprs << xb.body.clone.transform(rw) unless xb.body.is_a?(Crystal::Nop)
+      end
+      shutdown_exprs << Crystal::NumberLiteral.new(1)
+      mod_body_nodes << Crystal::Def.new(
+        "shutdown",
+        [] of Crystal::Arg,
+        Crystal::Expressions.new(shutdown_exprs),
+        receiver: Crystal::Self.new,
+        return_type: Crystal::Path.new(["Int32"])
+      )
+
+      host_mod_def = Crystal::ModuleDef.new(
+        Crystal::Path.new([host_mod_name]),
+        Crystal::Expressions.new(mod_body_nodes)
+      )
+
+      host_path = Crystal::Path.new([host_mod_name])
+      ovl_init = Crystal::Def.new(
+        "__ovl_init",
+        [Crystal::Arg.new("__ovl_arg", restriction: init_type_node.clone)],
+        Crystal::Call.new(host_path.clone, "init", [Crystal::Var.new("__ovl_arg").as(Crystal::ASTNode)]),
+        return_type: Crystal::Path.new(["Int32"])
+      )
+      ovl_step = Crystal::Def.new(
+        "__ovl_step",
+        [] of Crystal::Arg,
+        Crystal::Call.new(host_path.clone, "step"),
+        return_type: Crystal::Path.new(["Int32"])
+      )
+      ovl_draw = Crystal::Def.new(
+        "__ovl_draw",
+        [] of Crystal::Arg,
+        Crystal::Call.new(host_path.clone, "draw"),
+        return_type: Crystal::Path.new(["Int32"])
+      )
+      ovl_shutdown = Crystal::Def.new(
+        "__ovl_shutdown",
+        [] of Crystal::Arg,
+        Crystal::Call.new(host_path.clone, "shutdown"),
+        return_type: Crystal::Path.new(["Int32"])
+      )
+
+      out_nodes = [] of Crystal::ASTNode
+      out_nodes.concat(hoisted_types)
+      out_nodes << host_mod_def
+      out_nodes << ovl_init
+      out_nodes << ovl_step
+      out_nodes << ovl_draw
+      out_nodes << ovl_shutdown
+      Crystal::Expressions.new(out_nodes)
+    end
+
+    # Declarative host COV1 overlay table registration DSL:
+    #
+    #   overlays do
+    #     mount "../18_win95_3d_pipes/overlay.cr", as: "OVL/EX04.OVL"
+    #   end
+    private def expand_overlays_dsl(call : Crystal::Call) : Crystal::ASTNode
+      blk = call.block
+      return call unless blk
+
+      next_id = 1
+      call.named_args.try(&.each do |na|
+        if na.name == "start_id"
+          next_id = na.value.to_s.to_i? || 1
+        end
+      end)
+
+      stmts = blk.body.is_a?(Crystal::Expressions) ? blk.body.as(Crystal::Expressions).expressions : [blk.body]
+      emitted = [] of Crystal::ASTNode
+
+      stmts.each do |stmt|
+        next unless stmt.is_a?(Crystal::Call)
+        next unless stmt.name == "mount" || stmt.name == "overlay" || stmt.name == "register"
+        next if stmt.args.empty?
+
+        src_rel = extract_macro_str(stmt.args[0])
+        tgt_rel : String? = stmt.args.size >= 2 ? extract_macro_str(stmt.args[1]) : nil
+        explicit_id : Int32? = nil
+
+        stmt.named_args.try(&.each do |na|
+          case na.name
+          when "as", "target", "disc_path"
+            tgt_rel = extract_macro_str(na.value)
+          when "id"
+            explicit_id = na.value.to_s.to_i?
+          end
+        end)
+
+        oid = explicit_id || next_id
+        next_id = oid + 1
+
+        clean_tgt = if tr = tgt_rel
+                      tr.gsub('\\', '/').lstrip('/')
+                    else
+                      norm = src_rel.gsub('\\', '/')
+                      base_stem = File.basename(norm, ".cr")
+                      stem = if base_stem.downcase == "overlay"
+                               parent = File.basename(File.dirname(norm))
+                               (parent == "." || parent.empty?) ? sprintf("OVL%02d", oid) : parent
+                             else
+                               base_stem
+                             end
+                      "OVL/#{stem.upcase.gsub(/[^A-Z0-9_]/, "_")[0, 8]}.OVL"
+                    end
+
+        emitted << Crystal::Call.new(
+          Crystal::Path.new(["Citrine"]),
+          "register_overlay",
+          [
+            Crystal::NumberLiteral.new(oid),
+            Crystal::StringLiteral.new(clean_tgt),
+            Crystal::StringLiteral.new(src_rel),
+          ] of Crystal::ASTNode
+        )
+      end
+
+      emitted << Crystal::NilLiteral.new if emitted.empty?
+      Crystal::Expressions.new(emitted)
+    end
+
+    # Generates a typed zero-overhead hardware C-ABI descriptor wrapper around a 16B-aligned `Pointer(UInt32)`:
+    #
+    #   native_descriptor! ParticleDescriptor3D, words: 12 do
+    #     i32 :active_count, slot: 0
+    #     ptr :px, Float32, slot: 1
+    #     f32 :attractor_x, slot: 10
+    #   end
+    private def expand_native_descriptor(call : Crystal::Call) : Crystal::ASTNode
+      blk = call.block
+      return call if call.args.empty? || blk.nil?
+
+      type_name = call.args[0].to_s.strip
+      words = 8
+      if call.args.size >= 2
+        words = call.args[1].to_s.to_i? || 8
+      end
+      call.named_args.try(&.each do |na|
+        if na.name == "words" || na.name == "size"
+          words = na.value.to_s.to_i? || words
+        end
+      end)
+      words = 1 if words < 1
+
+      stmts = blk.body.is_a?(Crystal::Expressions) ? blk.body.as(Crystal::Expressions).expressions : [blk.body]
+      next_slot = 0
+
+      code = String.build do |io|
+        io << "class " << type_name << "\n"
+        io << "  WORDS = " << words << "\n"
+        io << "  getter raw : Pointer(UInt32)\n"
+        io << "  @freed : Bool\n\n"
+        io << "  def initialize\n"
+        io << "    @raw = Pointer(UInt32).malloc(" << words << ", 0_u32)\n"
+        io << "    @freed = false\n"
+        io << "  end\n\n"
+        io << "  def self.wrap(ptr : Pointer(UInt32)) : " << type_name << "\n"
+        io << "    inst = " << type_name << ".new\n"
+        io << "    inst.raw.free\n"
+        io << "    inst.set_external_raw!(ptr)\n"
+        io << "    inst\n"
+        io << "  end\n\n"
+        io << "  def set_external_raw!(ptr : Pointer(UInt32)) : Nil\n"
+        io << "    @raw = ptr\n"
+        io << "    @freed = true\n"
+        io << "    nil\n"
+        io << "  end\n\n"
+        io << "  def [](idx : Int32) : UInt32\n"
+        io << "    @raw[idx]\n"
+        io << "  end\n\n"
+        io << "  def []=(idx : Int32, val : UInt32 | Int32) : UInt32\n"
+        io << "    u = val.to_u32!\n"
+        io << "    @raw[idx] = u\n"
+        io << "    u\n"
+        io << "  end\n\n"
+        io << "  def address : UInt64\n"
+        io << "    @raw.address\n"
+        io << "  end\n\n"
+        io << "  def to_unsafe : Pointer(UInt32)\n"
+        io << "    @raw\n"
+        io << "  end\n\n"
+        io << "  def free : Nil\n"
+        io << "    return if @freed\n"
+        io << "    @freed = true\n"
+        io << "    @raw.free\n"
+        io << "    nil\n"
+        io << "  end\n"
+
+        stmts.each do |stmt|
+          if stmt.is_a?(Crystal::Call) && stmt.obj.nil? &&
+             ["u32", "i32", "f32", "bool", "ptr", "flags"].includes?(stmt.name) && !stmt.args.empty?
+            fname = extract_macro_str(stmt.args[0])
+            slot_idx = next_slot
+            stmt.named_args.try(&.each do |na|
+              if na.name == "slot" || na.name == "at"
+                slot_idx = na.value.to_s.to_i? || slot_idx
+              end
+            end)
+            next_slot = slot_idx + 1
+
+            case stmt.name
+            when "u32"
+              io << "\n  def " << fname << " : UInt32\n"
+              io << "    @raw[" << slot_idx << "]\n"
+              io << "  end\n"
+              io << "  def " << fname << "=(val : UInt32 | Int32) : UInt32\n"
+              io << "    u = val.to_u32!\n"
+              io << "    @raw[" << slot_idx << "] = u\n"
+              io << "    u\n"
+              io << "  end\n"
+            when "i32"
+              io << "\n  def " << fname << " : Int32\n"
+              io << "    @raw[" << slot_idx << "].to_i32!\n"
+              io << "  end\n"
+              io << "  def " << fname << "=(val : Int32 | UInt32) : Int32\n"
+              io << "    @raw[" << slot_idx << "] = val.to_u32!\n"
+              io << "    val.to_i32!\n"
+              io << "  end\n"
+            when "bool"
+              io << "\n  def " << fname << " : Bool\n"
+              io << "    @raw[" << slot_idx << "] != 0_u32\n"
+              io << "  end\n"
+              io << "  def " << fname << "=(val : Bool) : Bool\n"
+              io << "    @raw[" << slot_idx << "] = val ? 1_u32 : 0_u32\n"
+              io << "    val\n"
+              io << "  end\n"
+            when "f32"
+              io << "\n  def " << fname << " : Float32\n"
+              io << "    Pointer(Float32).new(@raw.address)[" << slot_idx << "]\n"
+              io << "  end\n"
+              io << "  def " << fname << "=(val : Float32) : Float32\n"
+              io << "    Pointer(Float32).new(@raw.address)[" << slot_idx << "] = val\n"
+              io << "    val\n"
+              io << "  end\n"
+            when "ptr"
+              elem_t = stmt.args.size >= 2 ? stmt.args[1].to_s.strip : nil
+              ptr_t = elem_t ? "Pointer(#{elem_t})" : "Pointer(UInt32)"
+              param_t = elem_t ? "Pointer(#{elem_t})" : "Pointer"
+              io << "\n  def " << fname << " : " << ptr_t << "\n"
+              io << "    " << ptr_t << ".new(@raw[" << slot_idx << "].to_u64)\n"
+              io << "  end\n"
+              io << "  def " << fname << "=(p : " << param_t << ") : Nil\n"
+              io << "    @raw[" << slot_idx << "] = (p.address & 0xFFFFFFFF_u32).to_u32\n"
+              io << "    nil\n"
+              io << "  end\n"
+              io << "  def " << fname << "_address : UInt32\n"
+              io << "    @raw[" << slot_idx << "]\n"
+              io << "  end\n"
+            when "flags"
+              enum_t = stmt.args.size >= 2 ? stmt.args[1].to_s.strip : "UInt32"
+              io << "\n  def " << fname << " : " << enum_t << "\n"
+              io << "    " << enum_t << ".new(@raw[" << slot_idx << "])\n"
+              io << "  end\n"
+              io << "  def " << fname << "=(val : " << enum_t << ") : UInt32\n"
+              io << "    u = val.value.to_u32!\n"
+              io << "    @raw[" << slot_idx << "] = u\n"
+              io << "    u\n"
+              io << "  end\n"
+              io << "  def " << fname << "=(val : UInt32 | Int32) : UInt32\n"
+              io << "    u = val.to_u32!\n"
+              io << "    @raw[" << slot_idx << "] = u\n"
+              io << "    u\n"
+              io << "  end\n"
+            end
+          elsif !stmt.is_a?(Crystal::Nop)
+            io << "\n  " << stmt.to_s << "\n"
+          end
+        end
+        io << "end\n"
+      end
+
+      parse_macro_generated_code(code, "native_descriptor!(#{type_name})", call)
     end
 
     private def expand_bake_pack(call : Crystal::Call) : Crystal::ASTNode

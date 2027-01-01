@@ -361,6 +361,14 @@ module Citrine
         @peripheral_config.usb2_hid_subtype = port2_subtype
       end
 
+      def with_usb_eyetoy(port : Int32 = 1, subtype : Int32 = 0)
+        if port == 2
+          @peripheral_config.usb2_eyetoy_subtype = subtype
+        else
+          @peripheral_config.usb1_eyetoy_subtype = subtype
+        end
+      end
+
       def add_iso_file(filename : String, content : Bytes | String)
         @custom_iso_files[filename] = content.is_a?(String) ? content.to_slice : content
       end
@@ -539,7 +547,7 @@ module Citrine
         ISO::DiscManifest.current.data_files.each do |asset|
           tname = asset.target_name
           spath = asset.source_path
-          @pack_extra = true if tname.includes?('/') && asset.metadata["loose"]? != "true"
+          @pack_extra = true if asset.metadata["loose"]? != "true"
           if File.exists?(spath) && !extra_files.has_key?(tname)
             extra_file_paths[tname] ||= spath
           end

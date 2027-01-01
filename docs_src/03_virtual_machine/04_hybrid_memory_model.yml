@@ -11,7 +11,7 @@ overview: |
   game engines:
   
   1. **Tier 1: Per-Frame Scratch Pool (256 KB ring buffer)**: All short-lived strings, interpolations, and math temporaries. Rewound at V-Blank in O(1) time with zero leaks.
-  2. **Tier 2: VM Context Arenas (2–8 MB)**: Bound to scene or game state lifecycles (`make_vm_context(:scene)`). The entire arena is cleared in O(1) upon state transitions.
+  2. **Tier 2: Scoped Temporary & Context Arenas (2–8 MB)**: Bound to scoped blocks or scene lifecycles (`arena do ... end` / `Citrine.arena(:scene)`). The entire arena is cleared in O(1) upon block or state exit.
   3. **Tier 3: Explicit Pointer Deallocation (`Pointer.malloc` / `ptr.free`)**: For long-lived textures, meshes, sound samples, and heavy buffers where lifecycles are deterministic. Recycles blocks via free-lists and detects use-after-free.
   4. **Tier 4: Idle V-Blank Mark-Sweep**: Optional safety net executing strictly during the 4–8 ms of idle CPU time while waiting for GS VSync. Cleans up long-lived cyclic objects with zero frame drops.
 related_sources:
@@ -53,31 +53,30 @@ sections:
         end
         ```
   - id: tier_2_context_arenas
-    title: "Tier 2: VM Context Arenas (make_vm_context)"
-    summary: State-bound memory pools for menus, levels, and scenes.
+    title: "Tier 2: Scoped Memory Arenas (arena do ... end)"
+    summary: State-bound and block-scoped memory pools for menus, levels, telemetry, and scenes.
     content: |
-      Gameplay assets have lifecycles tied directly to game states. For example, all UI elements, level entities,
-      and dialogue trees created during `:title_screen` are obsolete when entering `:gameplay`.
+      Gameplay assets and background fiber passes often allocate temporary collections or formatted strings tied to a
+      bounded scope. For example, all UI elements, level entities, and dialogue trees created during `:title_screen`
+      are obsolete when entering `:gameplay`.
       
-      Citrine ties allocations to the active VM Context:
+      Wrap any scoped work in `arena do ... end` (or `Citrine.arena(:level_1) do ... end`):
       ```crystal
-      Citrine.make_vm_context(:level_1) do
-        # All classes and long-lived collections allocated here
-        # belong to the :level_1 context arena.
+      arena do
+        # Non-escaping objects and collections allocated here are bulk-reclaimed
+        # and heap_top is rewound to the pre-arena watermark on exit!
       end
-      
-      # Exiting context triggers bulk-freeing of all associated memory in O(1) time!
       ```
-      This guarantees zero memory fragmentation across scene transitions.
+      (`Citrine.make_vm_context(:tag)` remains supported as a backwards-compatible alias.)
     examples:
       - |
         ```crystal
-        # Scene transition with bulk arena wipe
-        Citrine.make_vm_context(:pause_menu) do
+        # Scoped temporary arena with bulk O(1) watermark rewind
+        Citrine.arena(:pause_menu) do
           menu_options = ["Resume", "Restart", "Quit"]
           # Render menu...
         end
-        # menu_options and UI widgets are completely wiped in O(1) upon exit
+        # menu_options and temporary widgets are reclaimed immediately upon exit
         ```
   - id: tier_3_explicit_pointers
     title: "Tier 3: Explicit Pointer Deallocation & Safety"

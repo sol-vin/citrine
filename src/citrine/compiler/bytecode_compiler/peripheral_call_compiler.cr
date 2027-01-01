@@ -1023,6 +1023,8 @@ module Citrine
           return compile_peripheral_probe_flag(0x10, dest, allocator, instructions)
         when "mass_storage_connected?"
           return compile_peripheral_probe_flag(0x20, dest, allocator, instructions)
+        when "eyetoy_connected?"
+          return compile_peripheral_probe_flag(0x80, dest, allocator, instructions)
         when "ohci_revision"
           f_reg = emit_int32_const_reg(2, allocator, instructions)
           instructions << Instruction.new(Instruction.call_native_raw(dest, f_reg, NativeId::PeripheralProbe))
@@ -1170,6 +1172,331 @@ module Citrine
           instructions << Instruction.new(Instruction.call_native_raw(dest, f_reg, NativeId::PeripheralProbe))
           allocator.free_temp(f_reg)
           return dest
+        end
+      end
+
+      # =======================================================================
+      # 5b. Sony EyeToy USB Camera & Microphone (`EyeToy` / `Citrine::EyeToy`)
+      # =======================================================================
+      if clean_obj == "EyeToy" || clean_obj == "Citrine::EyeToy"
+        emit_et_ctl = ->(op_code : Int32, a1_reg : UInt8?, a2_reg : UInt8?, out_reg : UInt8) {
+          op_r = emit_int32_const_reg(op_code, allocator, instructions)
+          r1 = a1_reg || emit_int32_const_reg(0, allocator, instructions)
+          r2 = a2_reg || emit_int32_const_reg(0, allocator, instructions)
+          seq_et = allocator.alloc_contiguous(3)
+          instructions << Instruction.encode_abc(Opcode::Move, seq_et, op_r, 0_u8)
+          instructions << Instruction.encode_abc(Opcode::Move, (seq_et + 1).to_u8, r1, 0_u8)
+          instructions << Instruction.encode_abc(Opcode::Move, (seq_et + 2).to_u8, r2, 0_u8)
+          instructions << Instruction.new(Instruction.call_native_raw(out_reg, seq_et, NativeId::EyeToyControl))
+          3.times { |i| allocator.free_temp((seq_et + i).to_u8) }
+          allocator.free_temp(op_r)
+          allocator.free_temp(r1) unless a1_reg
+          allocator.free_temp(r2) unless a2_reg
+        }
+
+        case node.name
+        when "present?", "connected?"
+          raw_p = allocator.alloc_temp
+          emit_et_ctl.call(0, nil, nil, raw_p)
+          z_r = emit_int32_const_reg(0, allocator, instructions)
+          instructions << Instruction.encode_cmp(CompareSubOp::Ne, dest, raw_p, z_r)
+          allocator.free_temp(raw_p)
+          allocator.free_temp(z_r)
+          return dest
+        when "vendor_id"
+          emit_et_ctl.call(10, nil, nil, dest)
+          return dest
+        when "product_id"
+          emit_et_ctl.call(11, nil, nil, dest)
+          return dest
+        when "sensor_id"
+          emit_et_ctl.call(17, nil, nil, dest)
+          return dest
+        when "width"
+          emit_et_ctl.call(12, nil, nil, dest)
+          return dest
+        when "height"
+          emit_et_ctl.call(13, nil, nil, dest)
+          return dest
+        when "frame_seq"
+          emit_et_ctl.call(16, nil, nil, dest)
+          return dest
+        when "led?"
+          raw_l = allocator.alloc_temp
+          emit_et_ctl.call(14, nil, nil, raw_l)
+          z_r = emit_int32_const_reg(0, allocator, instructions)
+          instructions << Instruction.encode_cmp(CompareSubOp::Ne, dest, raw_l, z_r)
+          allocator.free_temp(raw_l)
+          allocator.free_temp(z_r)
+          return dest
+        when "led=", "set_led"
+          if node.args.size == 1
+            on_r = compile_node(node.args[0], allocator, instructions, fn)
+            reg_r = emit_int32_const_reg(0x71, allocator, instructions)
+            rc_r = allocator.alloc_temp
+            emit_et_ctl.call(2, reg_r, on_r, rc_r)
+            z_r = emit_int32_const_reg(0, allocator, instructions)
+            instructions << Instruction.encode_cmp(CompareSubOp::Eq, dest, rc_r, z_r)
+            [on_r, reg_r, rc_r, z_r].each { |r| allocator.free_temp(r) }
+            return dest
+          end
+        when "read_reg"
+          if node.args.size == 1
+            reg_r = compile_node(node.args[0], allocator, instructions, fn)
+            emit_et_ctl.call(1, reg_r, nil, dest)
+            allocator.free_temp(reg_r)
+            return dest
+          end
+        when "write_reg"
+          if node.args.size == 2
+            reg_r = compile_node(node.args[0], allocator, instructions, fn)
+            val_r = compile_node(node.args[1], allocator, instructions, fn)
+            emit_et_ctl.call(2, reg_r, val_r, dest)
+            allocator.free_temp(reg_r)
+            allocator.free_temp(val_r)
+            return dest
+          end
+        when "read_sensor_reg"
+          if node.args.size == 1
+            reg_r = compile_node(node.args[0], allocator, instructions, fn)
+            emit_et_ctl.call(3, reg_r, nil, dest)
+            allocator.free_temp(reg_r)
+            return dest
+          end
+        when "write_sensor_reg"
+          if node.args.size == 2
+            reg_r = compile_node(node.args[0], allocator, instructions, fn)
+            val_r = compile_node(node.args[1], allocator, instructions, fn)
+            emit_et_ctl.call(4, reg_r, val_r, dest)
+            allocator.free_temp(reg_r)
+            allocator.free_temp(val_r)
+            return dest
+          end
+        when "gain", "saturation", "contrast", "brightness"
+          s_reg_num = case node.name
+                      when "gain"       then 0x00
+                      when "saturation" then 0x03
+                      when "contrast"   then 0x05
+                      else                   0x06
+                      end
+          reg_r = emit_int32_const_reg(s_reg_num, allocator, instructions)
+          emit_et_ctl.call(3, reg_r, nil, dest)
+          allocator.free_temp(reg_r)
+          return dest
+        when "gain=", "saturation=", "contrast=", "brightness="
+          if node.args.size == 1
+            s_reg_num = case node.name
+                        when "gain="       then 0x00
+                        when "saturation=" then 0x03
+                        when "contrast="   then 0x05
+                        else                    0x06
+                        end
+            reg_r = emit_int32_const_reg(s_reg_num, allocator, instructions)
+            val_r = compile_node(node.args[0], allocator, instructions, fn)
+            rc_r = allocator.alloc_temp
+            emit_et_ctl.call(4, reg_r, val_r, rc_r)
+            instructions << Instruction.encode_abc(Opcode::Move, dest, val_r, 0_u8)
+            [reg_r, val_r, rc_r].each { |r| allocator.free_temp(r) }
+            return dest
+          end
+        when "mirror?"
+          reg_r = emit_int32_const_reg(0x12, allocator, instructions)
+          coma_r = allocator.alloc_temp
+          emit_et_ctl.call(3, reg_r, nil, coma_r)
+          m_bit = emit_int32_const_reg(0x40, allocator, instructions)
+          and_r = allocator.alloc_temp
+          z_r = emit_int32_const_reg(0, allocator, instructions)
+          instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::And.value, and_r, coma_r, m_bit)
+          instructions << Instruction.encode_cmp(CompareSubOp::Ne, dest, and_r, z_r)
+          [reg_r, coma_r, m_bit, and_r, z_r].each { |r| allocator.free_temp(r) }
+          return dest
+        when "mirror="
+          if node.args.size == 1
+            on_r = compile_node(node.args[0], allocator, instructions, fn)
+            reg_r = emit_int32_const_reg(0x12, allocator, instructions)
+            coma_r = allocator.alloc_temp
+            emit_et_ctl.call(3, reg_r, nil, coma_r)
+            clr_m = emit_int32_const_reg(0xBF, allocator, instructions)
+            instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::And.value, coma_r, coma_r, clr_m)
+            j_off = instructions.size
+            instructions << Instruction.encode_jump_if_false(on_r, 0_i16)
+            set_m = emit_int32_const_reg(0x40, allocator, instructions)
+            instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::Or.value, coma_r, coma_r, set_m)
+            allocator.free_temp(set_m)
+            instructions[j_off] = Instruction.encode_jump_if_false(on_r, (instructions.size - j_off - 1).to_i16)
+            rc_r = allocator.alloc_temp
+            emit_et_ctl.call(4, reg_r, coma_r, rc_r)
+            instructions << Instruction.encode_abc(Opcode::Move, dest, on_r, 0_u8)
+            [on_r, reg_r, coma_r, clr_m, rc_r].each { |r| allocator.free_temp(r) }
+            return dest
+          end
+        when "set_resolution"
+          if node.args.size == 2
+            w_r = compile_node(node.args[0], allocator, instructions, fn)
+            h_r = compile_node(node.args[1], allocator, instructions, fn)
+            sh4 = emit_int32_const_reg(4, allocator, instructions)
+            sh3 = emit_int32_const_reg(3, allocator, instructions)
+            hs_r = allocator.alloc_temp
+            vs_r = allocator.alloc_temp
+            instructions << Instruction.encode_rrr(Opcode::Shift, ShiftSubOp::Srl.value, hs_r, w_r, sh4)
+            instructions << Instruction.encode_rrr(Opcode::Shift, ShiftSubOp::Srl.value, vs_r, h_r, sh3)
+            r10 = emit_int32_const_reg(0x10, allocator, instructions)
+            r11 = emit_int32_const_reg(0x11, allocator, instructions)
+            rc1 = allocator.alloc_temp
+            rc2 = allocator.alloc_temp
+            emit_et_ctl.call(2, r10, hs_r, rc1)
+            emit_et_ctl.call(2, r11, vs_r, rc2)
+            z_r = emit_int32_const_reg(0, allocator, instructions)
+            instructions << Instruction.encode_cmp(CompareSubOp::Eq, dest, rc2, z_r)
+            [w_r, h_r, sh4, sh3, hs_r, vs_r, r10, r11, rc1, rc2, z_r].each { |r| allocator.free_temp(r) }
+            return dest
+          end
+        when "set_format"
+          if node.args.size == 1
+            arg0 = node.args[0]
+            fmt_r = if arg0.is_a?(Crystal::SymbolLiteral) || arg0.is_a?(Crystal::StringLiteral)
+                      s_up = (arg0.is_a?(Crystal::SymbolLiteral) ? arg0.value : arg0.as(Crystal::StringLiteral).value).upcase
+                      emit_int32_const_reg(s_up == "MPEG" ? 0x42 : 0x33, allocator, instructions)
+                    else
+                      compile_node(arg0, allocator, instructions, fn)
+                    end
+            ra0 = emit_int32_const_reg(0xA0, allocator, instructions)
+            rc_f = allocator.alloc_temp
+            emit_et_ctl.call(2, ra0, fmt_r, rc_f)
+            z_r = emit_int32_const_reg(0, allocator, instructions)
+            instructions << Instruction.encode_cmp(CompareSubOp::Eq, dest, rc_f, z_r)
+            [fmt_r, ra0, rc_f, z_r].each { |r| allocator.free_temp(r) }
+            return dest
+          end
+        when "format_name"
+          fc_r = allocator.alloc_temp
+          emit_et_ctl.call(15, nil, nil, fc_r)
+          mpeg_c = emit_int32_const_reg(0x42, allocator, instructions)
+          is_mp = allocator.alloc_temp
+          instructions << Instruction.encode_cmp(CompareSubOp::Eq, is_mp, fc_r, mpeg_c)
+          jpg_s = emit_string_const_reg("JPEG", allocator, instructions)
+          instructions << Instruction.encode_abc(Opcode::Move, dest, jpg_s, 0_u8)
+          allocator.free_temp(jpg_s)
+          j_jpg = instructions.size
+          instructions << Instruction.encode_jump_if_false(is_mp, 0_i16)
+          mpg_s = emit_string_const_reg("MPEG", allocator, instructions)
+          instructions << Instruction.encode_abc(Opcode::Move, dest, mpg_s, 0_u8)
+          allocator.free_temp(mpg_s)
+          instructions[j_jpg] = Instruction.encode_jump_if_false(is_mp, (instructions.size - j_jpg - 1).to_i16)
+          [fc_r, mpeg_c, is_mp].each { |r| allocator.free_temp(r) }
+          return dest
+        when "model_name"
+          pid_r = allocator.alloc_temp
+          emit_et_ctl.call(11, nil, nil, pid_r)
+          z_r = emit_int32_const_reg(0, allocator, instructions)
+          c_154 = emit_int32_const_reg(0x0154, allocator, instructions)
+          c_a511 = emit_int32_const_reg(0xA511, allocator, instructions)
+          cmp_r = allocator.alloc_temp
+          def_s = emit_string_const_reg("Sony EyeToy SLEH-00031 (Namtai OV519)", allocator, instructions)
+          instructions << Instruction.encode_abc(Opcode::Move, dest, def_s, 0_u8)
+          allocator.free_temp(def_s)
+
+          instructions << Instruction.encode_cmp(CompareSubOp::Eq, cmp_r, pid_r, z_r)
+          j1 = instructions.size
+          instructions << Instruction.encode_jump_if_false(cmp_r, 0_i16)
+          s_disc = emit_string_const_reg("Disconnected", allocator, instructions)
+          instructions << Instruction.encode_abc(Opcode::Move, dest, s_disc, 0_u8)
+          allocator.free_temp(s_disc)
+          instructions[j1] = Instruction.encode_jump_if_false(cmp_r, (instructions.size - j1 - 1).to_i16)
+
+          instructions << Instruction.encode_cmp(CompareSubOp::Eq, cmp_r, pid_r, c_154)
+          j2 = instructions.size
+          instructions << Instruction.encode_jump_if_false(cmp_r, 0_i16)
+          s_logi = emit_string_const_reg("Sony EyeToy SLEH-00030 (Logitech OV519)", allocator, instructions)
+          instructions << Instruction.encode_abc(Opcode::Move, dest, s_logi, 0_u8)
+          allocator.free_temp(s_logi)
+          instructions[j2] = Instruction.encode_jump_if_false(cmp_r, (instructions.size - j2 - 1).to_i16)
+
+          instructions << Instruction.encode_cmp(CompareSubOp::Eq, cmp_r, pid_r, c_a511)
+          j3 = instructions.size
+          instructions << Instruction.encode_jump_if_false(cmp_r, 0_i16)
+          s_ov = emit_string_const_reg("OmniVision OV511+ USB Camera", allocator, instructions)
+          instructions << Instruction.encode_abc(Opcode::Move, dest, s_ov, 0_u8)
+          allocator.free_temp(s_ov)
+          instructions[j3] = Instruction.encode_jump_if_false(cmp_r, (instructions.size - j3 - 1).to_i16)
+
+          [pid_r, z_r, c_154, c_a511, cmp_r].each { |r| allocator.free_temp(r) }
+          return dest
+        when "start", "stop"
+          is_start = node.name == "start"
+          if0 = emit_int32_const_reg(0, allocator, instructions)
+          alt_v = emit_int32_const_reg(is_start ? 4 : 0, allocator, instructions)
+          if2 = emit_int32_const_reg(2, allocator, instructions)
+          alt_a = emit_int32_const_reg(is_start ? 1 : 0, allocator, instructions)
+          r_a = allocator.alloc_temp
+          emit_et_ctl.call(5, if0, alt_v, dest)
+          emit_et_ctl.call(5, if2, alt_a, r_a)
+          [if0, alt_v, if2, alt_a, r_a].each { |r| allocator.free_temp(r) }
+          return dest
+        when "capture_frame", "capture_jpeg", "capture_raw_packet", "capture_audio_pcm"
+          base_mode = case node.name
+                      when "capture_raw_packet" then 1
+                      when "capture_audio_pcm"  then 2
+                      else                           0
+                      end
+          first_arg_t = node.args.empty? ? nil : infer_expr_type(node.args[0])
+          returns_slice = node.args.empty? || (node.args.size == 1 && first_arg_t == "Int32")
+          if returns_slice
+            mode_r = emit_int32_const_reg(base_mode | 0x100, allocator, instructions)
+            z_r = emit_int32_const_reg(0, allocator, instructions)
+            max_r = if node.args.size == 1
+                      compile_node(node.args[0], allocator, instructions, fn)
+                    else
+                      emit_int32_const_reg(base_mode == 2 ? 3200 : 32768, allocator, instructions)
+                    end
+            ptr_r = allocator.alloc_temp
+            seq_c = allocator.alloc_contiguous(3)
+            instructions << Instruction.encode_abc(Opcode::Move, seq_c, mode_r, 0_u8)
+            instructions << Instruction.encode_abc(Opcode::Move, (seq_c + 1).to_u8, z_r, 0_u8)
+            instructions << Instruction.encode_abc(Opcode::Move, (seq_c + 2).to_u8, max_r, 0_u8)
+            instructions << Instruction.new(Instruction.call_native_raw(ptr_r, seq_c, NativeId::EyeToyCapture))
+            3.times { |i| allocator.free_temp((seq_c + i).to_u8) }
+            [mode_r, z_r, max_r].each { |r| allocator.free_temp(r) }
+
+            sz_r = allocator.alloc_temp
+            emit_et_ctl.call(18, nil, nil, sz_r)
+            one_r = emit_int32_const_reg(1, allocator, instructions)
+
+            seq_new = allocator.alloc_contiguous(3)
+            instructions << Instruction.encode_load_int(seq_new, TypeKind::Slice.value)
+            instructions << Instruction.encode_load_int((seq_new + 1).to_u8, 4_u16)
+            instructions << Instruction.encode_load_int((seq_new + 2).to_u8, 0_u16)
+            instructions << Instruction.new(Instruction.call_native_raw(dest, seq_new, NativeId::ObjectNew))
+            3.times { |i| allocator.free_temp((seq_new + i).to_u8) }
+
+            [{0_u16, ptr_r}, {1_u16, sz_r}, {2_u16, one_r}, {3_u16, ptr_r}].each do |(f_idx, f_reg)|
+              seq_s = allocator.alloc_contiguous(3)
+              instructions << Instruction.encode_abc(Opcode::Move, seq_s, dest, 0_u8)
+              instructions << Instruction.encode_load_int((seq_s + 1).to_u8, f_idx)
+              instructions << Instruction.encode_abc(Opcode::Move, (seq_s + 2).to_u8, f_reg, 0_u8)
+              dummy = allocator.alloc_temp
+              instructions << Instruction.new(Instruction.call_native_raw(dummy, seq_s, NativeId::ObjectSetField))
+              allocator.free_temp(dummy)
+              3.times { |i| allocator.free_temp((seq_s + i).to_u8) }
+            end
+            [ptr_r, sz_r, one_r].each { |r| allocator.free_temp(r) }
+            return dest
+          else
+            mode_r = emit_int32_const_reg(base_mode, allocator, instructions)
+            buf_r, len_r = if node.args.size >= 2
+                             {compile_sector_buffer_ptr(node.args[0], allocator, instructions, fn), compile_node(node.args[1], allocator, instructions, fn)}
+                           else
+                             compile_raw_buffer_ptr_and_len(node.args[0], allocator, instructions, fn)
+                           end
+            seq_c = allocator.alloc_contiguous(3)
+            instructions << Instruction.encode_abc(Opcode::Move, seq_c, mode_r, 0_u8)
+            instructions << Instruction.encode_abc(Opcode::Move, (seq_c + 1).to_u8, buf_r, 0_u8)
+            instructions << Instruction.encode_abc(Opcode::Move, (seq_c + 2).to_u8, len_r, 0_u8)
+            instructions << Instruction.new(Instruction.call_native_raw(dest, seq_c, NativeId::EyeToyCapture))
+            3.times { |i| allocator.free_temp((seq_c + i).to_u8) }
+            [mode_r, buf_r, len_r].each { |r| allocator.free_temp(r) }
+            return dest
+          end
         end
       end
 

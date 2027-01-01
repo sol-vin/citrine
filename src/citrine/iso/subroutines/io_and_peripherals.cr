@@ -437,6 +437,10 @@ module Citrine
           emit_usb_key_query_body(emitter)
         when "Citrine_UsbMouseQuery"
           emit_usb_mouse_query_body(emitter)
+        when "Citrine_EyeToyControl"
+          emit_eyetoy_control_body(emitter)
+        when "Citrine_EyeToyCapture"
+          emit_eyetoy_capture_body(emitter)
         when "Citrine_RtcSeed"
           # A0 = mode:
           #   0 = cached Mechacon RTC + live EE timers -> non-zero UInt32 RNG seed

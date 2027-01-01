@@ -7,7 +7,7 @@
 # - Bounded 48-ball pool with O(1) slot recycling & continuous motion verification
 # - Exercises all 4 Citrine memory tiers:
 #     Tier 1: Per-frame Scratch Pool (HUD string interpolation rewound every V-Blank)
-#     Tier 2: VM Context Arena (`Citrine.make_vm_context(:telemetry_digest)`)
+#     Tier 2: Scoped Temporary Arena (`Citrine.arena`)
 #     Tier 3: Explicit Atomic `Pointer(Float32)` / `Pointer(Int32)` SoA physics buffers
 #     Tier 4: Managed GC Heap (Crystal classes, generic `RingHistory(T)`, `Channel(Int32)`, cooperative fiber)
 

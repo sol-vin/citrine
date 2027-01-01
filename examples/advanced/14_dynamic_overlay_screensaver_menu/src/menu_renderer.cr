@@ -24,8 +24,8 @@ module AdvMenu
     BANNER_BG    = Color.new(8_u8, 12_u8, 24_u8, 218_u8)
 
     def draw(app : MenuApp)
-      if app.active_idx >= 0 && Citrine.overlay_loaded?
-        Citrine.overlay_draw
+      if app.active_idx >= 0 && Overlay.loaded?
+        Overlay.draw
         Citrine.set_blend_mode(0)
         draw_overlay_banner(app) if app.show_overlay_banner?
       else

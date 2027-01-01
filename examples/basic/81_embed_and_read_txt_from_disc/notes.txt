@@ -1,0 +1,5 @@
+CITRINE OPTICAL DISC NOTEBOOK
+platform = Sony PlayStation 2 (MIPS R5900 + IOP R3000A)
+sector_bytes = 2048
+filesystem = ISO-9660 + UDF 1.02 Bridge
+status = VERIFIED_FROM_CDROM0

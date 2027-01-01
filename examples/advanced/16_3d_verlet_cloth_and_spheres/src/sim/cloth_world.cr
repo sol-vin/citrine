@@ -567,7 +567,7 @@ module Cloth3DSim
             c_str = @canaries_ok ? "OK" : "FAIL"
             hh = @clock.hours; mm = @clock.minutes; ss = @clock.seconds
             h0 = hh // 10; h1 = hh % 10; m0 = mm // 10; m1 = mm % 10; s0 = ss // 10; s1 = ss % 10
-            Citrine.make_vm_context(:cloth_telemetry) do
+            Citrine.arena do
               msg = "[SOAK] FRAME=#{tick} NODES=#{Config::CLOTH_NODES} SPHERES=#{@active_spheres}/#{Config::SPHERE_COUNT} SPAWN=#{@total_spawned} DEL=#{@total_despawned} DISP=#{@cumulative_disp} PIN=#{@pin_mode} LIVE_B=#{@last_live_bytes} GC=#{@last_gc_cycles} EXPM=#{@last_explicit_allocs} CANARY=#{c_str} TIME=#{h0}#{h1}:#{m0}#{m1}:#{s0}#{s1} FPS=#{@clock.fps} EE_PCT=#{@clock.ee_load_pct}"
               debug_puts msg
             end

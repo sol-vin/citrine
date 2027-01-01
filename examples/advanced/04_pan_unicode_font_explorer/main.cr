@@ -438,7 +438,7 @@ while Citrine.window_open?
   # -------------------------------------------------------------------------
   acc_col = Color.new(cur_entry.acc_r.to_u8, cur_entry.acc_g.to_u8, cur_entry.acc_b.to_u8, 255_u8)
   acc_dim = Color.new((cur_entry.acc_r // 3).to_u8, (cur_entry.acc_g // 3).to_u8, (cur_entry.acc_b // 3).to_u8, 255_u8)
-  free_vram_blks = Citrine.texture_query(0, 7)
+  free_vram_blks = Citrine.vram_free_blocks
   free_vram_kb = (free_vram_blks + 3) >> 2
 
   Citrine.begin_drawing

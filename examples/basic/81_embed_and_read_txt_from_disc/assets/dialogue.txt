@@ -1,0 +1,3 @@
+[SCENE_01] Commander: All Emotion Engine DMA channels are green.
+[SCENE_02] Navigator: Reading dialogue lines directly from ASSETS.PAK on disc!
+[SCENE_03] Engineer: Zero graphics calls needed for pure console I/O.
