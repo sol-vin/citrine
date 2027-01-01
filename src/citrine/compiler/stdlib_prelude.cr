@@ -684,8 +684,11 @@ module Citrine
           def self.load(path : String) : Texture
             h = Citrine.load_texture(path)
             if h == 0
-              if path.ends_with?(".png") || path.ends_with?(".bmp")
+              if path.ends_with?(".png") || path.ends_with?(".bmp") || path.ends_with?(".jpg")
                 alt = path[0, path.size - 4] + ".cbt"
+                h = Citrine.load_texture(alt)
+              elsif path.ends_with?(".jpeg")
+                alt = path[0, path.size - 5] + ".cbt"
                 h = Citrine.load_texture(alt)
               end
             end
@@ -696,6 +699,13 @@ module Citrine
 
           def self.vram_free_blocks : Int32
             Citrine.texture_query(0, 7)
+          end
+
+          def self.create_rgba32(width : Int32, height : Int32, pixels, bilinear : Bool = false) : Texture
+            h = Citrine.upload_texture_raw(width, height, 0, pixels, Pointer(UInt8).null, bilinear ? 1 : 0)
+            w = h > 0 ? Citrine.texture_query(h, 1) : 0
+            ht = h > 0 ? Citrine.texture_query(h, 2) : 0
+            Texture.new(h, w, ht)
           end
 
           def valid? : Bool

@@ -413,7 +413,10 @@ module Citrine
         return dest
       end
 
-      if (node.name == "min" || node.name == "max") && node.obj && node.args.empty? && node.block.nil? && obj_str != "Math" && obj_str != "Citrine::Math"
+      if (node.name == "min" || node.name == "max") && node.obj && node.args.empty? && node.block.nil? &&
+         obj_str != "Math" && obj_str != "Citrine::Math" &&
+         recv_type != "BoundingBox" && recv_type != "Citrine::BoundingBox" &&
+         !(obj_str == "bounds" || obj_str.ends_with?(".bounds"))
         arr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
         elem_t = unwrap_element_type(recv_type)
         is_flt = is_float_type?(elem_t)

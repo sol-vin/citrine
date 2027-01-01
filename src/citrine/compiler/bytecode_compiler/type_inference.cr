@@ -690,6 +690,10 @@ module Citrine
         return @classes.has_key?("Citrine::Model") ? "Citrine::Model" : "Model"
       elsif (obj_s.empty? || obj_s == "Citrine") && node.name == "load_model"
         return @classes.has_key?("Citrine::Model") ? "Citrine::Model" : "Model"
+      elsif node.name == "bounds" && node.args.empty? && (@classes.has_key?("BoundingBox") || @classes.has_key?("Citrine::BoundingBox"))
+        return @classes.has_key?("Citrine::BoundingBox") ? "Citrine::BoundingBox" : "BoundingBox"
+      elsif (node.name == "scale_uvs!" || node.name == "translate!") && node.obj
+        return infer_expr_type(node.obj, depth)
       elsif (obj_s == "Sound" || obj_s == "Citrine::Sound" || obj_s == "Audio::Sound" || obj_s == "Citrine::Audio::Sound") && node.name == "load"
         return @classes.has_key?("Citrine::Audio::Sound") ? "Citrine::Audio::Sound" : "Sound"
       elsif obj_s == "Assets" || obj_s == "Citrine::Assets"
@@ -885,7 +889,11 @@ module Citrine
           rt = infer_expr_type(node.args[1]?, depth)
           return (is_float_type?(lt) || is_float_type?(rt)) ? "Float32" : (lt || rt || "Int32")
         end
-        return unwrap_element_type(infer_expr_type(node.obj, depth)) || "Int32"
+        ot = infer_expr_type(node.obj, depth)
+        if ot == "BoundingBox" || ot == "Citrine::BoundingBox"
+          return @classes.has_key?("Citrine::Vector3") ? "Citrine::Vector3" : "Vector3"
+        end
+        return unwrap_element_type(ot) || "Int32"
       when "sum"
         return unwrap_element_type(infer_expr_type(node.obj, depth)) || "Int32"
       when "new"

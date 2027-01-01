@@ -724,12 +724,17 @@ struct Texture
   def initialize(@handle : UInt32, @width : Int32, @height : Int32)
   end
 
-  # Loads an image file (`.cbt`, `.png`, or `.bmp`) into GS VRAM (`TBP 8960..16383`) and returns a `Texture`.
+  # Loads an image file (`.cbt`, `.png`, `.bmp`, `.jpg`, or `.jpeg`) into GS VRAM (`TBP 8960..16383`) and returns a `Texture`.
   def self.load(path : String) : Texture
     h = Citrine.load_texture(path)
-    if h == 0_u32 && (path.ends_with?(".png") || path.ends_with?(".bmp"))
-      alt = path[0, path.bytesize - 4] + ".cbt"
-      h = Citrine.load_texture(alt)
+    if h == 0_u32
+      if path.ends_with?(".png") || path.ends_with?(".bmp") || path.ends_with?(".jpg")
+        alt = path[0, path.bytesize - 4] + ".cbt"
+        h = Citrine.load_texture(alt)
+      elsif path.ends_with?(".jpeg")
+        alt = path[0, path.bytesize - 5] + ".cbt"
+        h = Citrine.load_texture(alt)
+      end
     end
     w = h > 0_u32 ? Citrine.texture_query(h, 1) : 0
     ht = h > 0_u32 ? Citrine.texture_query(h, 2) : 0

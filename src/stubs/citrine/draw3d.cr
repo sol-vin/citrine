@@ -273,50 +273,112 @@ module Citrine
       !@colors.empty? && @colors.size >= vertex_count * 4
     end
 
+    # Scales all vertex UV coordinates in place by `(u_scale, v_scale)` for seamless texture tiling.
+    def scale_uvs!(u_scale : Float32, v_scale : Float32 = u_scale) : self
+      n = @texcoords.size
+      i = 0
+      while i + 1 < n
+        @texcoords[i] = @texcoords[i] * u_scale
+        @texcoords[i + 1] = @texcoords[i + 1] * v_scale
+        i += 2
+      end
+      self
+    end
+
+    # Translates all vertex positions in place by `(dx, dy, dz)` and updates `@bounds`.
+    def translate!(dx : Float32, dy : Float32, dz : Float32) : self
+      n = @vertices.size
+      return self if n < 3
+      min_x = 999999.0_f32
+      min_y = 999999.0_f32
+      min_z = 999999.0_f32
+      max_x = -999999.0_f32
+      max_y = -999999.0_f32
+      max_z = -999999.0_f32
+      i = 0
+      while i + 2 < n
+        vx = @vertices[i] + dx
+        vy = @vertices[i + 1] + dy
+        vz = @vertices[i + 2] + dz
+        @vertices[i] = vx
+        @vertices[i + 1] = vy
+        @vertices[i + 2] = vz
+        min_x = vx if vx < min_x
+        min_y = vy if vy < min_y
+        min_z = vz if vz < min_z
+        max_x = vx if vx > max_x
+        max_y = vy if vy > max_y
+        max_z = vz if vz > max_z
+        i += 3
+      end
+      @bounds = BoundingBox.new(
+        Vector3.new(min_x, min_y, min_z),
+        Vector3.new(max_x, max_y, max_z)
+      )
+      self
+    end
+
+    # Appends one outward-CCW textured quad face (4 vertices, 2 triangles) to `mesh`.
+    def self.append_quad_face(
+      mesh : Mesh,
+      x0 : Float32, y0 : Float32, z0 : Float32,
+      x1 : Float32, y1 : Float32, z1 : Float32,
+      x2 : Float32, y2 : Float32, z2 : Float32,
+      x3 : Float32, y3 : Float32, z3 : Float32,
+      nx : Float32, ny : Float32, nz : Float32,
+    ) : Nil
+      base = mesh.vertex_count.to_u16
+
+      mesh.vertices << x0 << y0 << z0
+      mesh.normals << nx << ny << nz
+      mesh.texcoords << 0.0_f32 << 1.0_f32
+      mesh.bounds.update(x0, y0, z0)
+
+      mesh.vertices << x1 << y1 << z1
+      mesh.normals << nx << ny << nz
+      mesh.texcoords << 1.0_f32 << 1.0_f32
+      mesh.bounds.update(x1, y1, z1)
+
+      mesh.vertices << x2 << y2 << z2
+      mesh.normals << nx << ny << nz
+      mesh.texcoords << 1.0_f32 << 0.0_f32
+      mesh.bounds.update(x2, y2, z2)
+
+      mesh.vertices << x3 << y3 << z3
+      mesh.normals << nx << ny << nz
+      mesh.texcoords << 0.0_f32 << 0.0_f32
+      mesh.bounds.update(x3, y3, z3)
+
+      mesh.indices << base << (base + 1_u16) << (base + 2_u16)
+      mesh.indices << base << (base + 2_u16) << (base + 3_u16)
+      nil
+    end
+
     # Procedural Mesh Generator: Cube
-    # Generates 24 vertices (4 per face) with distinct normals and UV coordinates (0..1)
+    # Generates 24 vertices (4 per face) with outward CCW winding, distinct face normals, and UV coordinates (0..1).
     def self.gen_cube(width : Number, height : Number, length : Number) : Mesh
       mesh = Mesh.new("cube")
       w = width.to_f32 * 0.5_f32
       h = height.to_f32 * 0.5_f32
       l = length.to_f32 * 0.5_f32
 
-      # 6 faces: +Z (front), -Z (back), +X (right), -X (left), +Y (top), -Y (bottom)
-      faces = [
-        # Front (+Z)
-        {[{-w, -h, l}, {w, -h, l}, {w, h, l}, {-w, h, l}], {0.0_f32, 0.0_f32, 1.0_f32}},
-        # Back (-Z)
-        {[{w, -h, -l}, {-w, -h, -l}, {-w, h, -l}, {w, h, -l}], {0.0_f32, 0.0_f32, -1.0_f32}},
-        # Right (+X)
-        {[{w, -h, l}, {w, -h, -l}, {w, h, -l}, {w, h, l}], {1.0_f32, 0.0_f32, 0.0_f32}},
-        # Left (-X)
-        {[{-w, -h, -l}, {-w, -h, l}, {-w, h, l}, {-w, h, -l}], {-1.0_f32, 0.0_f32, 0.0_f32}},
-        # Top (+Y)
-        {[{-w, h, l}, {w, h, l}, {w, h, -l}, {-w, h, -l}], {0.0_f32, 1.0_f32, 0.0_f32}},
-        # Bottom (-Y)
-        {[{-w, -h, -l}, {w, -h, -l}, {w, -h, l}, {-w, -h, l}], {0.0_f32, -1.0_f32, 0.0_f32}},
-      ]
-
-      uvs = [{0.0_f32, 1.0_f32}, {1.0_f32, 1.0_f32}, {1.0_f32, 0.0_f32}, {0.0_f32, 0.0_f32}]
-
-      faces.each do |face_verts, normal|
-        base_idx = mesh.vertex_count.to_u16
-        4.times do |i|
-          vx, vy, vz = face_verts[i]
-          mesh.vertices << vx << vy << vz
-          mesh.normals << normal[0] << normal[1] << normal[2]
-          mesh.texcoords << uvs[i][0] << uvs[i][1]
-          mesh.bounds.update(vx, vy, vz)
-        end
-        # Two triangles per face quad: (0, 1, 2) and (0, 2, 3)
-        mesh.indices << (base_idx + 0_u16) << (base_idx + 1_u16) << (base_idx + 2_u16)
-        mesh.indices << (base_idx + 0_u16) << (base_idx + 2_u16) << (base_idx + 3_u16)
-      end
+      # Front (+Z)
+      append_quad_face(mesh, -w, -h, l, w, -h, l, w, h, l, -w, h, l, 0.0_f32, 0.0_f32, 1.0_f32)
+      # Back (-Z)
+      append_quad_face(mesh, w, -h, -l, -w, -h, -l, -w, h, -l, w, h, -l, 0.0_f32, 0.0_f32, -1.0_f32)
+      # Right (+X)
+      append_quad_face(mesh, w, -h, l, w, -h, -l, w, h, -l, w, h, l, 1.0_f32, 0.0_f32, 0.0_f32)
+      # Left (-X)
+      append_quad_face(mesh, -w, -h, -l, -w, -h, l, -w, h, l, -w, h, -l, -1.0_f32, 0.0_f32, 0.0_f32)
+      # Top (+Y)
+      append_quad_face(mesh, -w, h, l, w, h, l, w, h, -l, -w, h, -l, 0.0_f32, 1.0_f32, 0.0_f32)
+      # Bottom (-Y)
+      append_quad_face(mesh, -w, -h, -l, w, -h, -l, w, -h, l, -w, -h, l, 0.0_f32, -1.0_f32, 0.0_f32)
 
       mesh
     end
 
-    # Procedural Mesh Generator: Plane (XZ Ground)
+    # Procedural Mesh Generator: Plane (XZ Ground, outward CCW facing +Y)
     def self.gen_plane(width : Number, length : Number, res_x : Int32 = 1, res_z : Int32 = 1) : Mesh
       mesh = Mesh.new("plane")
       w = width.to_f32
@@ -341,15 +403,15 @@ module Citrine
         (0...rx).each do |x|
           row1 = (z * (rx + 1) + x).to_u16
           row2 = ((z + 1) * (rx + 1) + x).to_u16
-          mesh.indices << row1 << (row1 + 1_u16) << row2
-          mesh.indices << (row1 + 1_u16) << (row2 + 1_u16) << row2
+          mesh.indices << row1 << row2 << (row1 + 1_u16)
+          mesh.indices << (row1 + 1_u16) << row2 << (row2 + 1_u16)
         end
       end
 
       mesh
     end
 
-    # Procedural Mesh Generator: UV Sphere
+    # Procedural Mesh Generator: UV Sphere (outward CCW)
     def self.gen_sphere(radius : Number, rings : Int32 = 16, slices : Int32 = 16) : Mesh
       mesh = Mesh.new("sphere")
       r = radius.to_f32
@@ -390,7 +452,7 @@ module Citrine
       mesh
     end
 
-    # Procedural Mesh Generator: Cylinder
+    # Procedural Mesh Generator: Cylinder (outward CCW walls + caps)
     def self.gen_cylinder(radius : Number, height : Number, slices : Int32 = 16) : Mesh
       mesh = Mesh.new("cylinder")
       r = radius.to_f32
@@ -417,14 +479,14 @@ module Citrine
         mesh.bounds.update(r * cos_t, -h, r * sin_t)
       end
 
-      # Side indices
+      # Side indices (outward CCW)
       sl.times do |i|
         idx = (i * 2).to_u16
-        mesh.indices << idx << (idx + 1_u16) << (idx + 2_u16)
-        mesh.indices << (idx + 2_u16) << (idx + 1_u16) << (idx + 3_u16)
+        mesh.indices << idx << (idx + 2_u16) << (idx + 1_u16)
+        mesh.indices << (idx + 2_u16) << (idx + 3_u16) << (idx + 1_u16)
       end
 
-      # Top and bottom caps
+      # Top cap (+Y outward CCW)
       top_center = mesh.vertex_count.to_u16
       mesh.vertices << 0.0_f32 << h << 0.0_f32
       mesh.normals << 0.0_f32 << 1.0_f32 << 0.0_f32
@@ -432,9 +494,10 @@ module Citrine
 
       sl.times do |i|
         idx = (i * 2).to_u16
-        mesh.indices << top_center << idx << (idx + 2_u16)
+        mesh.indices << top_center << (idx + 2_u16) << idx
       end
 
+      # Bottom cap (-Y outward CCW)
       bot_center = mesh.vertex_count.to_u16
       mesh.vertices << 0.0_f32 << -h << 0.0_f32
       mesh.normals << 0.0_f32 << -1.0_f32 << 0.0_f32
@@ -442,13 +505,13 @@ module Citrine
 
       sl.times do |i|
         idx = (i * 2 + 1).to_u16
-        mesh.indices << bot_center << (idx + 2_u16) << idx
+        mesh.indices << bot_center << idx << (idx + 2_u16)
       end
 
       mesh
     end
 
-    # Procedural Mesh Generator: Cone
+    # Procedural Mesh Generator: Cone (outward CCW body + base cap)
     def self.gen_cone(radius : Number, height : Number, slices : Int32 = 16) : Mesh
       mesh = Mesh.new("cone")
       r = radius.to_f32
@@ -463,6 +526,8 @@ module Citrine
       mesh.bounds.update(0.0_f32, h, 0.0_f32)
 
       # Base circle vertices
+      inv_nlen = 1.0_f32 / Math.sqrt(1.0_f32 + (r / h) * (r / h))
+      ny_slope = (r / h) * inv_nlen
       (0..sl).each do |i|
         u = i.to_f32 / sl.to_f32
         theta = u * Math::PI.to_f32 * 2.0_f32
@@ -472,19 +537,19 @@ module Citrine
         vx = r * cos_t
         vz = r * sin_t
         mesh.vertices << vx << 0.0_f32 << vz
-        mesh.normals << cos_t << (r / h) << sin_t
+        mesh.normals << (cos_t * inv_nlen) << ny_slope << (sin_t * inv_nlen)
         mesh.texcoords << u << 1.0_f32
         mesh.bounds.update(vx, 0.0_f32, vz)
       end
 
-      # Cone body triangles
+      # Cone body triangles (outward CCW)
       sl.times do |i|
         b1 = (i + 1).to_u16
         b2 = (i + 2).to_u16
-        mesh.indices << tip_idx << b1 << b2
+        mesh.indices << tip_idx << b2 << b1
       end
 
-      # Bottom cap
+      # Bottom cap (-Y outward CCW)
       base_center = mesh.vertex_count.to_u16
       mesh.vertices << 0.0_f32 << 0.0_f32 << 0.0_f32
       mesh.normals << 0.0_f32 << -1.0_f32 << 0.0_f32
@@ -493,13 +558,13 @@ module Citrine
       sl.times do |i|
         b1 = (i + 1).to_u16
         b2 = (i + 2).to_u16
-        mesh.indices << base_center << b2 << b1
+        mesh.indices << base_center << b1 << b2
       end
 
       mesh
     end
 
-    # Procedural Mesh Generator: Torus (Donut)
+    # Procedural Mesh Generator: Torus (outward CCW)
     def self.gen_torus(radius : Number, size : Number, rad_segments : Int32 = 16, sides : Int32 = 16) : Mesh
       mesh = Mesh.new("torus")
       r = radius.to_f32
@@ -541,19 +606,21 @@ module Citrine
           c = ((i + 1) * (sd + 1) + (j + 1)).to_u16
           d = (i * (sd + 1) + (j + 1)).to_u16
 
-          mesh.indices << a << b << d
-          mesh.indices << b << c << d
+          mesh.indices << a << d << b
+          mesh.indices << b << d << c
         end
       end
 
       mesh
     end
 
-    # Procedural Mesh Generator: Heightmap Terrain
+    # Procedural Mesh Generator: Heightmap Terrain (outward CCW facing +Y with slope normals)
     def self.gen_heightmap(heights : Array(Float32), grid_w : Int32, grid_h : Int32, size : Vector3) : Mesh
       mesh = Mesh.new("heightmap")
       dx = size.x / (grid_w - 1).to_f32
       dz = size.z / (grid_h - 1).to_f32
+      two_dx = dx * 2.0_f32
+      two_dz = dz * 2.0_f32
 
       grid_h.times do |z|
         grid_w.times do |x|
@@ -562,8 +629,32 @@ module Citrine
           vx = x.to_f32 * dx - size.x * 0.5_f32
           vz = z.to_f32 * dz - size.z * 0.5_f32
 
+          xl = x > 0 ? x - 1 : x
+          xr = x + 1 < grid_w ? x + 1 : x
+          zd = z > 0 ? z - 1 : z
+          zu = z + 1 < grid_h ? z + 1 : z
+          hl = (heights[z * grid_w + xl]? || 0.0_f32) * size.y
+          hr = (heights[z * grid_w + xr]? || 0.0_f32) * size.y
+          hd = (heights[zd * grid_w + x]? || 0.0_f32) * size.y
+          hu = (heights[zu * grid_w + x]? || 0.0_f32) * size.y
+
+          nx = (hl - hr) * two_dz
+          ny = two_dx * two_dz
+          nz = (hd - hu) * two_dx
+          nlen = Math.sqrt(nx * nx + ny * ny + nz * nz)
+          if nlen > 0.0001_f32
+            inv_n = 1.0_f32 / nlen
+            nx *= inv_n
+            ny *= inv_n
+            nz *= inv_n
+          else
+            nx = 0.0_f32
+            ny = 1.0_f32
+            nz = 0.0_f32
+          end
+
           mesh.vertices << vx << h << vz
-          mesh.normals << 0.0_f32 << 1.0_f32 << 0.0_f32
+          mesh.normals << nx << ny << nz
           mesh.texcoords << (x.to_f32 / (grid_w - 1).to_f32) << (z.to_f32 / (grid_h - 1).to_f32)
           mesh.bounds.update(vx, h, vz)
         end
@@ -576,8 +667,8 @@ module Citrine
           i2 = ((z + 1) * grid_w + x).to_u16
           i3 = ((z + 1) * grid_w + (x + 1)).to_u16
 
-          mesh.indices << i0 << i1 << i2
-          mesh.indices << i1 << i3 << i2
+          mesh.indices << i0 << i2 << i1
+          mesh.indices << i1 << i2 << i3
         end
       end
 
@@ -604,7 +695,20 @@ module Citrine
     )
       @transform = Matrix4.identity
       @bounds = BoundingBox.new
+      sync_mesh_materials!
       recalculate_bounds
+    end
+
+    # Synchronizes per-mesh `material_index` slots with `@mesh_materials` so multi-material procedural `Model`s bind each sub-mesh's `Material`.
+    def sync_mesh_materials!
+      mc = @meshes.size
+      mmc = @mesh_materials.size
+      i = 0
+      while i < mc && i < mmc
+        idx = @mesh_materials[i]
+        @meshes[i].material_index = idx >= 0 ? idx : 0
+        i += 1
+      end
     end
 
     def recalculate_bounds

@@ -131,7 +131,7 @@ const ADVANCED_META = {
   '08_crystal_vanguard_shmup': { title: '08 · Crystal Vanguard Arcade Shmup', tier: 'Games & Subsystems', badge: '60 FPS Game + VAG', summary: 'Complete vertical space shooter with cooperative wave AI & SPU2 .vag SFX.' },
   '09_open_world_zone_streaming': { title: '09 · Open-World Zone PAK & FMV', tier: 'Games & Subsystems', badge: 'LBA Zone Replica', summary: 'Zero-gap side-by-side .PAK LBA zone replication, scoped VRAM & CVF1 intro FMV.' },
   '10_box2d_rigid_body_physics': { title: '10 · Box2D Rigid-Body Physics', tier: 'Games & Subsystems', badge: 'SAT + Raycast', summary: '2D SAT collision manifolds, sequential impulse solver, gravity toggle & raycasting.' },
-  '11_procedural_3d_meshes_and_materials': { title: '11 · Procedural 3D Meshes & Materials', tier: 'Games & Subsystems', badge: 'Mesh Generators', summary: 'Procedural cube/sphere/torus/plane generators, materials & DualShock 2 orbit camera.' },
+  '11_procedural_3d_meshes_and_materials': { title: '11 · 3D Materials, Alpha & Model Lab', tier: 'Games & Subsystems', badge: 'Materials + Alpha + GLB/OBJ', summary: 'Procedural 3D meshes, CC0 .png/.glb/.obj importing, UV tiling & GS cutout/glass/additive transparency.' },
   '12_draw2d_affine_creative_coding': { title: '12 · Draw2D Affine Creative Coding', tier: 'Games & Subsystems', badge: 'Draw2D Matrix', summary: 'Scoped 2D affine transform stack, rotated text/cards & geometric star mandalas.' },
   '13_vu1_shaders_and_gs_postfx': { title: '13 · VU1 Shaders & GS Post-FX', tier: 'Games & Subsystems', badge: 'VU1 + CLUT + Bloom', summary: 'Wave vertex deformation, 4 hardware GS CLUT palette presets, glitch & bloom passes.' },
   // Dynamic Overlays & 3D Hardware Showcases
