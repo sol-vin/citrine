@@ -121,6 +121,20 @@ if ($LASTEXITCODE -ne 0) {
   throw "shards install failed with exit code $LASTEXITCODE"
 }
 
+Get-ChildItem -Path (Join-Path $RepoRoot "examples") -Recurse -Depth 2 -Filter "shard.yml" -ErrorAction SilentlyContinue | ForEach-Object {
+  $ExDir = $_.Directory.FullName
+  if (-not (Test-Path (Join-Path $ExDir "lib"))) {
+    Write-Host "  Hydrating example shard in $ExDir..." -ForegroundColor Gray
+    Push-Location $ExDir
+    try {
+      & shards install --skip-postinstall
+      if ($LASTEXITCODE -ne 0) { throw "shards install failed in $ExDir" }
+    } finally {
+      Pop-Location
+    }
+  }
+}
+
 $BinDir = Join-Path $RepoRoot "bin"
 New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
 $CitrineBin = Join-Path $BinDir "citrine.exe"
@@ -132,6 +146,11 @@ if ($Release) {
 & crystal @BuildArgs
 if ($LASTEXITCODE -ne 0) {
   throw "crystal build failed with exit code $LASTEXITCODE"
+}
+$CitrineCcDllSrc = Join-Path $RepoRoot "c_src\lib\windows-x86_64\citrine_cc.dll"
+if (Test-Path $CitrineCcDllSrc) {
+  Copy-Item -Force $CitrineCcDllSrc (Join-Path $BinDir "citrine_cc.dll")
+  Write-Host "  [OK] Staged citrine_cc.dll -> $BinDir" -ForegroundColor Green
 }
 Write-Host "  [OK] Built $CitrineBin" -ForegroundColor Green
 

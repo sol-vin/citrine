@@ -1,14 +1,22 @@
 # Citrine Physics 2D & Fixed-Point Subsystem
 # Modular engine abstraction - require "citrine/physics"
 
-# Q16.16 fixed-point numeric type for deterministic physics simulations
-# and platforms without hardware FPU acceleration.
+# Q16.16 fixed-point numeric type for deterministic physics simulations,
+# large-world coordinates, and hardware integer math on PlayStation 2 R5900.
 struct FixedPoint
-  # Raw 32-bit integer representation (16 integer bits, 16 fractional bits).
+  ONE  = 0x0001_0000
+  HALF = 0x0000_8000
+
+  # Raw 32-bit signed Q16.16 integer representation (16 integer bits, 16 fractional bits).
   property raw : Int32
 
-  # Creates a `FixedPoint` instance from raw integer value.
+  # Creates a `FixedPoint` instance from a raw Q16.16 integer value.
   def initialize(@raw : Int32 = 0)
+  end
+
+  # Creates a `FixedPoint` directly from a raw signed 32-bit Q16.16 integer.
+  def self.from_raw(raw : Int32) : FixedPoint
+    FixedPoint.new(raw)
   end
 
   # Converts a 32-bit floating point number to Q16.16 fixed-point.
@@ -16,9 +24,31 @@ struct FixedPoint
     FixedPoint.new((f * 65536.0_f32).to_i32)
   end
 
-  # Converts an integer to Q16.16 fixed-point.
+  # Converts a 32-bit signed integer to Q16.16 fixed-point.
   def self.from_int(i : Int32) : FixedPoint
     FixedPoint.new(i << 16)
+  end
+
+  # Hardware-exact signed Q16.16 multiplication `((a * b) >> 16)`.
+  # Lowered directly to inline R5900 `mult` `HI:LO` instructions on PS2.
+  def self.mul16(a : Int32, b : Int32) : Int32
+    ((a.to_i64 * b.to_i64) >> 16).to_i32
+  end
+
+  # Hardware-exact signed Q16.16 division `((a << 16) / b)` with zero-divisor saturation.
+  # Lowered to `Citrine_FixedDiv16` 64-by-32 GPR restoring divider on PS2.
+  def self.div16(a : Int32, b : Int32) : Int32
+    if b == 0
+      return a < 0 ? (-2147483647 - 1) : 2147483647
+    end
+    q = (a.to_i64 << 16).tdiv(b.to_i64)
+    if q > 2147483647_i64
+      2147483647
+    elsif q < -2147483648_i64
+      -2147483647 - 1
+    else
+      q.to_i32
+    end
   end
 
   # Converts this fixed-point value back to Float32.
@@ -26,9 +56,24 @@ struct FixedPoint
     @raw.to_f32 / 65536.0_f32
   end
 
-  # Truncates fractional bits and returns integer portion.
+  # Alias for `#to_float`.
+  def to_f32 : Float32
+    @raw.to_f32 / 65536.0_f32
+  end
+
+  # Arithmetic right-shift (`>> 16`) returning floor integer portion.
   def to_int : Int32
     @raw >> 16
+  end
+
+  # Unary negation.
+  def - : FixedPoint
+    FixedPoint.new(0 - @raw)
+  end
+
+  # Absolute value.
+  def abs : FixedPoint
+    FixedPoint.new(@raw < 0 ? (0 - @raw) : @raw)
   end
 
   # Fixed-point addition.
@@ -41,16 +86,38 @@ struct FixedPoint
     FixedPoint.new(@raw - other.raw)
   end
 
-  # Fixed-point multiplication with 64-bit intermediate accumulator.
+  # Hardware-exact Q16.16 multiplication via R5900 `mult` `HI:LO` accumulator.
   def *(other : FixedPoint) : FixedPoint
-    p = @raw.to_i64 * other.raw.to_i64
-    FixedPoint.new((p >> 16).to_i32)
+    FixedPoint.new(FixedPoint.mul16(@raw, other.raw))
   end
 
-  # Fixed-point division with 64-bit dividend scaling.
+  # Hardware-exact Q16.16 division via 64-by-32 R5900 `Citrine_FixedDiv16`.
   def /(other : FixedPoint) : FixedPoint
-    num = (@raw.to_i64 << 16)
-    FixedPoint.new((num / other.raw.to_i64).to_i32)
+    FixedPoint.new(FixedPoint.div16(@raw, other.raw))
+  end
+
+  def ==(other : FixedPoint) : Bool
+    @raw == other.raw
+  end
+
+  def !=(other : FixedPoint) : Bool
+    @raw != other.raw
+  end
+
+  def <(other : FixedPoint) : Bool
+    @raw < other.raw
+  end
+
+  def <=(other : FixedPoint) : Bool
+    @raw <= other.raw
+  end
+
+  def >(other : FixedPoint) : Bool
+    @raw > other.raw
+  end
+
+  def >=(other : FixedPoint) : Bool
+    @raw >= other.raw
   end
 end
 

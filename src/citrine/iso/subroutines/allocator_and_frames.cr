@@ -889,10 +889,10 @@ module Citrine
           emitter.lui(S2, (MARK_STACK_BASE >> 16).to_i32)  # S2 = mark_sp
           emitter.lui(S3, (MARK_STACK_LIMIT >> 16).to_i32) # S3 = mark_limit
 
-          # 1a. Static .bss class/module variables & exception save slots (0x002A0000..0x002AC200)
+          # 1a. Static .bss class/module variables, exception save slots & C callback Proc roots
           emitter.lui(A0, (MM::CLASS_PROP_BASE >> 16).to_i32)
-          emitter.lui(A1, (MM::EXC_SAVED_REGS_LIMIT >> 16).to_i32)
-          emitter.ori(A1, A1, (MM::EXC_SAVED_REGS_LIMIT & 0xFFFF).to_i32)
+          emitter.lui(A1, (MM::C_CALLBACK_PROCS_LIMIT >> 16).to_i32)
+          emitter.ori(A1, A1, (MM::C_CALLBACK_PROCS_LIMIT & 0xFFFF).to_i32)
           emitter.call("gc_mark_range")
 
           # Root runtime-owned VFS DISC.TOC pointer (0x002B0104) & active overlay shared state (0x002B0158)
@@ -1015,8 +1015,12 @@ module Citrine
           emitter.beq(T8, T9, "ctx_coalesce_dead")
           emitter.nop
 
-          # Newly reclaimed MAGIC_ALIVE arena chunk: decrement explicit alloc counter if flagged & poison payload
+          # Newly reclaimed MAGIC_ALIVE arena chunk: preserve explicit C malloc/new (FLAG_C_PINNED)
           emitter.lw(T8, -8, S4)
+          emitter.lui(T9, (Citrine::Runtime::ObjectLayout::FLAG_C_PINNED >> 16).to_i32)
+          emitter.and_(T9, T8, T9)
+          emitter.bnez(T9, "ctx_keep_survivor")
+          emitter.nop
           emitter.lui(T9, (FLAG_EXPLICIT_MALLOC >> 16).to_i32)
           emitter.and_(T9, T8, T9)
           emitter.beqz(T9, "ctx_no_exp_dec")

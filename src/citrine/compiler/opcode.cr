@@ -803,7 +803,7 @@ module Citrine
         CallNativeSubOp::SysHud.value # 5: HUD & Log
       when 53..55, 59, 72..79, 112..149
         CallNativeSubOp::SysIoFs.value # 6: Collections & IO
-      when 210..219
+      when 69, 210..219
         CallNativeSubOp::SysUserC.value # 7: User C & Coprocessor
       else
         CallNativeSubOp::SysKernel.value # 0: Kernel & Core

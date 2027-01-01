@@ -10,7 +10,9 @@ require "../runtime/memory_map"
 require "../parser/dsl_parser"
 require "../parser/error"
 require "../mips/assembler"
+require "./c_abi_compiler"
 require "./bytecode_compiler/types"
+require "./bytecode_compiler/c_abi_layout"
 require "./bytecode_compiler/native_call_helpers"
 require "./bytecode_compiler/type_inference"
 require "./bytecode_compiler/inliner"
@@ -151,11 +153,15 @@ module Citrine
         end
       end
 
-      # 0. Process enums
+      # 0. Process enums (constants + custom instance & class methods defined inside `enum`)
       program.enums.each do |ename, edef|
         member_map = Hash(String, Int64).new
         curr_val = 0_i64
-        edef.members.each do |m|
+        edef.members.each do |raw_m|
+          m = raw_m
+          while m.is_a?(Crystal::VisibilityModifier)
+            m = m.exp
+          end
           if m.is_a?(Crystal::Arg)
             if def_val = m.default_value
               if def_val.is_a?(Crystal::NumberLiteral)
@@ -169,10 +175,19 @@ module Citrine
             end
             member_map[m.name] = curr_val
             curr_val += 1_i64
+          elsif m.is_a?(Crystal::Def)
+            if m.receiver.try(&.to_s) == "self"
+              register_overloaded_def("#{ename}.#{m.name}", m.args, m)
+            else
+              register_overloaded_def("#{ename}##{m.name}", m.args, m)
+            end
           end
         end
         @enums[ename] = member_map
       end
+
+      # 0b. Prepare C-ABI libraries, compile @[Link] C/C++ sources, and compute MIPS O32 struct/union layouts
+      prepare_c_abi!(program)
 
       # 1. Process modules & transitive module inclusions
       program.modules.each_with_index do |(mod_name, mod_node), idx|
@@ -280,6 +295,7 @@ module Citrine
       @allocated_boxes = Set(String).new
       main_cands = Set(String).new
       program.top_level_nodes.each { |n| scan_boxed_locals(n, main_cands, @boxed_vars) }
+      @boxed_vars.each { |bv| ensure_var_boxed_in_frame(bv, allocator, fn_instructions) }
 
       compile_static_cvar_initializers(program, allocator, fn_instructions, main_fn)
 
@@ -296,6 +312,9 @@ module Citrine
 
       # 6b. Prune unreachable stdlib prelude methods before optimization and serialization
       prune_unreachable_stdlib_functions!
+
+      # 6c. Emit finalized C-ABI imports, exports, callback signatures, and linked .o/.a paths into .cbc strings
+      emit_c_abi_cbc_metadata!(program)
 
       # 7. Run Bytecode Optimizer Passes
       effective_opt_level = @release_mode ? 2 : @opt_level
@@ -427,6 +446,9 @@ module Citrine
           end
         end
       end
+      @boxed_vars.each do |bv|
+        ensure_var_boxed_in_frame(bv, allocator, instructions)
+      end
 
       if registered_name.includes?("#")
         parts = registered_name.split("#")
@@ -434,6 +456,7 @@ module Citrine
         @current_self_reg = 0_u8
         @current_method_name = parts[1].split("$").first
         @current_namespace = parts[0]
+        @var_types["self"] = parts[0]
       elsif registered_name.includes?(".")
         parts = registered_name.split(".")
         @current_class = @classes[parts[0]]?

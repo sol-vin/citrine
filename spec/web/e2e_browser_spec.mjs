@@ -306,7 +306,7 @@ async function main() {
       rightTabs: Array.from(document.querySelectorAll('#studio-panel-tabs .panel-tab')).map((b) => b.dataset.panel),
       faLoaded: document.fonts ? (document.fonts.status === 'loaded' || document.fonts.size > 0) : true
     }))()`);
-    assert.equal(uiAudit.state.examplesCount, 117);
+    assert.equal(uiAudit.state.examplesCount, 124);
     assert.ok(uiAudit.state.cc0Count >= 20);
     assert.equal(uiAudit.hasLegacyShare, false, 'Share button must be removed');
     assert.equal(uiAudit.hasLegacyProjectsDropdown, false, 'Multi-workspace dropdown must be removed');
@@ -424,15 +424,16 @@ async function main() {
       chapterHeaders: Array.from(document.querySelectorAll('#examples-modal-content .examples-chapter-head span:first-child')).map((el) => el.textContent.trim()),
     }))()`);
     assert.equal(modalBasicAudit.modal.category, 'basic');
-    assert.equal(modalBasicAudit.modal.basicCount, 87);
-    assert.equal(modalBasicAudit.modal.advancedCount, 30);
-    assert.equal(modalBasicAudit.modal.shownCardsCount, 87);
-    assert.equal(modalBasicAudit.chapterHeaders.length, 12, `Expected 12 Basic sections, got ${JSON.stringify(modalBasicAudit.chapterHeaders)}`);
+    assert.equal(modalBasicAudit.modal.basicCount, 93);
+    assert.equal(modalBasicAudit.modal.advancedCount, 31);
+    assert.equal(modalBasicAudit.modal.shownCardsCount, 93);
+    assert.equal(modalBasicAudit.chapterHeaders.length, 13, `Expected 13 Basic sections, got ${JSON.stringify(modalBasicAudit.chapterHeaders)}`);
+    assert.ok(modalBasicAudit.chapterHeaders[12].startsWith('13'), `Expected Section 13 C-ABI chapter header, got ${modalBasicAudit.chapterHeaders[12]}`);
     await cdp.saveScreenshot('ui_02b_examples_modal_basic.png');
 
     // Switch to `Advanced` tab inside `#examples-modal-overlay`
     await cdp.evaluate('document.getElementById("examples-tab-advanced").click()');
-    await cdp.waitFor('window.__citrineStudio.getExamplesModalState().category === "advanced" && window.__citrineStudio.getExamplesModalState().shownCardsCount === 30');
+    await cdp.waitFor('window.__citrineStudio.getExamplesModalState().category === "advanced" && window.__citrineStudio.getExamplesModalState().shownCardsCount === 31');
     const modalAdvGroups = await cdp.evaluate(
       'Array.from(document.querySelectorAll("#examples-modal-content .examples-chapter-head span:first-child")).map((el) => el.textContent.trim())'
     );
@@ -448,6 +449,69 @@ async function main() {
     );
     await cdp.evaluate('void window.__citrineStudio.compile()');
     await cdp.waitFor('!window.__citrineStudio.getState().busy && window.__citrineStudio.getState().lastCompileOk', 60000);
+
+    // 3b. In-Browser C/C++ Editing, Syntax Highlighting, Cross-File Clang Auto-Tab-Switch, WASM Compile & `+ C / C++` Scaffolder
+    await cdp.evaluate('window.__citrineStudio.loadExample("basic/91_c_abi_cpp_via_c_header_bridge")');
+    await cdp.waitFor('window.__citrineStudio.getState().exampleId === "basic/91_c_abi_cpp_via_c_header_bridge"', 15000);
+    await cdp.evaluate('window.__citrineStudio.openFile("c_src/biquad_filter.cpp")');
+    const cppEditorAudit = await cdp.evaluate(`(() => {
+      const st = window.__citrineStudio.getState();
+      const syn = window.__citrineStudio.getSyntaxState();
+      const fmtDisabledOnCpp = Boolean(document.getElementById('btn-format')?.disabled);
+      return {
+        sourceFiles: st.sourceCodeFiles,
+        activeFile: st.activeFile,
+        syn,
+        fmtDisabledOnCpp,
+        origCpp: window.__citrineStudio.getEditorCode(),
+      };
+    })()`);
+    assert.ok(cppEditorAudit.sourceFiles.includes('c_src/biquad_filter.cpp'));
+    assert.ok(cppEditorAudit.sourceFiles.includes('c_src/biquad_c_api.h'));
+    assert.ok(cppEditorAudit.sourceFiles.includes('c_src/biquad_filter.hpp'));
+    assert.equal(cppEditorAudit.fmtDisabledOnCpp, true, 'Crystal Format button must disable when a C/C++ tab is active');
+    assert.ok(
+      cppEditorAudit.syn.tokenSpanCount >= 6 && cppEditorAudit.syn.distinctColorsCount >= 4,
+      `Expected >= 4 distinct C++ syntax highlight colors, got ${JSON.stringify(cppEditorAudit.syn)}`
+    );
+
+    // Inject error into line 8 of `c_src/biquad_filter.cpp`, switch back to `main.cr`, compile, and verify auto-tab-switch to `c_src/biquad_filter.cpp`!
+    const brokenCppLines = cppEditorAudit.origCpp.split('\n');
+    brokenCppLines.splice(7, 0, 'int broken_probe_fn() { return undeclared_browser_clang_sym; }');
+    await cdp.evaluate(`window.__citrineStudio.setEditorCode(${JSON.stringify(brokenCppLines.join('\n'))})`);
+    await cdp.evaluate('window.__citrineStudio.openFile("main.cr")');
+    assert.equal(await cdp.evaluate('Boolean(document.getElementById("btn-format")?.disabled)'), false, 'Format button must re-enable on .cr tab');
+
+    await cdp.evaluate('void window.__citrineStudio.compile()');
+    await cdp.waitFor(
+      '!window.__citrineStudio.getState().busy && window.__citrineStudio.getState().activeFile === "c_src/biquad_filter.cpp"',
+      90000
+    );
+    assert.equal(await cdp.evaluate('window.__citrineStudio.getCursorLine()'), 8, 'Clang cross-file diagnostic must jump cursor to line 8 of c_src/biquad_filter.cpp');
+
+    // Restore valid C++17 source and verify full in-browser Clang 24 -> MIPS R5900 -> BOOT.ELF compile!
+    await cdp.evaluate(`window.__citrineStudio.setEditorCode(${JSON.stringify(cppEditorAudit.origCpp)})`);
+    await cdp.evaluate('void window.__citrineStudio.compile()');
+    await cdp.waitFor('!window.__citrineStudio.getState().busy && window.__citrineStudio.getState().lastCompileOk', 90000);
+
+    // Verify `+ C / C++` inline bridge scaffolder inside `Files` tab
+    await cdp.evaluate('window.__citrineStudio.switchPanel("files")');
+    await cdp.waitFor('document.getElementById("files-btn-new-c-bridge") !== null');
+    await cdp.evaluate(`(() => {
+      document.getElementById('files-btn-new-c-bridge').click();
+      const sel = document.getElementById('files-c-scaffold-kind');
+      sel.value = 'cpp';
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+      const inp = document.getElementById('files-c-scaffold-name');
+      inp.value = 'voice_fx';
+      document.getElementById('files-c-scaffold-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    })()`);
+    await cdp.waitFor('Boolean(window.__citrineStudio.getProjectTextFile("c_src/voice_fx_c_api.h"))', 10000);
+    const scaffoldedHdr = await cdp.evaluate('window.__citrineStudio.getProjectTextFile("c_src/voice_fx_c_api.h")');
+    assert.ok(scaffoldedHdr.includes('extern "C"'), 'Scaffolded C++ bridge header must declare extern "C"');
+    assert.ok(Boolean(await cdp.evaluate('window.__citrineStudio.getProjectTextFile("c_src/voice_fx.cpp")')));
+    assert.ok(Boolean(await cdp.evaluate('window.__citrineStudio.getProjectTextFile("src/voice_fx_lib.cr")')));
+    console.log('[3b/14] PASS — In-browser C/C++ syntax highlighting, cross-file Clang diagnostic jump, WASM C++17 compile & `+ C / C++` bridge scaffolder verified.');
 
     // Load `advanced/01_optical_music_player` and confirm `.ogg` tracks appear ONLY in `Assets` (with `+ Full Album` button inside `Assets`) and NEVER in left `#file-tabs`!
     await cdp.evaluate('window.__citrineStudio.loadExample("advanced/01_optical_music_player")');
@@ -493,7 +557,7 @@ async function main() {
     const zipRestored = await cdp.evaluate('window.__citrineStudio.getProjectTextFile("src/custom_stage.cr")');
     assert.equal(zipRestored, 'STAGE_ID = 42\n');
     await cdp.evaluate('window.__citrineStudio.loadExample("basic/01_the_program")');
-    console.log('[3/13] PASS — `Load -> Open Example` sectioned modal (87 Basic + 30 Advanced), Moonrise asset isolation & `.ZIP` round-trip verified.');
+    console.log('[3/14] PASS — `Load -> Open Example` sectioned modal (93 Basic + 31 Advanced), Moonrise asset isolation & `.ZIP` round-trip verified.');
 
     // 4. `Assets` Tab (`CC0 Library` inside `Assets`, 3D Preview & Auto `CREDITS.txt`)
     await cdp.evaluate('window.__citrineStudio.switchPanel("assets")');

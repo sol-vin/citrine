@@ -891,15 +891,353 @@ module Citrine
     def self.stop_cdda : Bool
       Citrine.stop_cdda
     end
+
+    # Hardware-accelerated Sony SPU2 16-byte ADPCM block encoder (28 `Int16` samples -> 16B Filter-1 ADPCM block).
+    # Lowered on PS2 directly to R5900 `Citrine_EncodeAdpcmBlocks`.
+    def self.encode_adpcm_blocks(
+      pcm_ptr : Pointer(Int16),
+      num_blocks : Int32,
+      stride : Int32,
+      loop_flag : Int32,
+      out_ptr : Pointer(UInt8),
+      hist_ptr : Pointer(Int32),
+    ) : Int32
+      return 0 if num_blocks <= 0
+      eff_stride = stride > 0 ? stride : 1
+      h1 = hist_ptr.null? ? 0 : hist_ptr[0]
+      b = 0
+      while b < num_blocks
+        base_idx = b * 28 * eff_stride
+        max_err = 0
+        sim_prev = h1
+        i = 0
+        while i < 28
+          s = pcm_ptr[base_idx + i * eff_stride].to_i32
+          pred = ((sim_prev * 60) + 32) >> 6
+          diff = s - pred
+          diff = -diff if diff < 0
+          max_err = diff if diff > max_err
+          sim_prev = s
+          i += 1
+        end
+        shift = 12
+        while shift > 0 && (max_err >> (12 - shift)) > 6
+          shift -= 1
+        end
+        out_base = b * 16
+        out_ptr[out_base] = (0x10 | shift).to_u8
+        out_ptr[out_base + 1] = (loop_flag & 0xFF).to_u8
+        step_shift = 12 - shift
+        pair = 0
+        while pair < 14
+          s0 = pcm_ptr[base_idx + (pair * 2) * eff_stride].to_i32
+          p0 = ((h1 * 60) + 32) >> 6
+          d0 = s0 - p0
+          n0 = step_shift > 0 ? ((d0 + (1 << (step_shift - 1))) >> step_shift) : d0
+          n0 = -8 if n0 < -8
+          n0 = 7 if n0 > 7
+          h1 = (p0 + ((n0 << 12) >> shift)).clamp(-32768, 32767)
+
+          s1 = pcm_ptr[base_idx + (pair * 2 + 1) * eff_stride].to_i32
+          p1 = ((h1 * 60) + 32) >> 6
+          d1 = s1 - p1
+          n1 = step_shift > 0 ? ((d1 + (1 << (step_shift - 1))) >> step_shift) : d1
+          n1 = -8 if n1 < -8
+          n1 = 7 if n1 > 7
+          h1 = (p1 + ((n1 << 12) >> shift)).clamp(-32768, 32767)
+
+          out_ptr[out_base + 2 + pair] = ((n0 & 0x0F) | ((n1 & 0x0F) << 4)).to_u8
+          pair += 1
+        end
+        b += 1
+      end
+      hist_ptr[0] = h1 unless hist_ptr.null?
+      num_blocks
+    end
+
+    # Real-time low-latency PCM audio synthesizer & DSP stream driving PlayStation 2 SPU2 Voices 22 & 23
+    # via `Citrine_EncodeAdpcmBlocks` and `Citrine.spu_stereo_ring` with zero steady-state heap allocations.
+    class PcmStream
+      MAX_BATCH_BLOCKS = 96
+
+      getter sample_rate : Int32
+      getter pitch_reg : Int32
+      getter volume_reg : Int32
+      getter played_blocks : Int32
+      getter queued_blocks : Int32
+
+      @stereo : Bool
+      @is_open : Bool
+      @is_paused : Bool
+      @carry_frames : Int32
+      @left_adpcm : Pointer(UInt8)
+      @right_adpcm : Pointer(UInt8)
+      @hist_buf : Pointer(Int32)
+      @state_buf : Pointer(UInt8)
+      @carry_pcm : Pointer(Int16)
+      @stage_pcm : Pointer(Int16)
+
+      def self.open(sample_rate : Int32 = 22_050, stereo : Bool = true, volume : Int32 = 0x3FFF) : PcmStream
+        PcmStream.new(sample_rate, stereo, volume)
+      end
+
+      def initialize(raw_rate : Int32 = 22_050, @stereo : Bool = true, raw_vol : Int32 = 0x3FFF)
+        @sample_rate = raw_rate.clamp(4_000, 48_000)
+        @pitch_reg = (((@sample_rate * 4096) + 24_000) // 48_000).clamp(64, 0x3FFF)
+        @volume_reg = raw_vol.clamp(0, 0x3FFF)
+        @played_blocks = 0
+        @queued_blocks = 0
+        @carry_frames = 0
+        @is_open = true
+        @is_paused = false
+
+        @left_adpcm = Pointer(UInt8).malloc(MAX_BATCH_BLOCKS * 16)
+        @right_adpcm = Pointer(UInt8).malloc(@stereo ? (MAX_BATCH_BLOCKS * 16) : 16)
+        @hist_buf = Pointer(Int32).malloc(4)
+        @hist_buf[0] = 0
+        @hist_buf[1] = 0
+        @hist_buf[2] = 0
+        @hist_buf[3] = 0
+        @state_buf = Pointer(UInt8).malloc(16)
+        i = 0
+        while i < 16
+          @state_buf[i] = 0_u8
+          i += 1
+        end
+        @carry_pcm = Pointer(Int16).malloc(56)
+        @stage_pcm = Pointer(Int16).malloc(MAX_BATCH_BLOCKS * 28 * 2)
+
+        start_arg0 = (@pitch_reg & 0x3FFF) | (@stereo ? 0x10000 : 0)
+        Citrine.spu_stereo_ring(1, start_arg0, 0, Pointer(UInt8).null, Pointer(UInt8).null, @state_buf)
+        Citrine.spu_stereo_ring(4, @volume_reg, 0, Pointer(UInt8).null, Pointer(UInt8).null, @state_buf)
+      end
+
+      def stereo? : Bool
+        @stereo
+      end
+
+      def open? : Bool
+        @is_open
+      end
+
+      def paused? : Bool
+        @is_paused
+      end
+
+      def channels : Int32
+        @stereo ? 2 : 1
+      end
+
+      private def read_state_i32(byte_off : Int32) : Int32
+        @state_buf[byte_off].to_i32 |
+          (@state_buf[byte_off + 1].to_i32 << 8) |
+          (@state_buf[byte_off + 2].to_i32 << 16) |
+          (@state_buf[byte_off + 3].to_i32 << 24)
+      end
+
+      # Polls the IOP `SD_VA_NAX` hardware ring state (`played_blocks` and `queued_blocks`).
+      def poll_state : Int32
+        return @played_blocks unless @is_open
+        Citrine.spu_stereo_ring(5, 0, @stereo ? 1 : 0, Pointer(UInt8).null, Pointer(UInt8).null, @state_buf)
+        @played_blocks = read_state_i32(4)
+        @queued_blocks = read_state_i32(8)
+        @played_blocks
+      end
+
+      def played_frames : Int32
+        @played_blocks * 28
+      end
+
+      def queued_frames : Int32
+        (@queued_blocks * 28) + @carry_frames
+      end
+
+      # Returns how many 28-frame ADPCM blocks are needed to keep the SPU2 ring filled to `target_blocks`.
+      def needed_blocks(target_blocks : Int32 = 48) : Int32
+        return 0 unless @is_open && !@is_paused
+        poll_state
+        need = target_blocks - @queued_blocks
+        need > 0 ? need : 0
+      end
+
+      # Returns how many PCM sample frames (`needed_blocks * 28`) should be synthesized this frame.
+      def needed_frames(target_blocks : Int32 = 48) : Int32
+        nb = needed_blocks(target_blocks)
+        nb > 0 ? (nb * 28) : 0
+      end
+
+      # Encodes and streams `frames` PCM frames (`Int16` interleaved `[L0, R0, L1, R1, ...]` when stereo,
+      # or `[M0, M1, ...]` when mono) into SPU2 Voices 22 & 23. Returns the number of 16B ADPCM blocks pushed.
+      def push_interleaved(pcm : Pointer(Int16), frames : Int32) : Int32
+        return 0 if !@is_open || frames <= 0 || pcm.null?
+
+        ch = @stereo ? 2 : 1
+        in_cursor = 0
+        rem_frames = frames
+        pushed_total = 0
+
+        # Fast path when no leftover carry frames exist and `frames >= 28`: encode directly from `pcm`!
+        if @carry_frames == 0
+          while rem_frames >= 28
+            blks = rem_frames // 28
+            blks = MAX_BATCH_BLOCKS if blks > MAX_BATCH_BLOCKS
+            src_ptr = pcm + (in_cursor * ch)
+            Audio.encode_adpcm_blocks(src_ptr, blks, ch, 2, @left_adpcm, @hist_buf)
+            r_ptr = if @stereo
+                      Audio.encode_adpcm_blocks(src_ptr + 1, blks, 2, 2, @right_adpcm, @hist_buf + 2)
+                      @right_adpcm
+                    else
+                      Pointer(UInt8).null
+                    end
+            Citrine.spu_stereo_ring(5, blks, @stereo ? 1 : 0, @left_adpcm, r_ptr, @state_buf)
+            @played_blocks = read_state_i32(4)
+            @queued_blocks = read_state_i32(8)
+            pushed_total += blks
+            consumed = blks * 28
+            in_cursor += consumed
+            rem_frames -= consumed
+          end
+
+          if rem_frames > 0
+            samples_tail = rem_frames * ch
+            src_tail = pcm + (in_cursor * ch)
+            k = 0
+            while k < samples_tail
+              @carry_pcm[k] = src_tail[k]
+              k += 1
+            end
+            @carry_frames = rem_frames
+          end
+          return pushed_total
+        end
+
+        # Stitch `@carry_pcm` (`1..27` frames) with incoming `pcm` inside preallocated `@stage_pcm`
+        max_stage_frames = MAX_BATCH_BLOCKS * 28
+        carry_samples = @carry_frames * ch
+        k = 0
+        while k < carry_samples
+          @stage_pcm[k] = @carry_pcm[k]
+          k += 1
+        end
+        staged_frames = @carry_frames
+        @carry_frames = 0
+
+        while rem_frames > 0
+          take = max_stage_frames - staged_frames
+          take = rem_frames if rem_frames < take
+          copy_samples = take * ch
+          dst_s = @stage_pcm + (staged_frames * ch)
+          src_s = pcm + (in_cursor * ch)
+          m = 0
+          while m < copy_samples
+            dst_s[m] = src_s[m]
+            m += 1
+          end
+          staged_frames += take
+          in_cursor += take
+          rem_frames -= take
+
+          if staged_frames >= 28
+            blks = staged_frames // 28
+            Audio.encode_adpcm_blocks(@stage_pcm, blks, ch, 2, @left_adpcm, @hist_buf)
+            r_ptr = if @stereo
+                      Audio.encode_adpcm_blocks(@stage_pcm + 1, blks, 2, 2, @right_adpcm, @hist_buf + 2)
+                      @right_adpcm
+                    else
+                      Pointer(UInt8).null
+                    end
+            Citrine.spu_stereo_ring(5, blks, @stereo ? 1 : 0, @left_adpcm, r_ptr, @state_buf)
+            @played_blocks = read_state_i32(4)
+            @queued_blocks = read_state_i32(8)
+            pushed_total += blks
+            consumed = blks * 28
+            leftover = staged_frames - consumed
+            if leftover > 0
+              rem_s = leftover * ch
+              tail_src = @stage_pcm + (consumed * ch)
+              t = 0
+              while t < rem_s
+                @stage_pcm[t] = tail_src[t]
+                t += 1
+              end
+            end
+            staged_frames = leftover
+          end
+        end
+
+        if staged_frames > 0
+          rem_s = staged_frames * ch
+          t = 0
+          while t < rem_s
+            @carry_pcm[t] = @stage_pcm[t]
+            t += 1
+          end
+          @carry_frames = staged_frames
+        end
+
+        pushed_total
+      end
+
+      def push_interleaved(pcm : Slice(Int16), frames : Int32 = -1) : Int32
+        ch = @stereo ? 2 : 1
+        avail_frames = pcm.size // ch
+        eff_frames = (frames < 0 || frames > avail_frames) ? avail_frames : frames
+        push_interleaved(pcm.to_unsafe, eff_frames)
+      end
+
+      def volume=(vol : Int32) : Int32
+        @volume_reg = vol.clamp(0, 0x3FFF)
+        if @is_open
+          Citrine.spu_stereo_ring(4, @volume_reg, 0, Pointer(UInt8).null, Pointer(UInt8).null, @state_buf)
+        end
+        @volume_reg
+      end
+
+      def pause : Nil
+        return if !@is_open || @is_paused
+        @is_paused = true
+        Citrine.spu_stereo_ring(2, 0, 0, Pointer(UInt8).null, Pointer(UInt8).null, @state_buf)
+        nil
+      end
+
+      def resume : Nil
+        return if !@is_open || !@is_paused
+        @is_paused = false
+        Citrine.spu_stereo_ring(3, 0, 0, Pointer(UInt8).null, Pointer(UInt8).null, @state_buf)
+        nil
+      end
+
+      def close : Nil
+        return unless @is_open
+        @is_open = false
+        @is_paused = false
+        Citrine.spu_stereo_ring(0, 0, 0, Pointer(UInt8).null, Pointer(UInt8).null, Pointer(UInt8).null)
+        GC.free(@left_adpcm.as(Void*)) unless @left_adpcm.null?
+        GC.free(@right_adpcm.as(Void*)) unless @right_adpcm.null?
+        GC.free(@hist_buf.as(Void*)) unless @hist_buf.null?
+        GC.free(@state_buf.as(Void*)) unless @state_buf.null?
+        GC.free(@carry_pcm.as(Void*)) unless @carry_pcm.null?
+        GC.free(@stage_pcm.as(Void*)) unless @stage_pcm.null?
+        @left_adpcm = Pointer(UInt8).null
+        @right_adpcm = Pointer(UInt8).null
+        @hist_buf = Pointer(Int32).null
+        @state_buf = Pointer(UInt8).null
+        @carry_pcm = Pointer(Int16).null
+        @stage_pcm = Pointer(Int16).null
+        nil
+      end
+    end
   end
 
   # Module-level aliases
   alias Sound = Audio::Sound
+  alias PcmStream = Audio::PcmStream
   alias AudioBus = Audio::Bus
   alias RepeatMode = Audio::RepeatMode
 end
 
 # Top-level convenience aliases
 alias Sound = Citrine::Audio::Sound
+alias PcmStream = Citrine::Audio::PcmStream
 alias AudioBus = Citrine::Audio::Bus
 alias RepeatMode = Citrine::Audio::RepeatMode

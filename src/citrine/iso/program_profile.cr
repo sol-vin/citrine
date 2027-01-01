@@ -1,5 +1,6 @@
 require "../compiler/opcode"
 require "../compiler/cbc_container"
+require "../compiler/c_abi_compiler"
 
 module Citrine
   module ISO
@@ -12,6 +13,29 @@ module Citrine
       def initialize(@type : UInt8, @u32_val : UInt32 = 0_u32, @str_val : String = "", @f32_val : Float32 = 0.0_f32)
       end
     end
+
+    record ProfileCImport,
+      idx : Int32,
+      c_symbol : String,
+      ret_kind : CAbiPrimKind,
+      variadic : Bool,
+      param_kinds : Array(CAbiPrimKind)
+
+    record ProfileCExport,
+      c_symbol : String,
+      fn_idx : Int32,
+      ret_kind : CAbiPrimKind,
+      param_kinds : Array(CAbiPrimKind)
+
+    record ProfileCCallbackSig,
+      sig_idx : Int32,
+      ret_kind : CAbiPrimKind,
+      param_kinds : Array(CAbiPrimKind)
+
+    record ProfileCExternVar,
+      idx : Int32,
+      c_symbol : String,
+      kind : CAbiPrimKind
 
     # Lightweight static metadata manifest extracted directly from a `.cbc` binary
     # without executing or pre-simulating any user code on the host machine.
@@ -29,6 +53,12 @@ module Citrine
       property has_peripherals : Bool
       property has_overlays : Bool
       property overlay_specs : Array(Tuple(UInt16, String, String)) # {id, target_name, source_path}
+      property release_mode : Bool
+      property c_objects : Array(String)
+      property c_imports : Hash(Int32, ProfileCImport)
+      property c_exports : Array(ProfileCExport)
+      property c_callback_sigs : Hash(Int32, ProfileCCallbackSig)
+      property c_extern_vars : Hash(Int32, ProfileCExternVar)
 
       def initialize(
         @strings = [] of String,
@@ -44,7 +74,18 @@ module Citrine
         @has_peripherals = false,
         @has_overlays = false,
         @overlay_specs = [] of Tuple(UInt16, String, String),
+        @release_mode = false,
+        @c_objects = [] of String,
+        @c_imports = Hash(Int32, ProfileCImport).new,
+        @c_exports = [] of ProfileCExport,
+        @c_callback_sigs = Hash(Int32, ProfileCCallbackSig).new,
+        @c_extern_vars = Hash(Int32, ProfileCExternVar).new,
       )
+      end
+
+      private def self.parse_prim_csv(csv : String) : Array(CAbiPrimKind)
+        return [] of CAbiPrimKind if csv.empty?
+        csv.split(",").map { |c| CAbiPrimKind.from_code(c.strip) }
       end
 
       def self.from_cbc(bytes : Bytes?) : ProgramProfile
@@ -58,6 +99,48 @@ module Citrine
             profile.boot_screen = false
           elsif s == "citrine:boot_screen:true"
             profile.boot_screen = true
+          elsif s == "citrine:release\t1"
+            profile.release_mode = true
+          elsif s.starts_with?("citrine:c_obj\t")
+            obj_p = s.split("\t", 2)[1]? || ""
+            profile.c_objects << obj_p unless obj_p.empty?
+          elsif s.starts_with?("citrine:c_import\t")
+            parts = s.split("\t", 6)
+            if parts.size >= 5
+              if idx = parts[1].to_i32?
+                c_sym = parts[2]
+                ret_k = CAbiPrimKind.from_code(parts[3])
+                var_f = parts[4] == "1"
+                p_kinds = parse_prim_csv(parts[5]? || "")
+                profile.c_imports[idx] = ProfileCImport.new(idx, c_sym, ret_k, var_f, p_kinds)
+              end
+            end
+          elsif s.starts_with?("citrine:c_export\t")
+            parts = s.split("\t", 5)
+            if parts.size >= 4
+              c_sym = parts[1]
+              if fn_i = parts[2].to_i32?
+                ret_k = CAbiPrimKind.from_code(parts[3])
+                p_kinds = parse_prim_csv(parts[4]? || "")
+                profile.c_exports << ProfileCExport.new(c_sym, fn_i, ret_k, p_kinds)
+              end
+            end
+          elsif s.starts_with?("citrine:c_sig\t")
+            parts = s.split("\t", 4)
+            if parts.size >= 3
+              if sig_i = parts[1].to_i32?
+                ret_k = CAbiPrimKind.from_code(parts[2])
+                p_kinds = parse_prim_csv(parts[3]? || "")
+                profile.c_callback_sigs[sig_i] = ProfileCCallbackSig.new(sig_i, ret_k, p_kinds)
+              end
+            end
+          elsif s.starts_with?("citrine:c_extvar\t")
+            parts = s.split("\t", 4)
+            if parts.size >= 4
+              if idx = parts[1].to_i32?
+                profile.c_extern_vars[idx] = ProfileCExternVar.new(idx, parts[2], CAbiPrimKind.from_code(parts[3]))
+              end
+            end
           elsif s.starts_with?("citrine:overlay:")
             # Format: "citrine:overlay:<id>:<target_name>:<source_path>"
             parts = s.split(":", 5)

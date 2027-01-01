@@ -34,8 +34,9 @@ const CRYSTAL_DECL_KEYWORDS = new Set([
   'class_getter', 'class_getter?', 'class_getter!',
   'class_property', 'class_property?', 'class_property!',
   'class_setter',
+  'lib', 'fun', 'union', 'type',
   'annotation', 'forall',
-  'typeof', 'sizeof', 'instance_sizeof', 'offsetof', 'pointerof',
+  'typeof', 'sizeof', 'alignof', 'instance_sizeof', 'offsetof', 'pointerof',
   'uninitialized', 'asm', 'is_a?', 'responds_to?', 'as', 'as?', 'nil?',
 ]);
 
@@ -255,8 +256,148 @@ export const citrineJsonLang = StreamLanguage.define(jsonParser);
 export const citrineMarkdownLang = StreamLanguage.define(markdownParser);
 export const citrineCnfLang = StreamLanguage.define(cnfParser);
 
+const C_CPP_KEYWORDS = new Set([
+  'if', 'else', 'for', 'while', 'do', 'switch', 'case', 'default', 'break', 'continue',
+  'return', 'goto', 'sizeof', 'alignof', 'alignas', 'typedef', 'struct', 'union', 'enum',
+  'static', 'extern', 'inline', 'const', 'volatile', 'restrict', '__restrict__', 'register', 'auto',
+  'class', 'namespace', 'using', 'template', 'typename', 'constexpr', 'noexcept',
+  'operator', 'new', 'delete', 'public', 'private', 'protected', 'virtual', 'override',
+  'final', 'explicit', 'friend', 'mutable', 'static_assert', 'decltype',
+  'reinterpret_cast', 'static_cast', 'const_cast', 'dynamic_cast', '__attribute__', '__asm__', 'asm',
+]);
+
+const C_CPP_BUILTIN_TYPES = new Set([
+  'void', 'bool', '_Bool', 'char', 'short', 'int', 'long', 'float', 'double', 'signed', 'unsigned',
+  'int8_t', 'uint8_t', 'int16_t', 'uint16_t', 'int32_t', 'uint32_t', 'int64_t', 'uint64_t',
+  'int_least8_t', 'uint_least8_t', 'int_least16_t', 'uint_least16_t',
+  'int_least32_t', 'uint_least32_t', 'int_least64_t', 'uint_least64_t',
+  'int_fast8_t', 'uint_fast8_t', 'int_fast16_t', 'uint_fast16_t',
+  'int_fast32_t', 'uint_fast32_t', 'int_fast64_t', 'uint_fast64_t',
+  'size_t', 'ssize_t', 'ptrdiff_t', 'intptr_t', 'uintptr_t', 'intmax_t', 'uintmax_t',
+  'wchar_t', 'char16_t', 'char32_t', 'FILE', 'va_list', 'nullptr_t',
+]);
+
+const C_CPP_ATOMS = new Set([
+  'true', 'false', 'NULL', 'nullptr',
+]);
+
+// Freestanding PS2 C17 & C++17 StreamLanguage (adapts across all 102 SOL.VIN palettes)
+const cCppParser = {
+  name: 'cpp',
+  startState() {
+    return { inBlockComment: false, inPreproc: false, inString: null };
+  },
+  copyState(st) {
+    return {
+      inBlockComment: st.inBlockComment,
+      inPreproc: st.inPreproc,
+      inString: st.inString,
+    };
+  },
+  token(stream, st) {
+    if (st.inBlockComment) {
+      if (stream.match(/^[\s\S]*?\*\//)) {
+        st.inBlockComment = false;
+      } else {
+        stream.skipToEnd();
+      }
+      return 'comment';
+    }
+
+    if (st.inString) {
+      const q = st.inString;
+      let escaped = false;
+      while (!stream.eol()) {
+        const ch = stream.next();
+        if (escaped) {
+          escaped = false;
+        } else if (ch === '\\') {
+          escaped = true;
+        } else if (ch === q) {
+          st.inString = null;
+          return 'string';
+        }
+      }
+      if (!escaped) st.inString = null;
+      return 'string';
+    }
+
+    if (stream.sol() && st.inPreproc) {
+      if (stream.match(/^.*\\$/)) {
+        return 'meta';
+      }
+      st.inPreproc = false;
+      stream.skipToEnd();
+      return 'meta';
+    }
+
+    if (stream.sol() && stream.match(/^\s*#\s*[A-Za-z_][A-Za-z0-9_]*/)) {
+      if (/\\$/.test(stream.string)) {
+        st.inPreproc = true;
+      }
+      stream.skipToEnd();
+      return 'meta';
+    }
+
+    if (stream.eatSpace()) return null;
+
+    if (stream.match(/^\/\/.*/)) return 'comment';
+    if (stream.match(/^\/\*/)) {
+      st.inBlockComment = true;
+      return this.token(stream, st);
+    }
+
+    if (stream.match(/^extern\s+"C"/)) return 'meta';
+
+    const ch = stream.peek();
+    if (ch === '"' || ch === "'") {
+      stream.next();
+      st.inString = ch;
+      return this.token(stream, st);
+    }
+
+    if (
+      stream.match(/^0[xX][0-9a-fA-F']+(?:\.[0-9a-fA-F']+)?(?:[pP][+-]?\d+)?[uUlLfF]*/) ||
+      stream.match(/^0[bB][01']+[uUlL]*/) ||
+      stream.match(/^(?:\d[\d']*\.(?:[\d']+)?|\.\d[\d']*)(?:[eE][+-]?\d+)?[fFlL]?/) ||
+      stream.match(/^\d[\d']*(?:[eE][+-]?\d+[fFlL]?|[uUlL]*)/)
+    ) {
+      return 'number';
+    }
+
+    if (stream.match(/^[A-Za-z_][A-Za-z0-9_]*/)) {
+      const word = stream.current();
+      if (word === 'this') return 'variable-2';
+      if (C_CPP_ATOMS.has(word)) return 'atom';
+      if (C_CPP_KEYWORDS.has(word)) return 'keyword';
+      if (C_CPP_BUILTIN_TYPES.has(word)) return 'tag';
+      if (word.length >= 2 && /^[A-Z][A-Z0-9_]+$/.test(word)) return 'qualifier';
+      if (/^[A-Z][A-Za-z0-9_]*$/.test(word) || /_t$/.test(word)) return 'tag';
+      if (/^\s*\(/.test(stream.string.slice(stream.pos))) return 'property';
+      return 'variable';
+    }
+
+    if (stream.match(/^(?:->|::|<<=|>>=|<<|>>|<=|>=|==|!=|&&|\|\||\+\+|--|[+\-*/%&|^~!=<>?:])/)) {
+      return 'operator';
+    }
+    if (stream.match(/^[{}()\[\];,.]/)) {
+      return 'punctuation';
+    }
+
+    stream.next();
+    return null;
+  },
+  languageData: {
+    commentTokens: { line: '//', block: { open: '/*', close: '*/' } },
+    closeBrackets: { brackets: ['(', '[', '{', "'", '"'] },
+  },
+};
+
+export const citrineCCppLang = StreamLanguage.define(cCppParser);
+
 export function getLanguageExtensionForPath(relPath) {
   const lower = String(relPath || '').toLowerCase();
+  if (/\.(?:c|cc|cpp|cxx|h|hh|hpp|hxx|inl)$/.test(lower)) return citrineCCppLang;
   if (/\.ya?ml$/.test(lower)) return citrineYamlLang;
   if (/\.json$/.test(lower)) return citrineJsonLang;
   if (/\.md$/.test(lower)) return citrineMarkdownLang;

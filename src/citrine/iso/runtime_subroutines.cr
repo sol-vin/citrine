@@ -423,6 +423,9 @@ module Citrine
         return "Citrine_GLStateControl" if label.starts_with?("gl3d_")
         return "Citrine_ShadeMeshLights" if label.starts_with?("ltk_")
         return "Citrine_RaytraceScene" if label.starts_with?("rtk_")
+        if owner = resolve_c_runtime_shim_owner(label)
+          return owner
+        end
         nil
       end
 
@@ -452,7 +455,8 @@ module Citrine
                   emit_strings_stub(sname, emitter, profile) ||
                   emit_concurrency_stub(sname, emitter, profile, sched_addr) ||
                   emit_overlay_stub(sname, emitter, profile) ||
-                  emit_peripherals_stub(sname, emitter, profile)
+                  emit_peripherals_stub(sname, emitter, profile) ||
+                  emit_c_runtime_shim_stub(sname, emitter, profile)
 
         unless handled
           emitter.addiu(SP, SP, -32)

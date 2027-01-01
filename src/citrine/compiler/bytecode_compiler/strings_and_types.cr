@@ -972,6 +972,26 @@ module Citrine
     end
 
     private def compute_static_sizeof(type_node : Crystal::ASTNode, instance_mode : Bool = false) : Int32
+      if !instance_mode
+        c_type_s = type_node.is_a?(Crystal::TypeOf) ? resolve_c_type_name_str(infer_typeof_string(type_node)) : resolve_c_type_string(type_node, @current_namespace || "", @program)
+        if rec = resolve_c_record(c_type_s)
+          return rec.byte_size
+        end
+        if c_type_s.starts_with?("StaticArray(") && c_type_s.ends_with?(")")
+          targs = split_top_level_type_args(c_type_s[12...-1])
+          elem_t = targs[0]? || "UInt8"
+          cnt = (targs[1]?.try(&.to_i32?) || 1).clamp(1, 1_048_576)
+          return pointer_element_stride("Pointer(#{elem_t})") * cnt
+        end
+        case c_type_s
+        when "UInt8", "Int8", "Bool"                         then return 1
+        when "UInt16", "Int16"                               then return 2
+        when "Int32", "UInt32", "Float32", "Char", "Pointer" then return 4
+        when "Int64", "UInt64", "Float64"                    then return 8
+        else
+          return 4 if c_type_s.starts_with?("Pointer(") || c_type_s.starts_with?("Proc(")
+        end
+      end
       raw = (type_node.is_a?(Crystal::TypeOf) ? infer_typeof_string(type_node) : type_node.to_s).strip.gsub(/^::/, "")
       if !instance_mode
         case raw
@@ -982,6 +1002,10 @@ module Citrine
         end
       end
       t_str = type_node.is_a?(Crystal::TypeOf) ? raw : normalize_type_name(type_node.to_s)
+
+      if rec2 = resolve_c_record(t_str)
+        return rec2.byte_size
+      end
 
       if cls = (@classes[t_str]? || @classes[t_str.split("::").last]?)
         fc = ::Math.max(cls.fields.size, 1)
@@ -999,17 +1023,35 @@ module Citrine
 
     private def compute_static_alignof(type_node : Crystal::ASTNode, instance_mode : Bool = false) : Int32
       return 16 if instance_mode
-      raw = (type_node.is_a?(Crystal::TypeOf) ? infer_typeof_string(type_node) : type_node.to_s).strip.gsub(/^::/, "")
-      case raw
-      when "UInt8", "Int8", "Bool" then 1
-      when "UInt16", "Int16"       then 2
-      when "Int64", "UInt64"       then 8
-      else                              4
+      c_type_s = type_node.is_a?(Crystal::TypeOf) ? resolve_c_type_name_str(infer_typeof_string(type_node)) : resolve_c_type_string(type_node, @current_namespace || "", @program)
+      if rec = resolve_c_record(c_type_s)
+        return rec.alignment
+      end
+      if c_type_s.starts_with?("StaticArray(") && c_type_s.ends_with?(")")
+        targs = split_top_level_type_args(c_type_s[12...-1])
+        elem_t = targs[0]? || "UInt8"
+        return compute_static_alignof(Crystal::Path.new(elem_t.split("::")), false)
+      end
+      case c_type_s
+      when "UInt8", "Int8", "Bool"      then 1
+      when "UInt16", "Int16"            then 2
+      when "Int64", "UInt64", "Float64" then 8
+      else                                   4
       end
     end
 
     private def compute_static_offsetof(node : Crystal::OffsetOf) : Int32
       t_node = node.offsetof_type
+      fname = node.offset.to_s.gsub(/^@/, "")
+      c_type_s = t_node.is_a?(Crystal::TypeOf) ? resolve_c_type_name_str(infer_typeof_string(t_node)) : resolve_c_type_string(t_node, @current_namespace || "", @program)
+      if rec = resolve_c_record(c_type_s)
+        if fld = rec.field_map[fname]?
+          return fld.byte_offset
+        else
+          compile_error("Unknown field '@#{fname}' on C #{rec.is_union ? "union" : "struct"} '#{rec.full_name}' in offsetof", node)
+        end
+      end
+
       t_str = if t_node.is_a?(Crystal::Generic)
                 ensure_generic_instantiated(t_node.name.to_s, t_node.type_vars.map(&.to_s))
               elsif t_node.is_a?(Crystal::TypeOf)
@@ -1017,11 +1059,15 @@ module Citrine
               else
                 normalize_type_name(t_node.to_s)
               end
+      if rec2 = resolve_c_record(t_str)
+        if fld = rec2.field_map[fname]?
+          return fld.byte_offset
+        end
+      end
       cls = @classes[t_str]? || @classes[t_str.split("::").last]?
       unless cls
         compile_error("Unknown type '#{t_node}' in offsetof", node)
       end
-      fname = node.offset.to_s.gsub(/^@/, "")
       if fidx = cls.fields[fname]?
         fidx * 4
       else

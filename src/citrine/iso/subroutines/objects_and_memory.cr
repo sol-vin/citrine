@@ -1060,8 +1060,8 @@ module Citrine
 
           emitter.move(A0, S3)
           emitter.li(A1, 256)
-          emitter.lw(T7, -4, S0) # func_idx
-          emitter.bltz(T7, "pcall_fb_sz")
+          emitter.lw(T7, -4, S0) # func_idx (< 0 means C function pointer Proc with sig_idx = -1 - func_idx)
+          emitter.bltz(T7, "pcall_c_fn")
           emitter.nop
           emitter.andi(T8, T7, MM::OVERLAY_FN_TAG_BIT.to_i32)
           emitter.beqz(T8, "pcall_host_fb")
@@ -1144,6 +1144,16 @@ module Citrine
 
           emitter.label("pcall_dead_ovl")
           emitter.move(V0, ZERO)
+          emitter.j("pcall_ret")
+          emitter.nop
+
+          emitter.label("pcall_c_fn")
+          emitter.nor(A0, T7, ZERO) # sig_idx = ~func_idx = -1 - func_idx
+          emitter.lw(A1, 0, S0)     # raw C function pointer stored in env_ptr slot
+          emitter.move(A2, S1)      # args_ptr
+          emitter.move(A3, S2)      # argc
+          emitter.call("cabi_dispatch_c_proc")
+          emitter.lw(FP, 24, SP)
 
           emitter.label("pcall_ret")
           emitter.lw(S3, 8, SP)

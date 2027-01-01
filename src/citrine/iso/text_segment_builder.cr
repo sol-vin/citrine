@@ -5,6 +5,7 @@ require "./rodata_segment_builder"
 require "./runtime_subroutines"
 require "./pad_runtime_payload"
 require "./mips_compiler"
+require "./c_abi_linker"
 require "./splash_screen_builder"
 
 module Citrine
@@ -25,6 +26,7 @@ module Citrine
       getter profile : ProgramProfile
       getter rodata : RodataResult
       getter mips_compiler : MipsCompiler? = nil
+      getter c_plan : CAbiLinker::LinkPlan? = nil
       getter active_code_bytes : Int32 = 0
       property keep_all_stubs : Bool
 
@@ -33,16 +35,31 @@ module Citrine
         builder.build
       end
 
-      def self.build(profile : ProgramProfile, rodata : RodataResult, cbc_bytes : Bytes?, keep_all_stubs : Bool? = nil) : Tuple(Bytes, MipsEmitter, MipsCompiler?)
+      def self.build(
+        profile : ProgramProfile,
+        rodata : RodataResult,
+        cbc_bytes : Bytes?,
+        keep_all_stubs : Bool? = nil,
+        c_plan : CAbiLinker::LinkPlan? = nil,
+      ) : Tuple(Bytes, MipsEmitter, MipsCompiler?)
         effective_keep = keep_all_stubs.nil? ? cbc_bytes.nil? : keep_all_stubs
-        builder = new(profile, rodata, cbc_bytes, keep_all_stubs: effective_keep)
+        builder = new(profile, rodata, cbc_bytes, keep_all_stubs: effective_keep, c_plan: c_plan)
         bytes, emitter = builder.build
         {bytes, emitter, builder.mips_compiler}
       end
 
-      def initialize(@profile : ProgramProfile, @rodata : RodataResult, @cbc_bytes : Bytes? = nil, @keep_all_stubs : Bool = false)
+      def initialize(
+        @profile : ProgramProfile,
+        @rodata : RodataResult,
+        @cbc_bytes : Bytes? = nil,
+        @keep_all_stubs : Bool = false,
+        @c_plan : CAbiLinker::LinkPlan? = nil,
+      )
         if bytes = @cbc_bytes
           compiler = MipsCompiler.new
+          compiler.profile = @profile
+          compiler.c_link_plan = @c_plan
+          compiler.release_mode = @profile.release_mode
           compiler.load_cbc(bytes)
           @mips_compiler = compiler
         end
@@ -83,6 +100,18 @@ module Citrine
         emitter.addiu(T1, T1, -1)
         emitter.bnez(T1, "bss_clear_loop")
         emitter.nop
+
+        # Clear isolated non-GC C/C++ `.c_bss` region when linked C/C++ globals are present
+        if (cp = @c_plan) && cp.c_bss_size > 0_u32
+          emitter.li(T0, cp.c_bss_vaddr)
+          emitter.li(T1, cp.c_bss_size // 16_u32)
+          emitter.label("c_bss_clear_loop")
+          emitter.sq(ZERO, 0, T0)
+          emitter.addiu(T0, T0, 16)
+          emitter.addiu(T1, T1, -1)
+          emitter.bnez(T1, "c_bss_clear_loop")
+          emitter.nop
+        end
 
         emitter.lui(T0, MemoryMap::SPRAM_UPPER16)
 
@@ -300,6 +329,29 @@ module Citrine
             emitter.lui(T0, MemoryMap::SPRAM_UPPER16)
             emitter.addiu(T1, FP, main_bytes)
             emitter.sw(T1, MemoryMap::SPRAM_ACTIVE_REG_END, T0)
+            emitter.sw(FP, MemoryMap::SPRAM_C_SAVED_FP, T0)
+
+            # Run C++17 `.init_array` / `.ctors` static constructors after heap & SPRAM initialization
+            if (cp = @c_plan) && cp.init_array_count > 0 && cp.init_array_vaddr > 0_u32
+              emitter.li(S0, cp.init_array_vaddr)
+              emitter.li(S1, cp.init_array_count)
+              emitter.label("c_init_array_loop")
+              emitter.lw(T9, 0, S0)
+              emitter.beqz(T9, "c_init_array_next")
+              emitter.nop
+              emitter.addiu(T2, T9, 1)
+              emitter.beqz(T2, "c_init_array_next")
+              emitter.nop
+              emitter.jalr(T9)
+              emitter.nop
+              emitter.label("c_init_array_next")
+              emitter.addiu(S0, S0, 4)
+              emitter.addiu(S1, S1, -1)
+              emitter.bgtz(S1, "c_init_array_loop")
+              emitter.nop
+              emitter.lui(FP, MemoryMap::SPRAM_UPPER16)
+              emitter.ori(FP, FP, MemoryMap::SPRAM_REG_WINDOW_BASE)
+            end
 
             emitter.lui(T0, MemoryMap::SPRAM_UPPER16)
             [16, 20, 24, 28, 36, 40, 44, 48].each do |off|
@@ -359,12 +411,48 @@ module Citrine
           if compiler = @mips_compiler
             compiler.compile_all(emitter, @rodata)
           end
+          if cp = @c_plan
+            cp.needed_shims.each do |c_sym|
+              RuntimeSubroutines.emit_single_stub(
+                RuntimeSubroutines.c_shim_label(c_sym),
+                emitter,
+                @profile,
+                @rodata.digit_table_addr,
+                @rodata.sched_addr,
+                @rodata.button_msg_addrs,
+                @rodata.font_table_addr,
+                @rodata.texture_table_addr
+              )
+            end
+          end
+          link_reachable_subroutines(emitter)
         else
           if compiler = @mips_compiler
             compiler.compile_all(emitter, @rodata)
           end
           RuntimeSubroutines.emit_inline_asm(emitter, @profile.inline_asm_words)
+          if cp = @c_plan
+            cp.needed_shims.each do |c_sym|
+              RuntimeSubroutines.emit_single_stub(
+                RuntimeSubroutines.c_shim_label(c_sym),
+                emitter,
+                @profile,
+                @rodata.digit_table_addr,
+                @rodata.sched_addr,
+                @rodata.button_msg_addrs,
+                @rodata.font_table_addr,
+                @rodata.texture_table_addr
+              )
+            end
+          end
           link_reachable_subroutines(emitter)
+        end
+
+        unless emitter.labels.has_key?("cabi_dispatch_c_proc")
+          emitter.label("cabi_dispatch_c_proc")
+          emitter.move(V0, ZERO)
+          emitter.jr(RA)
+          emitter.nop
         end
 
         unless emitter.labels.has_key?("citrine_func_table")
@@ -384,6 +472,10 @@ module Citrine
           emitter.nop
         end
 
+        if cp = @c_plan
+          cp.place_text_sections!(emitter)
+        end
+
         curr_bytes = emitter.words.size * 4
         @active_code_bytes = curr_bytes
         if curr_bytes > MemoryMap::TEXT_MAX_BYTES.to_i32
@@ -392,6 +484,9 @@ module Citrine
         target_size = {TEXT_MIN_SIZE.to_i32, ((curr_bytes + 15) & ~15)}.max
         emitter.pad_to(target_size)
         emitter.resolve!
+        if cp = @c_plan
+          cp.apply_relocations!(emitter)
+        end
         {emitter.to_slice, emitter}
       end
 

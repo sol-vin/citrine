@@ -20,6 +20,12 @@ module Citrine
           out_boxed << vname if vname != "self"
         end
         scan_boxed_locals(node.exp, candidate_locals, out_boxed, inside_proc, proc_bound)
+      when Crystal::Out
+        if node.exp.is_a?(Crystal::Var)
+          vname = node.exp.as(Crystal::Var).name
+          candidate_locals << vname unless inside_proc
+          out_boxed << vname if vname != "self"
+        end
       when Crystal::ProcLiteral
         inner_bound = proc_bound ? proc_bound.dup : Set(String).new
         node.def.args.each { |a| inner_bound << a.name }
@@ -167,6 +173,12 @@ module Citrine
                         obj.is_a?(Crystal::StringLiteral)
       end
       mname = node.name
+      obj_s = node.obj ? node.obj.to_s : ""
+      if (obj_s.empty? || obj_s == "Citrine") && ["main_loop", "draw", "draw_2d", "draw_3d", "gl"].includes?(mname)
+        return false
+      elsif (obj_s == "Draw3D" || obj_s == "Citrine::Draw3D") && mname == "mode"
+        return false
+      end
       @program_defs.each do |dkey, dnode|
         barg = dnode.block_arg
         next unless barg && !barg.name.empty?
@@ -416,16 +428,61 @@ module Citrine
       exp = node.exp
       case exp
       when Crystal::Var
-        ensure_var_boxed_in_frame(exp.name, allocator, instructions)
-        box_reg = allocator.get_local(exp.name).not_nil!
-        instructions << Instruction.encode_abc(Opcode::Move, dest, box_reg, 0_u8)
+        if is_c_record_type?(@var_types[exp.name]?)
+          if @boxed_vars.includes?(exp.name)
+            ensure_var_boxed_in_frame(exp.name, allocator, instructions)
+            box_reg = allocator.get_local(exp.name).not_nil!
+            emit_native_call(NativeId::BoxUnbox, [box_reg], allocator, instructions, dest)
+          elsif loc_r = allocator.get_local(exp.name)
+            instructions << Instruction.encode_abc(Opcode::Move, dest, loc_r, 0_u8)
+          else
+            instructions << Instruction.encode_load_nil(dest)
+          end
+          dest
+        else
+          ensure_var_boxed_in_frame(exp.name, allocator, instructions)
+          box_reg = allocator.get_local(exp.name).not_nil!
+          instructions << Instruction.encode_abc(Opcode::Move, dest, box_reg, 0_u8)
+          dest
+        end
+      when Crystal::ReadInstanceVar
+        fname = exp.name.gsub(/^@/, "")
+        if tup = try_compile_c_record_address_expr(exp.obj, allocator, instructions, fn)
+          rec_layout, base_r, _ = tup
+          if fld = rec_layout.field_map[fname]?
+            off_r = emit_int32_const_reg(fld.byte_offset, allocator, instructions)
+            instructions << Instruction.encode_rrr(Opcode::Add, AddSubOp::AddI32.value, dest, base_r, off_r)
+            allocator.free_temp(off_r)
+            allocator.free_temp(base_r)
+            return dest
+          end
+          allocator.free_temp(base_r)
+        end
+        recv_r = compile_node(exp.obj, allocator, instructions, fn)
+        rt = infer_expr_type(exp.obj)
+        cls = rt ? (@classes[rt]? || @classes[rt.split("::").last]?) : nil
+        if cls && (f_idx = cls.fields[fname]?)
+          off_reg = emit_int32_const_reg(f_idx * 4, allocator, instructions)
+          emit_native_call(NativeId::PointerOffset, [recv_r, off_reg], allocator, instructions, dest)
+          allocator.free_temp(off_reg)
+        else
+          instructions << Instruction.encode_load_nil(dest)
+        end
+        allocator.free_temp(recv_r)
         dest
       when Crystal::InstanceVar
         if (cls = @current_class) && (self_reg = @current_self_reg)
+          clean_iv = exp.name.gsub(/^@/, "")
           f_idx = cls.field_index(exp.name)
-          off_reg = emit_int32_const_reg(f_idx * 4, allocator, instructions)
-          emit_native_call(NativeId::PointerOffset, [self_reg, off_reg], allocator, instructions, dest)
-          allocator.free_temp(off_reg)
+          if is_c_record_type?(cls.field_types[clean_iv]?)
+            f_reg = emit_int32_const_reg(f_idx, allocator, instructions)
+            emit_native_call(NativeId::ObjectGetField, [self_reg, f_reg], allocator, instructions, dest)
+            allocator.free_temp(f_reg)
+          else
+            off_reg = emit_int32_const_reg(f_idx * 4, allocator, instructions)
+            emit_native_call(NativeId::PointerOffset, [self_reg, off_reg], allocator, instructions, dest)
+            allocator.free_temp(off_reg)
+          end
           dest
         else
           instructions << Instruction.encode_load_nil(dest)

@@ -113,9 +113,47 @@ module Citrine
         end
       when Crystal::UninitializedVar
         target_name = node.var.to_s
-        @var_types[target_name] = normalize_type_name(node.declared_type.to_s)
+        raw_decl_s = node.declared_type.to_s
+        resolved_c_t = resolve_c_type_string(node.declared_type, @current_namespace || "", @program)
+        decl_t = normalize_type_name(raw_decl_s)
+        @var_types[target_name] = decl_t
         local_reg = allocator.allocate_local(target_name)
-        instructions << Instruction.encode_load_nil(local_reg)
+        if rec = resolve_c_record(resolved_c_t) || resolve_c_record(decl_t)
+          @var_types[target_name] = rec.full_name
+          alloc_bytes = ::Math.max(rec.byte_size, 16)
+          sz_r = emit_int32_const_reg(alloc_bytes, allocator, instructions)
+          val_r = allocator.alloc_temp
+          instructions << Instruction.new(Instruction.call_native_raw(val_r, sz_r, NativeId::PointerMallocAtomic))
+          allocator.free_temp(sz_r)
+          if @boxed_vars.includes?(target_name)
+            emit_native_call(NativeId::BoxNew, [val_r], allocator, instructions, local_reg)
+            @allocated_boxes << target_name
+            allocator.free_temp(val_r)
+          else
+            instructions << Instruction.encode_abc(Opcode::Move, local_reg, val_r, 0_u8)
+            allocator.free_temp(val_r)
+          end
+        elsif resolved_c_t.starts_with?("StaticArray(") && resolved_c_t.ends_with?(")")
+          targs = split_top_level_type_args(resolved_c_t[12...-1])
+          elem_t = targs[0]? || "UInt8"
+          cnt = (targs[1]?.try(&.to_i32?) || 1).clamp(1, 1_048_576)
+          elem_sz = pointer_element_stride("Pointer(#{elem_t})")
+          @var_types[target_name] = "Pointer(#{elem_t})"
+          sz_r = emit_int32_const_reg(::Math.max(elem_sz * cnt, 16), allocator, instructions)
+          val_r = allocator.alloc_temp
+          instructions << Instruction.new(Instruction.call_native_raw(val_r, sz_r, NativeId::PointerMallocAtomic))
+          allocator.free_temp(sz_r)
+          if @boxed_vars.includes?(target_name)
+            emit_native_call(NativeId::BoxNew, [val_r], allocator, instructions, local_reg)
+            @allocated_boxes << target_name
+            allocator.free_temp(val_r)
+          else
+            instructions << Instruction.encode_abc(Opcode::Move, local_reg, val_r, 0_u8)
+            allocator.free_temp(val_r)
+          end
+        else
+          instructions << Instruction.encode_load_nil(local_reg)
+        end
         local_reg
       when Crystal::Case
         compile_case(node, allocator, instructions, fn)
@@ -164,7 +202,8 @@ module Citrine
       when Crystal::VisibilityModifier
         compile_node(node.exp, allocator, instructions, fn)
       when Crystal::Nop, Crystal::Macro, Crystal::Def, Crystal::ClassDef, Crystal::ModuleDef, Crystal::EnumDef, Crystal::Alias,
-           Crystal::Include, Crystal::Extend, Crystal::Annotation, Crystal::AnnotationDef, Crystal::Require
+           Crystal::Include, Crystal::Extend, Crystal::Annotation, Crystal::AnnotationDef, Crystal::Require,
+           Crystal::LibDef, Crystal::FunDef, Crystal::CStructOrUnionDef, Crystal::TypeDef, Crystal::ExternalVar
         dest = allocator.alloc_temp
         instructions << Instruction.encode_load_nil(dest)
         dest
@@ -311,6 +350,18 @@ module Citrine
       resolve_class_info(val_type).try(&.is_struct) == true
     end
 
+    private def is_fresh_c_record_expr?(rhs : Crystal::ASTNode) : Bool
+      return false unless rhs.is_a?(Crystal::Call)
+      return true if rhs.name == "new"
+      if r_obj = rhs.obj
+        clean_o = r_obj.to_s.strip.gsub(/^::/, "")
+        if imp = @c_import_map["#{clean_o}.#{rhs.name}"]?
+          return imp.return_kind == CAbiPrimKind::CStructVal
+        end
+      end
+      false
+    end
+
     private def should_copy_struct_rhs?(rhs : Crystal::ASTNode, val_type : String?) : Bool
       return false unless is_struct_type_name?(val_type)
       if rhs.is_a?(Crystal::Call) && (rhs.name == "new" || rhs.name == "[]" || rhs.name == "+" || rhs.name == "-" || rhs.name == "*" || rhs.name == "/" || rhs.name == "cross")
@@ -367,6 +418,10 @@ module Citrine
         raw_val_reg = compile_node(node.value, allocator, instructions, fn)
         val_reg = if should_copy_struct_rhs?(node.value, inf_ivar || cls.field_types[clean_ivar]?)
                     cp = emit_native_call(NativeId::StructCopy, [raw_val_reg], allocator, instructions)
+                    allocator.free_temp(raw_val_reg)
+                    cp
+                  elsif (c_rec_iv = resolve_c_record(inf_ivar || cls.field_types[clean_ivar]?)) && !is_fresh_c_record_expr?(node.value)
+                    cp = emit_c_record_copy(c_rec_iv, raw_val_reg, allocator, instructions)
                     allocator.free_temp(raw_val_reg)
                     cp
                   else
@@ -455,6 +510,11 @@ module Citrine
 
       eff_val_reg = if should_copy_struct_rhs?(node.value, val_type || @var_types[target_name]?)
                       copy_dest = emit_native_call(NativeId::StructCopy, [val_reg], allocator, instructions)
+                      allocator.free_temp(val_reg)
+                      copy_dest
+                    elsif (c_rec = resolve_c_record(val_type || @var_types[target_name]?)) &&
+                          !is_fresh_c_record_expr?(node.value)
+                      copy_dest = emit_c_record_copy(c_rec, val_reg, allocator, instructions)
                       allocator.free_temp(val_reg)
                       copy_dest
                     else

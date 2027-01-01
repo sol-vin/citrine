@@ -244,11 +244,11 @@ module Citrine
           emitter.jump("gc_scan_fibers_loop")
           emitter.nop
 
-          # --- 1f. Scan Static .bss Class/Module Properties & Saved Unwind $s2..$s7 (0x002A0000..0x002AC200) ---
+          # --- 1f. Scan Static .bss Class/Module Properties, Saved Unwind $s2..$s7 & C Callback Proc Roots ---
           emitter.label("gc_scan_bss_init")
           emitter.lui(A0, (MM::CLASS_PROP_BASE >> 16).to_i32)
-          emitter.lui(A1, (MM::EXC_SAVED_REGS_LIMIT >> 16).to_i32)
-          emitter.ori(A1, A1, (MM::EXC_SAVED_REGS_LIMIT & 0xFFFF).to_i32)
+          emitter.lui(A1, (MM::C_CALLBACK_PROCS_LIMIT >> 16).to_i32)
+          emitter.ori(A1, A1, (MM::C_CALLBACK_PROCS_LIMIT & 0xFFFF).to_i32)
           emitter.call("gc_mark_range")
 
           # Root runtime-owned VFS DISC.TOC pointer (0x002B0104) & active overlay shared state (0x002B0158)
@@ -586,8 +586,14 @@ module Citrine
           emitter.bne(T8, T9, "gc_sweep_corrupt_break")
           emitter.nop
 
-          # Unmarked ALIVE chunk: check FLAG_HAS_FINALIZER (bit 30 = 0x40000000)
+          # Unmarked ALIVE chunk: keep C/C++ manual-lifetime allocations (FLAG_C_PINNED = 0x08000000) alive until free()/delete!
           emitter.lw(T8, -8, S4)
+          emitter.lui(T9, (Citrine::Runtime::ObjectLayout::FLAG_C_PINNED >> 16).to_i32)
+          emitter.and_(T9, T8, T9)
+          emitter.bnez(T9, "gc_unmark_live")
+          emitter.nop
+
+          # Check FLAG_HAS_FINALIZER (bit 30 = 0x40000000)
           emitter.lui(T9, 0x4000)
           emitter.and_(T9, T8, T9)
           emitter.beqz(T9, "gc_reclaim_unmarked")

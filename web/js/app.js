@@ -159,6 +159,8 @@ const state = {
   focusMode: 'none', // 'none' | 'editor' | 'right'
   collapsedFolders: new Set(),
   filesInlinePrompt: null, // null | { mode: 'new-file' | 'new-folder' | 'rename', targetPath?: string, defaultVal: string }
+  cBridgeScaffoldOpen: false,
+  cBridgeScaffoldKind: 'cpp', // 'c' | 'cpp'
   loadNewBlankOpen: false,
   lastIsoResult: null,
   examplesCategory: 'basic',
@@ -574,6 +576,15 @@ const editorView = new EditorView({
   parent: el.editorMount,
 });
 
+function getSourceFileIconClass(relPath) {
+  const lower = String(relPath || '').toLowerCase();
+  if (lower.endsWith('.cr')) return 'fa-regular fa-gem';
+  if (lower.endsWith('.c')) return 'fa-solid fa-c';
+  if (/\.(?:cc|cpp|cxx)$/.test(lower)) return 'fa-solid fa-code';
+  if (/\.(?:h|hh|hpp|hxx|inl)$/.test(lower)) return 'fa-solid fa-heading';
+  return 'fa-regular fa-file-lines';
+}
+
 function setEditorDocument(relPath, content) {
   suppressEditorSave = true;
   editorView.dispatch({
@@ -582,19 +593,48 @@ function setEditorDocument(relPath, content) {
   });
   editorView.dispatch(setDiagnostics(editorView.state, []));
   if (el.activeFileBanner) el.activeFileBanner.textContent = relPath;
+  if (el.btnFormat) {
+    const isCr = String(relPath || '').toLowerCase().endsWith('.cr');
+    el.btnFormat.disabled = !isCr;
+    el.btnFormat.title = isCr
+      ? 'Format current Crystal file (Ctrl+Shift+F)'
+      : 'Code formatter is available for Crystal (.cr) files';
+  }
   suppressEditorSave = false;
 }
 
-function applyCompileDiagnostic(errObj) {
+function resolveDiagnosticProjectFile(rawFile) {
+  if (!rawFile || !state.project || !state.project.textFiles) return null;
+  let clean = String(rawFile).replace(/\\/g, '/').trim();
+  if (!clean) return null;
+  clean = clean.replace(/^\/work\/project\//, '').replace(/^\.\//, '').replace(/^\/+/, '');
+  if (state.project.textFiles[clean] !== undefined && isCodeEditorFile(clean)) {
+    return clean;
+  }
+  const allCode = listSourceCodeFiles();
+  const suffixHit = allCode.find((k) => clean.endsWith(`/${k}`) || k.endsWith(`/${clean}`));
+  return suffixHit || null;
+}
+
+async function applyCompileDiagnostic(errObj) {
   if (!errObj || !errObj.line) {
     editorView.dispatch(setDiagnostics(editorView.state, []));
     return;
+  }
+  const diagFile = resolveDiagnosticProjectFile(errObj.file);
+  if (diagFile && diagFile !== state.activeFile) {
+    if (state.focusMode === 'right') setFocusMode('none');
+    await openFileInStudio(diagFile);
   }
   const lineNum = Math.max(1, Math.min(editorView.state.doc.lines, Number(errObj.line) || 1));
   const lineInfo = editorView.state.doc.line(lineNum);
   const colOff = Math.max(0, Math.min(lineInfo.length, (Number(errObj.column) || 1) - 1));
   const from = lineInfo.from + colOff;
   const to = Math.min(lineInfo.to, from + Math.max(1, Number(errObj.size) || lineInfo.length - colOff || 1));
+  editorView.dispatch({
+    selection: { anchor: from, head: from },
+    effects: EditorView.scrollIntoView(from, { y: 'center' }),
+  });
   editorView.dispatch(
     setDiagnostics(editorView.state, [
       {
@@ -742,11 +782,12 @@ studioWorker.onmessage = async (ev) => {
     }
     return;
   }
-  if (msg.type === 'invoke-macro-tool') {
+  if (msg.type === 'invoke-macro-tool' || msg.type === 'invoke-c-compiler') {
+    const workerCmd = msg.type === 'invoke-c-compiler' ? 'compile-c-mips' : 'invoke-macro-tool';
     try {
       const tw = ensureTopLevelMacroToolWorker();
       tw.postMessage({
-        cmd: 'invoke-macro-tool',
+        cmd: workerCmd,
         baseUrl: msg.baseUrl,
         reqJson: msg.reqJson,
         filesSnapshot: msg.filesSnapshot,
@@ -1139,7 +1180,7 @@ function renderFilesTreeTab() {
       const isEntry = f.fullPath === state.project.entry;
       const isCr = f.fullPath.endsWith('.cr');
       const sz = formatBytes(enc.encode(state.project.textFiles[f.fullPath] || '').byteLength);
-      const iconCls = isCr ? 'fa-regular fa-gem' : 'fa-regular fa-file-lines';
+      const iconCls = getSourceFileIconClass(f.fullPath);
 
       html += `
         <div class="ftree-file-row ${isActive ? 'active' : ''}" data-open-source="${escHtml(f.fullPath)}" style="padding-left:${pad}px" title="${escHtml(f.fullPath)}${isEntry ? ' (Main BOOT.ELF Entry)' : ''} • ${sz}">
@@ -1188,21 +1229,37 @@ function renderFilesTreeTab() {
         <button type="button" id="files-inline-cancel" class="export-btn mini-btn">Cancel</button>
       </form>
     `;
+  } else if (state.cBridgeScaffoldOpen) {
+    inlineFormHtml = `
+      <form id="files-c-scaffold-form" class="subtab-bar" style="border-bottom-style:dashed;flex-wrap:wrap;gap:0.35rem">
+        <select id="files-c-scaffold-kind" class="compact-search" title="Choose C17 or C++17 + extern &quot;C&quot; bridge template">
+          <option value="c" ${state.cBridgeScaffoldKind === 'c' ? 'selected' : ''}>Pure C17 (.h + .c + Crystal lib)</option>
+          <option value="cpp" ${state.cBridgeScaffoldKind === 'cpp' ? 'selected' : ''}>C++17 + extern "C" Bridge (.cpp + _c_api.h + Crystal lib)</option>
+        </select>
+        <input id="files-c-scaffold-name" type="text" class="compact-search" style="flex:1;min-width:110px" value="dsp_filter" placeholder="module_name" autocomplete="off" spellcheck="false" />
+        <button type="submit" class="export-btn mini-btn export-btn-primary">Scaffold</button>
+        <button type="button" id="files-c-scaffold-cancel" class="export-btn mini-btn">Cancel</button>
+      </form>
+    `;
   }
 
   el.panelFiles.innerHTML = `
     <div class="files-shell">
       <div class="subtab-bar">
         <div class="subtab-bar-group">
-          <button type="button" id="files-btn-new-file" class="export-btn mini-btn icon-btn" title="Create a new Crystal (.cr) or text file">
+          <button type="button" id="files-btn-new-file" class="export-btn mini-btn icon-btn" title="Create a new Crystal (.cr), C/C++ (.c/.cpp/.h/.hpp), or text file">
             <i class="fa-solid fa-file-circle-plus"></i>
             <span>+ File</span>
           </button>
-          <button type="button" id="files-btn-new-folder" class="export-btn mini-btn icon-btn" title="Create a new folder &amp; source file (e.g. src/scenes/menu.cr)">
+          <button type="button" id="files-btn-new-folder" class="export-btn mini-btn icon-btn" title="Create a new folder &amp; source file (e.g. src/scenes/menu.cr or c_src/math.c)">
             <i class="fa-solid fa-folder-plus"></i>
             <span>+ Folder</span>
           </button>
-          <button type="button" id="files-btn-upload" class="export-btn mini-btn icon-btn" title="Upload local .cr, .md, .txt, or .yml source files">
+          <button type="button" id="files-btn-new-c-bridge" class="export-btn mini-btn icon-btn" title="Scaffold a PS2 MIPS R5900 C17 module or C++17 class + extern &quot;C&quot; bridge header + Crystal @[Link] lib binding">
+            <i class="fa-solid fa-code"></i>
+            <span>+ C / C++</span>
+          </button>
+          <button type="button" id="files-btn-upload" class="export-btn mini-btn icon-btn" title="Upload local .cr, .c, .cpp, .h, .hpp, .md, .txt, or .yml source files">
             <i class="fa-solid fa-file-arrow-up"></i>
             <span>Upload</span>
           </button>
@@ -1228,6 +1285,7 @@ function renderFilesTreeTab() {
   `;
 
   el.panelFiles.querySelector('#files-btn-new-file').addEventListener('click', () => {
+    state.cBridgeScaffoldOpen = false;
     state.filesInlinePrompt = { mode: 'new-file', defaultVal: 'src/helper.cr' };
     renderFilesTreeTab();
     const inp = el.panelFiles.querySelector('#files-inline-input');
@@ -1235,9 +1293,18 @@ function renderFilesTreeTab() {
   });
 
   el.panelFiles.querySelector('#files-btn-new-folder').addEventListener('click', () => {
+    state.cBridgeScaffoldOpen = false;
     state.filesInlinePrompt = { mode: 'new-folder', defaultVal: 'src/entities/actor.cr' };
     renderFilesTreeTab();
     const inp = el.panelFiles.querySelector('#files-inline-input');
+    if (inp) { inp.focus(); inp.select(); }
+  });
+
+  el.panelFiles.querySelector('#files-btn-new-c-bridge').addEventListener('click', () => {
+    state.filesInlinePrompt = null;
+    state.cBridgeScaffoldOpen = !state.cBridgeScaffoldOpen;
+    renderFilesTreeTab();
+    const inp = el.panelFiles.querySelector('#files-c-scaffold-name');
     if (inp) { inp.focus(); inp.select(); }
   });
 
@@ -1287,6 +1354,27 @@ function renderFilesTreeTab() {
     });
   }
 
+  const cScaffoldForm = el.panelFiles.querySelector('#files-c-scaffold-form');
+  if (cScaffoldForm) {
+    const kindSel = el.panelFiles.querySelector('#files-c-scaffold-kind');
+    const nameInp = el.panelFiles.querySelector('#files-c-scaffold-name');
+    kindSel.addEventListener('change', () => {
+      state.cBridgeScaffoldKind = kindSel.value === 'c' ? 'c' : 'cpp';
+    });
+    el.panelFiles.querySelector('#files-c-scaffold-cancel').addEventListener('click', () => {
+      state.cBridgeScaffoldOpen = false;
+      renderFilesTreeTab();
+    });
+    cScaffoldForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const kind = kindSel.value === 'c' ? 'c' : 'cpp';
+      const rawName = (nameInp.value || 'dsp_filter').trim();
+      state.cBridgeScaffoldKind = kind;
+      state.cBridgeScaffoldOpen = false;
+      await scaffoldCOrCppBridgeModule(rawName, kind);
+    });
+  }
+
   el.panelFiles.querySelectorAll('[data-toggle-folder]').forEach((row) => {
     row.addEventListener('click', () => {
       const fp = row.dataset.toggleFolder;
@@ -1329,12 +1417,226 @@ function renderFilesTreeTab() {
   });
 }
 
+function defaultBoilerplateForNewPath(cleanPath) {
+  const lower = cleanPath.toLowerCase();
+  const base = cleanPath.includes('/') ? cleanPath.slice(cleanPath.lastIndexOf('/') + 1) : cleanPath;
+  const stem = base.replace(/\.[^.]+$/, '').replace(/[^A-Za-z0-9_]/g, '_') || 'module';
+  if (lower.endsWith('.h')) {
+    return [
+      '#pragma once',
+      '#include <stdint.h>',
+      '',
+      '#ifdef __cplusplus',
+      'extern "C" {',
+      '#endif',
+      '',
+      `int32_t ${stem}_compute(int32_t x);`,
+      '',
+      '#ifdef __cplusplus',
+      '}',
+      '#endif',
+      '',
+    ].join('\n');
+  }
+  if (/\.(?:hh|hpp|hxx|inl)$/.test(lower)) {
+    const cls = stem
+      .split('_')
+      .filter(Boolean)
+      .map((s) => s[0].toUpperCase() + s.slice(1))
+      .join('') || 'Module';
+    return [
+      '#pragma once',
+      '#include <cstdint>',
+      '',
+      `class ${cls} {`,
+      'public:',
+      `  ${cls}() = default;`,
+      '  int32_t step(int32_t x) const { return x; }',
+      '};',
+      '',
+    ].join('\n');
+  }
+  if (lower.endsWith('.c')) {
+    return [
+      '#include <stdint.h>',
+      '',
+      `int32_t ${stem}_compute(int32_t x) {`,
+      '  return x * 2;',
+      '}',
+      '',
+    ].join('\n');
+  }
+  if (/\.(?:cc|cpp|cxx)$/.test(lower)) {
+    return [
+      '#include <cstdint>',
+      '',
+      'extern "C" {',
+      '',
+      `int32_t ${stem}_compute(int32_t x) {`,
+      '  return x * 2;',
+      '}',
+      '',
+      '} // extern "C"',
+      '',
+    ].join('\n');
+  }
+  return `# ${cleanPath}\n`;
+}
+
+async function scaffoldCOrCppBridgeModule(rawName, kind = 'cpp') {
+  if (!state.project) return;
+  const snake =
+    String(rawName || 'dsp_filter')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '') || 'dsp_filter';
+  const camel =
+    snake
+      .split('_')
+      .filter(Boolean)
+      .map((w) => w[0].toUpperCase() + w.slice(1))
+      .join('') || 'DspFilter';
+
+  let openTarget = '';
+  if (kind === 'c') {
+    const hdrPath = `c_src/${snake}.h`;
+    const srcPath = `c_src/${snake}.c`;
+    const crPath = `src/${snake}_lib.cr`;
+    if (state.project.textFiles[hdrPath] === undefined) {
+      state.project.textFiles[hdrPath] = [
+        '#pragma once',
+        '#include <stdint.h>',
+        '',
+        `int32_t ${snake}_mix(int32_t a, int32_t b);`,
+        `float ${snake}_gain(float sample, float gain);`,
+        '',
+      ].join('\n');
+    }
+    if (state.project.textFiles[srcPath] === undefined) {
+      state.project.textFiles[srcPath] = [
+        `#include "${snake}.h"`,
+        '#include <math.h>',
+        '',
+        `int32_t ${snake}_mix(int32_t a, int32_t b) {`,
+        '  return (a + b) >> 1;',
+        '}',
+        '',
+        `float ${snake}_gain(float sample, float gain) {`,
+        '  return tanhf ? (sample * gain) : (sample * gain);',
+        '}',
+        '',
+      ].join('\n');
+    }
+    if (state.project.textFiles[crPath] === undefined) {
+      state.project.textFiles[crPath] = [
+        `# Crystal C-ABI binding for ${srcPath} (compiled in-process via Clang 24 → PS2 MIPS R5900)`,
+        `@[Link(sources: ["${srcPath}"], cflags: "-O2 -I c_src")]`,
+        `lib Lib${camel}`,
+        `  fun mix = ${snake}_mix(a : Int32, b : Int32) : Int32`,
+        `  fun gain = ${snake}_gain(sample : Float32, gain : Float32) : Float32`,
+        'end',
+        '',
+      ].join('\n');
+    }
+    openTarget = srcPath;
+  } else {
+    const hdrPath = `c_src/${snake}_c_api.h`;
+    const cppPath = `c_src/${snake}.cpp`;
+    const crPath = `src/${snake}_lib.cr`;
+    if (state.project.textFiles[hdrPath] === undefined) {
+      state.project.textFiles[hdrPath] = [
+        '#pragma once',
+        '#include <stdint.h>',
+        '',
+        '// Plain C bridge header exposing C++17 classes to Crystal `lib` blocks',
+        '#ifdef __cplusplus',
+        'extern "C" {',
+        '#endif',
+        '',
+        `typedef struct ${camel}Handle ${camel}Handle;`,
+        '',
+        `${camel}Handle *${snake}_create(float gain);`,
+        `float ${snake}_process(${camel}Handle *h, float sample);`,
+        `void ${snake}_destroy(${camel}Handle *h);`,
+        '',
+        '#ifdef __cplusplus',
+        '}',
+        '#endif',
+        '',
+      ].join('\n');
+    }
+    if (state.project.textFiles[cppPath] === undefined) {
+      state.project.textFiles[cppPath] = [
+        `#include "${snake}_c_api.h"`,
+        '#include <new>',
+        '',
+        'namespace {',
+        `class ${camel} {`,
+        'public:',
+        `  explicit ${camel}(float gain) : gain_(gain), prev_(0.0f) {}`,
+        '  float process(float x) {',
+        '    const float y = (x * gain_) + (prev_ * 0.25f);',
+        '    prev_ = y;',
+        '    return y;',
+        '  }',
+        '',
+        'private:',
+        '  float gain_;',
+        '  float prev_;',
+        '};',
+        '} // namespace',
+        '',
+        'extern "C" {',
+        '',
+        `${camel}Handle *${snake}_create(float gain) {`,
+        `  return reinterpret_cast<${camel}Handle *>(new ${camel}(gain));`,
+        '}',
+        '',
+        `float ${snake}_process(${camel}Handle *h, float sample) {`,
+        `  return h ? reinterpret_cast<${camel} *>(h)->process(sample) : 0.0f;`,
+        '}',
+        '',
+        `void ${snake}_destroy(${camel}Handle *h) {`,
+        `  delete reinterpret_cast<${camel} *>(h);`,
+        '}',
+        '',
+        '} // extern "C"',
+        '',
+      ].join('\n');
+    }
+    if (state.project.textFiles[crPath] === undefined) {
+      state.project.textFiles[crPath] = [
+        `# Crystal C-ABI binding to C++17 via extern "C" bridge header (${hdrPath})`,
+        `@[Link(sources: ["${cppPath}"], cflags: "-O2 -I c_src")]`,
+        `lib Lib${camel}`,
+        '  type Handle = Void*',
+        `  fun create = ${snake}_create(gain : Float32) : Handle`,
+        `  fun process = ${snake}_process(h : Handle, sample : Float32) : Float32`,
+        `  fun destroy = ${snake}_destroy(h : Handle) : Void`,
+        'end',
+        '',
+      ].join('\n');
+    }
+    openTarget = cppPath;
+  }
+
+  state.collapsedFolders.delete('c_src');
+  state.collapsedFolders.delete('src');
+  await saveProjectRecord(state.project);
+  if (!state.openTabs.includes(`src/${snake}_lib.cr`)) {
+    state.openTabs.push(`src/${snake}_lib.cr`);
+  }
+  await openFileInStudio(openTarget);
+  setStatusBadge('ready', `Scaffolded ${kind === 'c' ? 'C17' : 'C++17 extern "C"'} bridge (${snake})`);
+}
+
 async function createNewSourceFile(relPath, initialContent = null) {
   if (!state.project) return;
   const clean = String(relPath || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
   if (!clean) return;
   if (state.project.textFiles[clean] === undefined) {
-    state.project.textFiles[clean] = initialContent != null ? initialContent : `# ${clean}\n`;
+    state.project.textFiles[clean] = initialContent != null ? initialContent : defaultBoilerplateForNewPath(clean);
     await saveProjectRecord(state.project);
   }
   // Ensure parent folders are expanded
@@ -1520,9 +1822,13 @@ function renderExamplesModal() {
       .map((ex) => {
         const binBytes = (ex.binaryAssets || []).reduce((s, a) => s + (a.size || 0), 0);
         const isCurrent = Boolean(state.project && state.project.exampleId === ex.id);
-        const srcFilesCount = Object.keys(ex.files).length;
+        const allFileKeys = Object.keys(ex.files);
+        const crFilesCount = allFileKeys.filter((k) => k.endsWith('.cr')).length;
+        const hasCpp = Boolean(ex.hasCpp || allFileKeys.some((k) => /\.(?:cc|cpp|cxx|hh|hpp|hxx)$/i.test(k)));
+        const hasC = Boolean(!hasCpp && (ex.hasC || allFileKeys.some((k) => /\.(?:c|h)$/i.test(k))));
+        const langTag = hasCpp ? ' • C++' : hasC ? ' • C' : '';
         const zeroBinTag = ex.category === 'basic' ? 'Debug puts' : 'GS 60 FPS';
-        const metaText = `${srcFilesCount} .cr • ${binBytes > 0 ? formatBytes(binBytes) : zeroBinTag}${ex.usesMacroTools ? ' • Packer' : ''}`;
+        const metaText = `${crFilesCount} .cr${langTag} • ${binBytes > 0 ? formatBytes(binBytes) : zeroBinTag}${ex.usesMacroTools ? ' • Packer' : ''}`;
         return `
           <div class="example-card ${isCurrent ? 'is-active' : ''}" data-example-card="${escHtml(ex.id)}">
             <div>
@@ -1699,7 +2005,7 @@ function renderLoadTabShell() {
           <div>
             <div class="load-glance-head">
               <span><i class="fa-solid fa-gem"></i> Basic Examples</span>
-              <span class="wb-badge">${basicCnt} Chapters 1–9</span>
+              <span class="wb-badge">${basicCnt} Chapters 1–13</span>
             </div>
             <p class="load-glance-desc" style="margin-top:0.22rem">One Crystal 1.22 language feature per example in official book order with debug terminal <code>puts</code> output.</p>
           </div>
@@ -1968,6 +2274,11 @@ async function materializeFullWorkspaceMap() {
 
 function projectNeedsBinaryHydrationForCompile(proj) {
   if (!proj || !proj.textFiles) return false;
+  if (proj.binaryFiles) {
+    for (const bpath of Object.keys(proj.binaryFiles)) {
+      if (/\.(?:a|o)$/i.test(bpath)) return true;
+    }
+  }
   for (const [path, src] of Object.entries(proj.textFiles)) {
     if (!path.endsWith('.cr') || typeof src !== 'string') continue;
     if (/\{\{[\s\S]*?\b(?:run|read_file)\s*\(/.test(src)) {
@@ -2173,6 +2484,9 @@ async function activateProject(proj) {
   state.project = proj;
   state.lastIsoResult = null;
   state.collapsedFolders.clear();
+  if (Object.keys(proj.textFiles || {}).some((k) => k.startsWith('lib/'))) {
+    state.collapsedFolders.add('lib');
+  }
   state.filesInlinePrompt = null;
   inspectorCtrl.setCompileReport(null);
   isoStudioCtrl.setBuildReport(null);
@@ -2189,10 +2503,12 @@ async function activateProject(proj) {
 
   const entryName = proj.entry || 'main.cr';
   const codeKeys = listSourceCodeFiles();
+  const nonShardKeys = codeKeys.filter((k) => !k.startsWith('lib/'));
+  const initialKeys = nonShardKeys.length > 0 ? nonShardKeys : codeKeys;
   const orderedTabs =
-    codeKeys.includes(entryName)
-      ? [entryName, ...codeKeys.filter((k) => k !== entryName)]
-      : codeKeys;
+    initialKeys.includes(entryName)
+      ? [entryName, ...initialKeys.filter((k) => k !== entryName)]
+      : initialKeys;
   state.openTabs = orderedTabs.slice(0, 6);
   const firstTab = state.openTabs[0] || entryName;
 
@@ -2266,12 +2582,12 @@ function renderFileTabs() {
     .map((path) => {
       const active = path === state.activeFile ? 'active' : '';
       const base = path.includes('/') ? path.slice(path.lastIndexOf('/') + 1) : path;
-      const isCr = path.endsWith('.cr');
+      const iconCls = getSourceFileIconClass(path);
       const closeBtn =
         path !== state.project.entry
           ? `<span class="file-tab-close" data-close-tab="${escHtml(path)}" title="Close tab">×</span>`
           : '';
-      return `<button type="button" class="file-tab ${active}" data-open-tab="${escHtml(path)}" title="${escHtml(path)}"><i class="${isCr ? 'fa-regular fa-gem' : 'fa-regular fa-file-lines'}" style="margin-right:0.25rem;opacity:0.8"></i>${escHtml(base)} ${closeBtn}</button>`;
+      return `<button type="button" class="file-tab ${active}" data-open-tab="${escHtml(path)}" title="${escHtml(path)}"><i class="${iconCls}" style="margin-right:0.25rem;opacity:0.8"></i>${escHtml(base)} ${closeBtn}</button>`;
     })
     .join('');
 
@@ -2397,7 +2713,7 @@ async function compileCurrentWorkspace(disasmSymbol = 'main', disasmCount = 96) 
 
     if (!res || !res.ok) {
       const errMsg = (res && res.error) || 'Compilation failed';
-      applyCompileDiagnostic(res);
+      await applyCompileDiagnostic(res);
       finishBuildOperation(false, errMsg);
       setStatusBadge('error', 'Compile Error');
       xterm.writeln(`\r\n\x1b[31m[Compile Error] ${errMsg}\x1b[0m`);
@@ -2438,7 +2754,7 @@ async function buildAndDownloadIso(autoDownload = true, staySilentSwitch = false
 
     if (!res || !res.ok) {
       const errMsg = (res && res.error) || 'ISO build failed';
-      applyCompileDiagnostic(res);
+      await applyCompileDiagnostic(res);
       finishBuildOperation(false, errMsg);
       setStatusBadge('error', 'ISO Build Failed');
       xterm.writeln(`\r\n\x1b[31m[ISO Build Error] ${errMsg}\x1b[0m`);

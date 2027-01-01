@@ -91,6 +91,9 @@ module Citrine
         allocator.free_temp(val_reg)
         len_reg = emit_int32_const_reg(-1, allocator, instructions)
         {str_reg, len_reg}
+      elsif arg_t.try(&.starts_with?("Pointer")) == true
+        len_reg = emit_int32_const_reg(0x7FFF_FFFF, allocator, instructions)
+        {val_reg, len_reg}
       else
         len_reg = emit_int32_const_reg(-1, allocator, instructions)
         {val_reg, len_reg}

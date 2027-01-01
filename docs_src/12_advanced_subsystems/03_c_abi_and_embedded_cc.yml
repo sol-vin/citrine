@@ -1,0 +1,103 @@
+id: C_ABI_AND_EMBEDDED_CC
+title: Embedded Zero-CLI C-ABI, C/C++ Interop, FixedPoint & SPU2 PcmStream
+summary: In-process Clang 24 MIPS R5900 C17/C++17 compilation, extern "C" bridge headers, @[Packed] structs/unions, callbacks, Q16.16 FixedPoint, and SPU2 PcmStream.
+track: 12_advanced_subsystems
+overview: |
+  Citrine embeds **Clang 24 (`cc1`) + LLVM 24 `Mips` + a pure-Crystal `ELF32 EM_MIPS` static linker (`CAbiLinker`)**
+  100% in-process inside both desktop `citrine` and Citrine Web Studio (`citrine_tool_compiler.wasm.gz`).
+  You can edit and compile `.c`, `.cpp`, `.h`, and `.hpp` files directly alongside Crystal with zero external CLI tools!
+related_sources:
+  - "src/citrine/compiler/c_abi_compiler.cr"
+  - "src/citrine/compiler/bytecode_compiler/c_abi_layout.cr"
+  - "src/citrine/iso/c_abi_linker.cr"
+  - "src/citrine/iso/subroutines/c_runtime_shims.cr"
+  - "src/stubs/citrine/physics.cr"
+  - "src/stubs/citrine/audio.cr"
+sections:
+  - id: inline_c17_and_link_annotation
+    title: "In-Process C17 Compilation with @[Link(sources: ...)] & lib"
+    summary: Compile .c files directly to PS2 MIPS R5900 O32 machine code with freestanding libc + libm.
+    content: |
+      Attach `@[Link(sources: ["c_src/dsp.c"], cflags: "-O2 -I c_src")]` above any Crystal `lib` block.
+      Citrine compiles each `.c` translation unit in-process (`-triple mipsel-unknown-none-elf -target-cpu mips2
+      -target-abi o32 -mfloat-abi hard -target-feature +single-float`), caches the `.o` by SHA-256 over the source
+      and transitive `#include` headers, dead-strips unused sections (`--gc-sections`), and links on-demand R5900
+      `libc`, `libm`, and `compiler-rt` shims into `BOOT.ELF`.
+    examples:
+      - |
+        ```crystal
+        @[Link(sources: ["c_src/dsp_math.c"], cflags: "-O2 -I c_src")]
+        lib LibDspMath
+          $g_dsp_calls : Int32
+          fun lerp_f32 = dsp_lerp_f32(a : Float32, b : Float32, t : Float32) : Float32
+        end
+
+        val = LibDspMath.lerp_f32(10.0_f32, 30.0_f32, 0.25_f32)
+        ```
+  - id: cpp17_via_extern_c_header_bridge
+    title: "Using C++17 Libraries via an extern \"C\" Bridge Header"
+    summary: Crystal binds to C-ABI symbols while embedded Clang 24 compiles freestanding C++17 (.cpp).
+    content: |
+      Just like standard desktop Crystal, `lib` blocks bind strictly to **C-ABI** functions, structs, unions,
+      and opaque pointers (`type Handle = Void*`). When `@[Link(sources: ["c_src/filter.cpp"])]` lists `.cpp`
+      files, Citrine compiles them in freestanding C++17 mode (`-std=gnu++17 -fno-exceptions -fno-rtti
+      -fno-threadsafe-statics`, executing `.init_array` static constructors at PS2 boot and providing `new`/`delete`).
+      Expose C++ classes through an `#ifdef __cplusplus extern "C"` bridge header—or click **`+ C / C++`** in
+      Citrine Web Studio's `Files` tab to scaffold all three files automatically!
+    examples:
+      - |
+        ```c
+        /* c_src/biquad_c_api.h */
+        #pragma once
+        #ifdef __cplusplus
+        extern "C" {
+        #endif
+        typedef struct BiquadHandle BiquadHandle;
+        BiquadHandle *biquad_create_lowpass(float cutoff_hz, float sample_rate_hz, float q_factor);
+        void biquad_destroy(BiquadHandle *handle);
+        #ifdef __cplusplus
+        }
+        #endif
+        ```
+      - |
+        ```crystal
+        @[Link(sources: ["c_src/biquad_filter.cpp"], cflags: "-O2 -I c_src")]
+        lib LibBiquad
+          type Handle = Void*
+          fun create_lowpass = biquad_create_lowpass(cutoff : Float32, sr : Float32, q : Float32) : Handle
+          fun destroy = biquad_destroy(h : Handle) : Void
+        end
+        ```
+  - id: structs_unions_packed_and_callbacks
+    title: "C Structs, @[Packed], Unions, Inline T[N] Arrays, Callbacks & Exported fun"
+    summary: Byte-exact 32-bit MIPS O32 struct/union layouts, Proc#pointer callbacks, and top-level exported fun.
+    content: |
+      `lib` `struct` and `union` definitions compute exact 32-bit MIPS O32 offsets (`sizeof`, `alignof`, `offsetof`),
+      emitting unaligned-safe R5900 byte loads/stores automatically on `@[Packed]` records. Pass Crystal `Proc`s and
+      closures to C function pointers (such as `qsort` or C struct vtables), or export top-level Crystal `fun`s
+      callable directly from C!
+    examples:
+      - |
+        ```crystal
+        fun crystal_bonus = crystal_bonus(score : Int32, mult : Int32) : Int32
+          score * mult
+        end
+        ```
+  - id: fixed_point_and_spu2_pcm_stream
+    title: "Hardware Q16.16 FixedPoint & SPU2 Audio::PcmStream"
+    summary: R5900 HI:LO Q16.16 math (FixedPoint.mul16 / div16) and real-time stereo PCM -> SPU2 ADPCM streaming.
+    content: |
+      `FixedPoint` (`require "citrine/physics"`) lowers `*` / `FixedPoint.mul16` directly to inline R5900 `mult`
+      `HI:LO` instructions and `/` / `FixedPoint.div16` to `Citrine_FixedDiv16`. For software synthesizers, MIDI/FM
+      engines, and custom DSP mixes, `Citrine::Audio::PcmStream` (`require "citrine/audio"`) encodes interleaved
+      `Int16` PCM into Filter-1 Sony SPU2 ADPCM blocks on the R5900 and streams them onto SPU2 Voices 22 & 23
+      with zero steady-state heap allocations.
+    examples:
+      - |
+        ```crystal
+        require "citrine/audio"
+
+        stream = Citrine::Audio::PcmStream.open(22_050, stereo: true, volume: 0x3400)
+        need = stream.needed_frames(36)
+        stream.push_interleaved(pcm_ptr, need) if need > 0
+        ```

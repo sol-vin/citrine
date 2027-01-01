@@ -69,6 +69,51 @@ jobs:
         if: runner.os != 'Windows'
         run: crystal tool format --check src spec examples
 
+      - name: Hydrate External Example Shards
+        shell: bash
+        run: |
+          for sf in examples/*/*/shard.yml; do
+            [ -f "$sf" ] || continue
+            ex_dir="$(dirname "$sf")"
+            echo "Hydrating shard dependencies in $ex_dir..."
+            (cd "$ex_dir" && shards install --skip-postinstall)
+          done
+
+      - name: Provision Embedded Clang MIPS R5900 Compiler Library (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          New-Item -ItemType Directory -Force -Path "bin", "c_src\lib\windows-x86_64", "$env:RUNNER_TEMP\citrine_cc_dl" | Out-Null
+          gh release download toolchain-cc-v1 -R "${{ github.repository }}" -p "citrine-cc-windows-x86_64.zip" --dir "$env:RUNNER_TEMP\citrine_cc_dl" --clobber
+          Expand-Archive -Path "$env:RUNNER_TEMP\citrine_cc_dl\citrine-cc-windows-x86_64.zip" -DestinationPath "c_src\lib\windows-x86_64" -Force
+          Copy-Item -Force "c_src\lib\windows-x86_64\citrine_cc.dll" "bin\citrine_cc.dll"
+
+      - name: Build Embedded Clang 24 MIPS R5900 Compiler Library (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list* 2>/dev/null || true
+          sudo sed -i 's|mirror+file:/etc/apt/apt-mirrors.txt|http://archive.ubuntu.com/ubuntu/|g' /etc/apt/sources.list.d/ubuntu.sources /etc/apt/sources.list 2>/dev/null || true
+          CODENAME=$(lsb_release -cs 2>/dev/null || echo "noble")
+          if ! command -v llvm-config-24 >/dev/null 2>&1; then
+            curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null
+            echo "deb [signed-by=/etc/apt/trusted.gpg.d/apt.llvm.org.asc] http://apt.llvm.org/${CODENAME}/ llvm-toolchain-${CODENAME} main" | sudo tee /etc/apt/sources.list.d/llvm-24.list >/dev/null
+          fi
+          sudo apt-get update -qq
+          sudo apt-get install -qy llvm-24-dev libclang-24-dev libclang-cpp24-dev
+          LLVM_CONFIG=llvm-config-24 bash ./scripts/build_citrine_cc.sh
+
+      - name: Build Embedded Clang MIPS R5900 Compiler Library (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew list llvm >/dev/null 2>&1 || brew install llvm
+          LLVM_CONFIG="$(brew --prefix llvm)/bin/llvm-config" bash ./scripts/build_citrine_cc.sh
+
       - name: Build Citrine CLI
         shell: bash
         run: |
@@ -218,6 +263,7 @@ jobs:
           ./bin/citrine iso examples/advanced/07_immediate_mode_console_ui/game.cbc -o examples/advanced/07_immediate_mode_console_ui/game.iso
           ./bin/citrine iso examples/advanced/10_box2d_rigid_body_physics/game.cbc -o examples/advanced/10_box2d_rigid_body_physics/game.iso
           ./bin/citrine iso examples/advanced/12_draw2d_affine_creative_coding/game.cbc -o examples/advanced/12_draw2d_affine_creative_coding/game.iso
+          ./bin/citrine iso examples/advanced/31_box3d_rigid_body_physics/game.cbc -o examples/advanced/31_box3d_rigid_body_physics/game.iso
 
       - name: Verify Disassembly of Examples
         shell: bash
@@ -236,16 +282,16 @@ jobs:
           mkdir -p package
           if [ "${{ runner.os }}" = "Windows" ]; then
             cp bin/citrine.exe package/citrine-windows-x86_64.exe
-            7z a "package/citrine-windows-x86_64.zip" ./bin/citrine.exe
+            7z a "package/citrine-windows-x86_64.zip" ./bin/citrine.exe ./bin/citrine_cc.dll
           elif [ "${{ runner.os }}" = "macOS" ]; then
             ARCH=$(uname -m)
             cp bin/citrine package/citrine-macos-${ARCH}
             chmod +x package/citrine-macos-${ARCH}
-            tar -czvf "package/citrine-macos-${ARCH}.tar.gz" -C bin citrine
+            tar -czvf "package/citrine-macos-${ARCH}.tar.gz" -C bin citrine libcitrine_cc.dylib
           else
             cp bin/citrine package/citrine-linux-x86_64
             chmod +x package/citrine-linux-x86_64
-            tar -czvf "package/citrine-linux-x86_64.tar.gz" -C bin citrine
+            tar -czvf "package/citrine-linux-x86_64.tar.gz" -C bin citrine libcitrine_cc.so
           fi
 
       - name: Upload Citrine CLI Binary
@@ -343,9 +389,10 @@ jobs:
             ~/.cache/citrine/wasm-deps
             ~/.cache/citrine/pcsx2-wasm
             lib/libffmpeg/rsrc/wasm32-emscripten
-          key: citrine-web-wasm-${{ runner.os }}-${{ steps.meta.outputs.emsdk_version }}-${{ steps.meta.outputs.crystal_sha }}-${{ steps.meta.outputs.emu_tag }}-${{ hashFiles('shard.yml', 'shard.lock') }}
+          key: citrine-web-wasm-cc1-${{ runner.os }}-${{ steps.meta.outputs.emsdk_version }}-${{ steps.meta.outputs.crystal_sha }}-${{ steps.meta.outputs.emu_tag }}-${{ hashFiles('shard.yml', 'shard.lock') }}
           restore-keys: |
-            citrine-web-wasm-${{ runner.os }}-${{ steps.meta.outputs.emsdk_version }}-${{ steps.meta.outputs.crystal_sha }}-
+            citrine-web-wasm-cc1-${{ runner.os }}-${{ steps.meta.outputs.emsdk_version }}-${{ steps.meta.outputs.crystal_sha }}-
+            citrine-web-wasm-cc1-${{ runner.os }}-${{ steps.meta.outputs.emsdk_version }}-
             citrine-web-wasm-${{ runner.os }}-${{ steps.meta.outputs.emsdk_version }}-
 
       - name: Restore or Build sol-vin/crystal & LLVM 24 Emscripten SDK
@@ -372,12 +419,23 @@ jobs:
             fi
           fi
 
-          if [ ! -f "$HOME/.cache/citrine/llvm-24-emscripten/lib/libLLVMCore.a" ]; then
+          if [ ! -f "$HOME/.cache/citrine/llvm-24-emscripten/lib/libLLVMCore.a" ] || [ ! -f "$HOME/.cache/citrine/wasm-deps/nothreads/libgc.a" ]; then
             gh release download "${{ steps.meta.outputs.sdk_tag }}" \
               --repo "${{ steps.meta.outputs.sdk_repo }}" \
               --pattern "${{ steps.meta.outputs.sdk_asset }}" \
               --dir "$RUNNER_TEMP" --clobber
             tar -C "$HOME/.cache/citrine" -I zstd -xf "$RUNNER_TEMP/${{ steps.meta.outputs.sdk_asset }}"
+          fi
+
+          if [ ! -f "$HOME/.cache/citrine/llvm-24-emscripten/lib/libclangFrontend.a" ] || [ ! -f "$HOME/.cache/citrine/llvm-24-emscripten/lib/libLLVMMipsCodeGen.a" ]; then
+            rm -rf "$HOME/.cache/citrine/llvm-24-emscripten"
+            mkdir -p "$HOME/.cache/citrine/llvm-24-emscripten"
+            gh release download "toolchain-cc-v1" \
+              --repo "${{ github.repository }}" \
+              --pattern "citrine-cc-llvm-24-emscripten.zip" \
+              --dir "$RUNNER_TEMP" --clobber
+            unzip -oq "$RUNNER_TEMP/citrine-cc-llvm-24-emscripten.zip" -d "$HOME/.cache/citrine/llvm-24-emscripten"
+            rm -f "$RUNNER_TEMP/citrine-cc-llvm-24-emscripten.zip"
           fi
 
           echo "CRYSTAL_WASM_BIN=$CR_CACHE/crystal" >> "$GITHUB_ENV"
@@ -500,7 +558,7 @@ jobs:
   release:
     name: Publish GitHub Release
     needs: [test, build-web]
-    if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main' || github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.publish_release != false)
+    if: "!startsWith(github.ref_name, 'toolchain-') && (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main' || github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.publish_release != false))"
     runs-on: ubuntu-latest
     permissions:
       contents: write

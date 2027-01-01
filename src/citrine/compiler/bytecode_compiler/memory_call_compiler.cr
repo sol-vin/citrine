@@ -135,6 +135,13 @@ module Citrine
           return nil
         end
 
+        if c_rec = resolve_c_record(raw_container_elem_type(recv_t))
+          ptr_reg = compile_node(obj, allocator, instructions, fn)
+          emit_c_record_copy(c_rec, ptr_reg, allocator, instructions, dest)
+          allocator.free_temp(ptr_reg)
+          return dest
+        end
+
         get_op = pointer_get_op(recv_t)
         ptr_reg = compile_node(obj, allocator, instructions, fn)
         zero_reg = allocator.alloc_temp
@@ -154,6 +161,15 @@ module Citrine
       # Pointer value assignment: ptr.value = val
       if node.name == "value=" && node.obj && node.args.size == 1 && !user_type_defines_method?(node.obj, "value=")
         recv_t = infer_expr_type(node.obj)
+        if c_rec = resolve_c_record(raw_container_elem_type(recv_t))
+          ptr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+          val_reg = compile_node(node.args[0], allocator, instructions, fn)
+          emit_c_bytes_memcpy(ptr_reg, val_reg, c_rec.byte_size, allocator, instructions)
+          instructions << Instruction.encode_abc(Opcode::Move, dest, val_reg, 0_u8)
+          allocator.free_temp(ptr_reg)
+          allocator.free_temp(val_reg)
+          return dest
+        end
         set_op = case pointer_element_stride(recv_t)
                  when 1 then NativeId::PointerSetU8
                  when 2 then NativeId::PointerSetU16
@@ -173,6 +189,17 @@ module Citrine
         allocator.free_temp(zero_reg)
         allocator.free_temp(val_reg)
         3.times { |i| allocator.free_temp((seq_base + i).to_u8) }
+        return dest
+      end
+
+      # Pointer / Proc null check: ptr.null? / proc.null?
+      if node.name == "null?" && node.obj && node.args.empty? && !user_type_defines_method?(node.obj, "null?")
+        ptr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+        zero_reg = allocator.alloc_temp
+        instructions << Instruction.encode_load_int(zero_reg, 0_u16)
+        instructions << Instruction.encode_cmp(CompareSubOp::Eq, dest, ptr_reg, zero_reg)
+        allocator.free_temp(ptr_reg)
+        allocator.free_temp(zero_reg)
         return dest
       end
 

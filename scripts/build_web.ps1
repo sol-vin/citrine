@@ -330,6 +330,21 @@ if ($Force -or (-not (Test-Path $LldBridgeObj)) -or ((Get-Item $LldBridgeSrc).La
   } "Compiling lld_bridge.o failed"
 }
 
+$CcBridgeSrc = Join-Path $RepoRoot "c_src\citrine_cc_bridge.cpp"
+$CcVfsHdr = Join-Path $RepoRoot "c_src\ps2_freestanding_vfs.h"
+$CcBridgeObj = Join-Path $BuildDir "citrine_cc_bridge.o"
+if ($Force -or (-not (Test-Path $CcBridgeObj)) -or ((Get-Item $CcBridgeSrc).LastWriteTimeUtc -gt (Get-Item $CcBridgeObj).LastWriteTimeUtc) -or ((Get-Item $CcVfsHdr).LastWriteTimeUtc -gt (Get-Item $CcBridgeObj).LastWriteTimeUtc)) {
+  Write-Host "[CitrineWebBuild] Compiling c_src/citrine_cc_bridge.cpp..." -ForegroundColor Cyan
+  Invoke-NativeChecked {
+    & $Empp -Os -std=c++17 -fno-exceptions -fno-rtti -ffunction-sections -fdata-sections `
+      -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS `
+      "-I$RepoRoot\c_src" `
+      "-I$LlvmSrc\llvm\include" "-I$LlvmEmscriptenBuild\include" `
+      "-I$LlvmSrc\clang\include" "-I$LlvmEmscriptenBuild\tools\clang\include" `
+      -c "$CcBridgeSrc" -o "$CcBridgeObj"
+  } "Compiling citrine_cc_bridge.o failed"
+}
+
 $ToolCompSrc = Join-Path $RepoRoot "src\citrine\web\citrine_tool_compiler.cr"
 $ToolCompObj = Join-Path $BuildDir "citrine_tool_compiler.o"
 if ($Force -or (-not (Test-Path $ToolCompObj)) -or ((Get-Item $ToolCompSrc).LastWriteTimeUtc -gt (Get-Item $ToolCompObj).LastWriteTimeUtc)) {
@@ -391,11 +406,11 @@ $ToolCompJs = Join-Path $WebWasmDir "citrine_tool_compiler.js"
 $ToolCompRawWasm = Join-Path $WebWasmDir "citrine_tool_compiler.wasm"
 $ToolCompGzWasm = Join-Path $WebWasmDir "citrine_tool_compiler.wasm.gz"
 
-if ($Force -or (-not (Test-Path $ToolCompGzWasm)) -or ((Get-Item $ToolCompObj).LastWriteTimeUtc -gt (Get-Item $ToolCompGzWasm).LastWriteTimeUtc) -or ((Get-Item $StdlibObj).LastWriteTimeUtc -gt (Get-Item $ToolCompGzWasm).LastWriteTimeUtc)) {
-  Write-Host "[CitrineWebBuild] Linking citrine_tool_compiler.wasm.gz (LLVM 24 + lldWasm)..." -ForegroundColor Cyan
-  $LlvmArchives = Get-ChildItem "$LlvmEmscriptenBuild\lib\libLLVM*.a", "$LlvmEmscriptenBuild\lib\liblld*.a" |
+if ($Force -or (-not (Test-Path $ToolCompGzWasm)) -or ((Get-Item $ToolCompObj).LastWriteTimeUtc -gt (Get-Item $ToolCompGzWasm).LastWriteTimeUtc) -or ((Get-Item $StdlibObj).LastWriteTimeUtc -gt (Get-Item $ToolCompGzWasm).LastWriteTimeUtc) -or ((Get-Item $CcBridgeObj).LastWriteTimeUtc -gt (Get-Item $ToolCompGzWasm).LastWriteTimeUtc)) {
+  Write-Host "[CitrineWebBuild] Linking citrine_tool_compiler.wasm.gz (LLVM 24 + Clang 24 MIPS + lldWasm)..." -ForegroundColor Cyan
+  $LlvmArchives = Get-ChildItem "$LlvmEmscriptenBuild\lib\libLLVM*.a", "$LlvmEmscriptenBuild\lib\liblld*.a", "$LlvmEmscriptenBuild\lib\libclang*.a" |
     Where-Object {
-      $_.Name -notmatch "WindowsManifest|WindowsDriver|LibDriver|DlltoolDriver|lldCOFF|lldELF|lldMachO|lldMinGW|Exegesis|ExecutionEngine|Interpreter|MCJIT|Orc|JITLink|XRay"
+      $_.Name -notmatch "WindowsManifest|WindowsDriver|LibDriver|DlltoolDriver|lldCOFF|lldELF|lldMachO|lldMinGW|Exegesis|ExecutionEngine|Interpreter|MCJIT|Orc|JITLink|XRay|clangStaticAnalyzer|clangARCMigrate|clangCrossTU|clangExtractAPI|clangFormat|clangHandleCXX|clangHandleLLVM|clangIndex|clangInstallAPI|clangInterpreter|clangRewrite|clangTooling|clangTransformer|clangDynamicASTMatchers"
     } |
     ForEach-Object { "`"$($_.FullName.Replace('\', '/'))`"" }
 
@@ -406,6 +421,7 @@ if ($Force -or (-not (Test-Path $ToolCompGzWasm)) -or ((Get-Item $ToolCompObj).L
     "--profiling-funcs",
     "-fwasm-exceptions",
     "-sWASM_LEGACY_EXCEPTIONS=1",
+    "-sSUPPORT_LONGJMP=wasm",
     "-sENVIRONMENT=worker,node",
     "-sMODULARIZE=1",
     "-sEXPORT_NAME=WavelliteCompilerModule",
@@ -420,11 +436,12 @@ if ($Force -or (-not (Test-Path $ToolCompGzWasm)) -or ((Get-Item $ToolCompObj).L
     "-sFORCE_FILESYSTEM=1",
     "-sERROR_ON_UNDEFINED_SYMBOLS=0",
     "-sBINARYEN_EXTRA_PASSES=--strip-debug,--strip-producers",
-    "-sEXPORTED_FUNCTIONS=_wavellite_compiler_wasm_init,_wavellite_compiler_wasm_build,_wavellite_compiler_wasm_format,_wavellite_compiler_version,_wavellite_lld_link,_malloc,_free",
-    "-sEXPORTED_RUNTIME_METHODS=ccall,cwrap,FS,UTF8ToString,stringToUTF8,lengthBytesUTF8",
+    "-sEXPORTED_FUNCTIONS=_wavellite_compiler_wasm_init,_wavellite_compiler_wasm_build,_wavellite_compiler_wasm_format,_wavellite_compiler_version,_wavellite_lld_link,_citrine_cc_compile_mips_obj,_citrine_cc_free,_citrine_cc_version,_malloc,_free",
+    "-sEXPORTED_RUNTIME_METHODS=ccall,cwrap,FS,UTF8ToString,stringToUTF8,lengthBytesUTF8,HEAPU8,HEAP32,HEAPU32",
     "-Wl,--gc-sections",
     "`"$($ToolCompObj.Replace('\', '/'))`"",
     "`"$($LldBridgeObj.Replace('\', '/'))`"",
+    "`"$($CcBridgeObj.Replace('\', '/'))`"",
     "`"$($StdlibObj.Replace('\', '/'))`"",
     "`"$("$KitStage\libgc.a".Replace('\', '/'))`"",
     "`"$("$KitStage\libpcre2-8.a".Replace('\', '/'))`"",
@@ -457,7 +474,20 @@ $Manifest = @{
 }
 ($Manifest | ConvertTo-Json -Depth 4) | Set-Content -Path (Join-Path $WebWasmDir "wasm_manifest.json") -Encoding UTF8
 
-# 7. Generate 24-Example + CC0 Starter Asset Catalog, Citrine SDK Docs Catalog & Lazy `web/media/*`
+# 7. Hydrate External Example Shards (`examples/*/*/shard.yml`) & Generate 124-Example + CC0 Starter Asset Catalog
+Get-ChildItem -Path (Join-Path $RepoRoot "examples") -Recurse -Depth 2 -Filter "shard.yml" -ErrorAction SilentlyContinue | ForEach-Object {
+  $ExDir = $_.Directory.FullName
+  if (-not (Test-Path (Join-Path $ExDir "lib"))) {
+    Write-Host "[CitrineWebBuild] Hydrating external example shard in $ExDir..." -ForegroundColor Cyan
+    Push-Location $ExDir
+    try {
+      Invoke-NativeChecked { shards install --skip-postinstall } "shards install failed in $ExDir"
+    } finally {
+      Pop-Location
+    }
+  }
+}
+
 Invoke-NativeChecked {
   & $NodeExe "$RepoRoot\scripts\generate_web_catalog.mjs" "$WebDir"
 } "generate_web_catalog.mjs failed"

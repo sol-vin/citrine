@@ -57,6 +57,7 @@ module Citrine
         rodata_vaddr : UInt32 = MM::RODATA_BASE,
         splash_payload : Bytes? = nil,
         splash_vaddr : UInt32 = MM::SPLASH_VADDR,
+        c_bss_size : UInt32 = 0_u32,
       ) : Bytes
         if text_data.size.to_u32 > MM::TEXT_MAX_BYTES
           raise "ELF .text segment (#{text_data.size} bytes) exceeds 1.5 MB limit"
@@ -66,9 +67,12 @@ module Citrine
         end
 
         data_vaddr = ((rodata_vaddr + rodata_data.size.to_u32 + 0xFFF_u32) & ~0xFFF_u32)
-        if data_vaddr + data_data.size.to_u32 > MM::RODATA_LIMIT
-          raise "ELF .rodata + .data segments (ending at 0x#{(data_vaddr + data_data.size.to_u32).to_s(16)}) exceed 0x00800000 GIF DMA boundary"
+        c_bss_vaddr = ((data_vaddr + data_data.size.to_u32 + 15_u32) & ~15_u32)
+        data_seg_end = c_bss_size > 0_u32 ? (c_bss_vaddr + c_bss_size) : (data_vaddr + data_data.size.to_u32)
+        if data_seg_end > MM::RODATA_LIMIT
+          raise "ELF .rodata + .data + .c_bss segments (ending at 0x#{data_seg_end.to_s(16)}) exceed 0x00800000 GIF DMA boundary"
         end
+        data_memsz = data_seg_end - data_vaddr
 
         # 4096-byte (2 CD-ROM sector) segment file alignment in strictly ascending virtual address order:
         #   0x00100000 (.text) -> 0x002C0000 (.splash) -> 0x00480000 (.pad) -> 0x00500000 (.rodata) -> data_vaddr (.data)
@@ -105,7 +109,7 @@ module Citrine
           load_segs << LoadSeg.new(offset_pad, PadRuntimePayload::VADDR, pp.size.to_u32, PadRuntimePayload::MEM_SIZE, PF_R | PF_W | PF_X, pp)
         end
         load_segs << LoadSeg.new(offset_rodata, rodata_vaddr, rodata_data.size.to_u32, rodata_data.size.to_u32, PF_R, rodata_data)
-        load_segs << LoadSeg.new(offset_data, data_vaddr, data_data.size.to_u32, data_data.size.to_u32, PF_R | PF_W, data_data)
+        load_segs << LoadSeg.new(offset_data, data_vaddr, data_data.size.to_u32, data_memsz, PF_R | PF_W, data_data)
         load_segs.sort_by!(&.vaddr)
 
         # Build complete allocated section table in ascending virtual address order across 32 MB RDRAM + 16 KB SPRAM
@@ -126,6 +130,9 @@ module Citrine
         end
         alloc_secs << SecHdr.new(".rodata", SHT_PROGBITS, SHF_ALLOC, rodata_vaddr, offset_rodata, rodata_data.size.to_u32, 0_u32, 0_u32, 16_u32, 0_u32)
         alloc_secs << SecHdr.new(".data", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, data_vaddr, offset_data, data_data.size.to_u32, 0_u32, 0_u32, 16_u32, 0_u32)
+        if c_bss_size > 0_u32
+          alloc_secs << SecHdr.new(".c_bss", SHT_NOBITS, SHF_ALLOC | SHF_WRITE, c_bss_vaddr, 0_u32, c_bss_size, 0_u32, 0_u32, 16_u32, 0_u32)
+        end
         alloc_secs << SecHdr.new(".gif_dma", SHT_NOBITS, SHF_ALLOC | SHF_WRITE, MM::GIF_DMA_PHYS_BASE, 0_u32, MM::GIF_DMA_PHYS_LIMIT - MM::GIF_DMA_PHYS_BASE, 0_u32, 0_u32, 16_u32, 0_u32)
         alloc_secs << SecHdr.new(".heap", SHT_NOBITS, SHF_ALLOC | SHF_WRITE, MM::HEAP_BASE, 0_u32, MM::HEAP_LIMIT - MM::HEAP_BASE, 0_u32, 0_u32, 16_u32, 0_u32)
         alloc_secs << SecHdr.new(".vreg_overflow", SHT_NOBITS, SHF_ALLOC | SHF_WRITE, MM::REG_OVERFLOW_BASE, 0_u32, MM::REG_OVERFLOW_LIMIT - MM::REG_OVERFLOW_BASE, 0_u32, 0_u32, 16_u32, 0_u32)

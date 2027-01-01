@@ -1,0 +1,13 @@
+name: box3d_rigid_body_physics
+version: 0.1.0
+
+authors:
+  - Solomon Vin <solomon@sol.vin>
+
+crystal: ">= 1.10.0"
+license: MIT
+
+dependencies:
+  box3d:
+    github: sol-vin/box3d-cr
+    branch: main

@@ -198,6 +198,27 @@ module Citrine
     private def normalize_type_name(raw : String, alias_depth : Int32 = 0) : String
       s = raw.strip
       s = s[2..-1] if s.starts_with?("::")
+
+      # Pointer shorthand `T*`, `T**` (preserve exact C/Crystal element width inside Pointer!)
+      if s.ends_with?("*") && !s.includes?("->") && !s.ends_with?("?*")
+        inner_raw = s[0...-1].strip
+        inner_c = resolve_c_type_name_str(inner_raw, @current_namespace || "", @program)
+        return "Pointer(#{inner_c})"
+      end
+
+      # Inline C array shorthand `T[N]` -> `StaticArray(T, N)`
+      if md_arr = s.match(/\A(.+)\[([^\[\]]+)\]\z/)
+        inner_c = resolve_c_type_name_str(md_arr[1].strip, @current_namespace || "", @program)
+        cnt = parse_c_const_int(md_arr[2].strip, @current_namespace || "", @program)
+        return "StaticArray(#{inner_c}, #{cnt})"
+      end
+
+      if s.starts_with?("Pointer(") && s.ends_with?(")")
+        inner_raw = s[8...-1].strip
+        inner_c = resolve_c_type_name_str(inner_raw, @current_namespace || "", @program)
+        return "Pointer(#{inner_c})"
+      end
+
       if alias_depth < 4 && !@classes.has_key?(s) && !@modules.has_key?(s)
         if (prog_a = @program) && (aliased = prog_a.type_aliases[s]?)
           aliased_s = aliased.to_s.strip.gsub(/^::/, "")
@@ -261,10 +282,16 @@ module Citrine
       when "Char"
         "Char"
       when "Int", "Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64",
-           "Int32 | UInt32", "UInt32 | Int32"
+           "Int32 | UInt32", "UInt32 | Int32",
+           "LibC::Char", "LibC::SChar", "LibC::UChar", "LibC::Short", "LibC::UShort",
+           "LibC::Int", "LibC::UInt", "LibC::Long", "LibC::ULong", "LibC::LongLong", "LibC::ULongLong",
+           "LibC::SizeT", "LibC::SSizeT", "LibC::PtrDiffT", "LibC::IntPtrT", "LibC::UIntPtrT"
         "Int32"
-      when "Float", "Float32", "Float64", "Float32 | Float64", "Float64 | Float32"
+      when "Float", "Float32", "Float64", "Float32 | Float64", "Float64 | Float32",
+           "LibC::Float", "LibC::Double"
         "Float32"
+      when "Void", "LibC::Void"
+        "Nil"
       else
         if s.starts_with?("Citrine::Channel(")
           s = s[9..-1]
@@ -315,20 +342,28 @@ module Citrine
     end
 
     private def pointer_element_stride(ptr_type : String?) : Int32
-      case raw_container_elem_type(ptr_type)
-      when "UInt8", "Int8"   then 1
-      when "UInt16", "Int16" then 2
-      else                        4
+      elem = raw_container_elem_type(ptr_type)
+      case elem
+      when "UInt8", "Int8", "Bool", "LibC::Char", "LibC::UChar", "LibC::SChar" then 1
+      when "UInt16", "Int16", "LibC::Short", "LibC::UShort"                    then 2
+      when "Int64", "UInt64", "Float64", "LibC::LongLong", "LibC::ULongLong", "LibC::Double"
+        8
+      else
+        if rec = resolve_c_record(elem)
+          rec.byte_size
+        else
+          4
+        end
       end
     end
 
     private def pointer_get_op(ptr_type : String?) : NativeId
       case raw_container_elem_type(ptr_type)
-      when "Int8"   then NativeId::PointerGetI8
-      when "UInt8"  then NativeId::PointerGetU8
-      when "Int16"  then NativeId::PointerGetI16
-      when "UInt16" then NativeId::PointerGetU16
-      else               NativeId::PointerGet
+      when "Int8", "LibC::SChar"                        then NativeId::PointerGetI8
+      when "UInt8", "Bool", "LibC::Char", "LibC::UChar" then NativeId::PointerGetU8
+      when "Int16", "LibC::Short"                       then NativeId::PointerGetI16
+      when "UInt16", "LibC::UShort"                     then NativeId::PointerGetU16
+      else                                                   NativeId::PointerGet
       end
     end
 
@@ -341,7 +376,9 @@ module Citrine
     private def pointer_is_atomic?(ptr_type : String?) : Bool
       elem = raw_container_elem_type(ptr_type)
       return false unless elem
-      ["UInt8", "Int8", "UInt16", "Int16", "Int32", "UInt32", "Int64", "UInt64", "Int", "Float32", "Float64", "Float", "Bool"].includes?(elem)
+      return true if ["Void", "UInt8", "Int8", "UInt16", "Int16", "Int32", "UInt32", "Int64", "UInt64", "Int", "Float32", "Float64", "Float", "Bool"].includes?(elem)
+      return true if elem.starts_with?("Pointer(") || elem.ends_with?("*") || !resolve_c_record(elem).nil?
+      false
     end
 
     private def is_float_type?(t : String?) : Bool
@@ -500,6 +537,13 @@ module Citrine
       return false unless rt
       clean = rt.split("(").first.strip
       clean = clean[2..-1] if clean.starts_with?("::")
+      if @enums.has_key?(clean) || @enums.has_key?(clean.split("::").last)
+        short_e = clean.split("::").last
+        return @program_defs.keys.any? do |k|
+          k == "#{clean}##{method_name}" || k.starts_with?("#{clean}##{method_name}$") ||
+            k == "#{short_e}##{method_name}" || k.starts_with?("#{short_e}##{method_name}$")
+        end
+      end
       curr : String? = clean
       seen = Set(String).new
       while curr && !seen.includes?(curr)
@@ -655,8 +699,30 @@ module Citrine
         "Proc(#{(arg_ts + [ret_t]).join(", ")})"
       when Crystal::ProcPointer
         "Proc"
+      when Crystal::UninitializedVar
+        resolved_c = resolve_c_type_string(node.declared_type, @current_namespace || "", @program)
+        if rec = resolve_c_record(resolved_c)
+          rec.full_name
+        elsif resolved_c.starts_with?("StaticArray(") && resolved_c.ends_with?(")")
+          targs = split_top_level_type_args(resolved_c[12...-1])
+          "Pointer(#{targs[0]? || "UInt8"})"
+        else
+          normalize_type_name(node.declared_type.to_s)
+        end
       when Crystal::PointerOf
-        "Pointer(#{infer_expr_type(node.exp, depth + 1) || "Int32"})"
+        exp = node.exp
+        if exp.is_a?(Crystal::ReadInstanceVar)
+          fname = exp.name.gsub(/^@/, "")
+          obj_t = infer_expr_type(exp.obj, depth + 1)
+          c_rec = resolve_c_record(obj_t)
+          if c_rec.nil? && obj_t && obj_t.starts_with?("Pointer(")
+            c_rec = resolve_c_record(raw_container_elem_type(obj_t))
+          end
+          if c_rec && (fld = c_rec.field_map[fname]?)
+            return fld.is_inline_array ? "Pointer(#{fld.array_elem_type})" : "Pointer(#{fld.type_name})"
+          end
+        end
+        "Pointer(#{infer_expr_type(exp, depth + 1) || "Int32"})"
       when Crystal::ExceptionHandler
         infer_expr_type(node.else || node.body, depth + 1)
       when Crystal::Expressions
@@ -735,6 +801,64 @@ module Citrine
       end
 
       obj_s = node.obj ? normalize_type_name(node.obj.to_s) : ""
+      raw_obj_s = node.obj ? node.obj.to_s.strip.gsub(/^::/, "") : ""
+
+      # C-ABI `lib` fun imports, external C globals, C struct/union constructors & field access, Proc#pointer, FixedPoint intrinsics
+      if (raw_obj_s == "FixedPoint" || raw_obj_s == "Citrine::FixedPoint") && (node.name == "mul16" || node.name == "div16")
+        return "Int32"
+      elsif (raw_obj_s == "Audio" || raw_obj_s == "Citrine::Audio" || raw_obj_s == "Citrine") && node.name == "encode_adpcm_blocks"
+        return "Int32"
+      end
+
+      if !raw_obj_s.empty?
+        if c_imp = @c_import_map["#{raw_obj_s}.#{node.name}"]?
+          node.args.each_with_index do |a_node, a_idx|
+            if a_node.is_a?(Crystal::Out) && a_node.exp.is_a?(Crystal::Var)
+              pt = c_imp.param_types[a_idx]? || "Pointer(Int32)"
+              elem_t = (pt.starts_with?("Pointer(") ? raw_container_elem_type(pt) : nil) || "Int32"
+              rec = resolve_c_record(elem_t, c_imp.lib_name)
+              @var_types[a_node.exp.as(Crystal::Var).name] = rec ? rec.full_name : normalize_type_name(elem_t)
+            end
+          end
+          return normalize_type_name(c_imp.return_type)
+        end
+        raw_ev_name = node.name.ends_with?("=") ? node.name[0...-1] : node.name
+        if ext_idx = @c_extern_var_map["#{raw_obj_s}.#{raw_ev_name}"]?
+          _, _, _, ev_kind = @c_extern_vars[ext_idx]
+          return ev_kind == CAbiPrimKind::Float32 || ev_kind == CAbiPrimKind::Float64 ? "Float32" : (ev_kind == CAbiPrimKind::Bool ? "Bool" : "Int32")
+        end
+        if node.name == "new"
+          if c_rec = resolve_c_record(raw_obj_s)
+            return c_rec.full_name
+          end
+        end
+      end
+
+      if node.obj
+        if (node.name == "pointer" || node.name == "closure_data") && node.args.empty?
+          return "Pointer(Void)"
+        elsif node.name == "null?" && node.args.empty? && !user_type_defines_method?(node.obj, "null?", depth)
+          return "Bool"
+        end
+
+        c_recv_t = infer_expr_type(node.obj, depth + 1)
+        c_rec = resolve_c_record(c_recv_t)
+        if node.name == "to_unsafe" && node.args.empty? && c_rec
+          return "Pointer(#{c_rec.full_name})"
+        end
+        if c_rec
+          fname = node.name.ends_with?("=") ? node.name[0...-1] : node.name
+          if fld = c_rec.field_map[fname]?
+            if fld.is_inline_array
+              return "Pointer(#{fld.array_elem_type})"
+            elsif fld.is_nested_record
+              return fld.nested_record_name
+            else
+              return normalize_type_name(fld.type_name)
+            end
+          end
+        end
+      end
 
       # PS2 Hardware Peripherals, File/Dir I/O, VFS, and SMAP Sockets
       if obj_s == "File" || obj_s == "Citrine::File"
@@ -1261,6 +1385,21 @@ module Citrine
           end
           curr = cls_info.try(&.superclass_name)
         end
+
+        if @enums.has_key?(base_cls) || @enums.has_key?(base_cls.split("::").last)
+          short_er = base_cls.split("::").last
+          edef_cand = @program_defs["#{base_cls}##{lookup_method_name}"]? ||
+                      @program_defs["#{short_er}##{lookup_method_name}"]? ||
+                      @program_defs["#{base_cls}##{lookup_method_name}$#{node.args.size}"]? ||
+                      @program_defs["#{short_er}##{lookup_method_name}$#{node.args.size}"]?
+          if edef_m = edef_cand
+            if ert = edef_m.return_type
+              ert_s = normalize_type_name(ert.to_s)
+              return resolve_class_info(ert_s).try(&.name) || ert_s
+            end
+            return infer_expr_type(edef_m.body, depth + 1)
+          end
+        end
       end
 
       # Free function / class method lookup (including `forall` generic methods and module `method_missing`)
@@ -1278,11 +1417,30 @@ module Citrine
           if (fa_cls_m = find_and_specialize_forall_callee("#{resolved_cls.name}.#{node.name}", node)) && (fa_cdef = @program_defs[fa_cls_m]?)
             def_node = fa_cdef
           else
-            def_node = @program_defs["#{resolved_cls.name}.#{node.name}"]?
+            def_node = @program_defs["#{resolved_cls.name}.#{node.name}"]? ||
+                       @program_defs["#{resolved_cls.name}.#{node.name}$#{node.args.size}"]?
           end
         end
       end
-      def_node ||= @program_defs[node.name]? if obj_s.empty?
+      if def_node.nil? && (obj_s.empty? || obj_s == "self") && (ns = @current_namespace)
+        ns_parts = ns.split("::")
+        ns_parts.size.times do |i|
+          cand_prefix = ns_parts[0..(ns_parts.size - 1 - i)].join("::")
+          [".", "::"].each do |sep|
+            cand_ns_fn = "#{cand_prefix}#{sep}#{node.name}"
+            if (fa_ns = find_and_specialize_forall_callee(cand_ns_fn, node)) && (fa_ns_def = @program_defs[fa_ns]?)
+              def_node = fa_ns_def
+              break
+            end
+            if found_ns_def = (@program_defs[cand_ns_fn]? || @program_defs["#{cand_ns_fn}$#{node.args.size}"]?)
+              def_node = found_ns_def
+              break
+            end
+          end
+          break if def_node
+        end
+      end
+      def_node ||= (@program_defs[node.name]? || @program_defs["#{node.name}$#{node.args.size}"]?) if obj_s.empty?
       if def_node
         if rt = def_node.return_type
           rt_s = normalize_type_name(rt.to_s)

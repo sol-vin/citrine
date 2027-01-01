@@ -340,6 +340,119 @@ function invokeMacroToolSync(reqJsonStr) {
   };
 }
 
+function dumpCCppWorkspaceSnapshot(FS, rootDir) {
+  const out = {};
+  const cExtRe = /\.(?:c|cc|cpp|cxx|h|hh|hpp|hxx|inl)$/i;
+  function walk(cur, relPrefix) {
+    let entries = [];
+    try { entries = FS.readdir(cur); } catch (_) { return; }
+    for (const name of entries) {
+      if (name === '.' || name === '..' || name === '.citrine') continue;
+      const full = `${cur}/${name}`;
+      const rel = relPrefix ? `${relPrefix}/${name}` : name;
+      try {
+        const st = FS.stat(full);
+        if (FS.isDir(st.mode)) {
+          walk(full, rel);
+        } else if (cExtRe.test(name)) {
+          out[rel] = FS.readFile(full).slice(0);
+        }
+      } catch (_) {}
+    }
+  }
+  walk(rootDir, '');
+  return out;
+}
+
+function invokeCCompilerSync(reqJsonStr) {
+  if (typeof SharedArrayBuffer === 'undefined' || typeof Atomics === 'undefined') {
+    return {
+      exitCode: 127,
+      objBytes: null,
+      errFile: '',
+      errLine: 1,
+      errCol: 1,
+      diagnostics: 'Cross-Origin Isolation (SharedArrayBuffer) is required to compile C/C++ sources to PS2 MIPS R5900 in the browser. Reload the page so coi-serviceworker activates.',
+    };
+  }
+
+  ensureMacroToolBuffers();
+  const latch = new Int32Array(toolLatchSab);
+  const xfer = new Uint8Array(toolXferSab);
+  Atomics.store(latch, 0, 0);
+  Atomics.store(latch, 1, 0);
+  Atomics.store(latch, 2, 0);
+
+  const filesSnapshot = dumpCCppWorkspaceSnapshot(studioMod.FS, '/work/project');
+  let srcLabel = 'c_src/*.c';
+  try {
+    const parsedReq = JSON.parse(reqJsonStr);
+    if (parsedReq && parsedReq.source_path) {
+      srcLabel = String(parsedReq.source_path).replace(/^\/work\/project\//, '');
+    }
+  } catch (_) {}
+
+  emitBuildLog('stage', `Compiling C/C++ translation unit → MIPS R5900 (.o): ${srcLabel}`, `Clang MIPS: ${srcLabel}`);
+  self.postMessage({ type: 'status', text: `Clang 24 MIPS: ${srcLabel}…` });
+
+  // Route through `app.js` main thread to top-level sibling `citrine_tool_compiler.worker.js`
+  self.postMessage({
+    type: 'invoke-c-compiler',
+    baseUrl,
+    reqJson: reqJsonStr,
+    filesSnapshot,
+    latchSab: toolLatchSab,
+    xferSab: toolXferSab,
+  });
+
+  const chunks = [];
+  let totalLen = 0;
+  while (true) {
+    while (Atomics.load(latch, 0) === 0) {
+      Atomics.wait(latch, 0, 0, 100);
+    }
+    const state = Atomics.load(latch, 0);
+    const chunkLen = Atomics.load(latch, 1);
+
+    if (state === -1) {
+      const errMsg = new TextDecoder('utf-8').decode(xfer.slice(0, chunkLen));
+      return { exitCode: 1, objBytes: null, errFile: '', errLine: 1, errCol: 1, diagnostics: errMsg };
+    }
+
+    const slice = new Uint8Array(chunkLen);
+    slice.set(xfer.subarray(0, chunkLen));
+    chunks.push(slice);
+    totalLen += chunkLen;
+
+    if (state === 1) break;
+    Atomics.store(latch, 0, 0);
+    Atomics.notify(latch, 0, 1);
+  }
+
+  const packed = new Uint8Array(totalLen);
+  let pos = 0;
+  for (const c of chunks) {
+    packed.set(c, pos);
+    pos += c.byteLength;
+  }
+
+  const headerLen = new DataView(packed.buffer).getUint32(0, true);
+  const metaJson = new TextDecoder('utf-8').decode(packed.subarray(4, 4 + headerLen));
+  const meta = JSON.parse(metaJson);
+  const objOff = 4 + headerLen;
+  const objLen = meta.objSize | 0;
+  const objBytes = objLen > 0 ? packed.subarray(objOff, objOff + objLen).slice(0) : null;
+
+  return {
+    exitCode: meta.exitCode | 0,
+    objBytes,
+    errFile: meta.errFile || '',
+    errLine: meta.errLine | 0,
+    errCol: meta.errCol | 0,
+    diagnostics: meta.diagnostics || '',
+  };
+}
+
 // -----------------------------------------------------------------------------
 // Virtual PTY Hooks (`__citrineHost`) for `citrine` CLI & `citrine ui` Opal TUI
 // -----------------------------------------------------------------------------
@@ -347,6 +460,9 @@ function installCitrineHostHooks() {
   globalThis.__citrineHost = {
     invokeMacroTool(reqStr) {
       return invokeMacroToolSync(reqStr);
+    },
+    invokeCCompiler(reqStr) {
+      return invokeCCompilerSync(reqStr);
     },
     ptySetMode(rawMode, echoMode) {
       if (!activePtyCtx) return 0;

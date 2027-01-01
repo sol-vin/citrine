@@ -2,6 +2,8 @@ require "../mips/mips_emitter"
 require "../compiler/opcode"
 require "../compiler/cbc_container"
 require "../runtime/memory_map"
+require "./program_profile"
+require "./c_abi_linker"
 require "./rodata_segment_builder"
 
 module Citrine
@@ -29,12 +31,16 @@ module Citrine
       getter main_fn_idx : Int32? = nil
       property overlay_mode : Bool = false
       property extra_root_names : Array(String) = [] of String
+      property profile : ProgramProfile? = nil
+      property c_link_plan : CAbiLinker::LinkPlan? = nil
+      property release_mode : Bool = false
 
       # Basic-block write-through virtual register cache in R5900 caller-saved $t5..$t7.
       # Every store still writes through to SPRAM ($fp) so GC root scanning and GDB inspection
       # remain exact at every instruction boundary, while back-to-back reads hit $t5..$t7 / $zero!
       @cached_vregs : StaticArray(Int32, 3) = StaticArray[-1, -1, -1]
       @zero_vregs : Set(UInt8) = Set(UInt8).new
+      @bb_known_ints : Hash(UInt8, Int32) = Hash(UInt8, Int32).new
       @cache_slot_cursor : Int32 = 0
       @emitted_div_zero : Bool = false
 
@@ -63,11 +69,13 @@ module Citrine
       private def invalidate_vreg_cache!
         @cached_vregs = StaticArray[-1, -1, -1]
         @zero_vregs.clear
+        @bb_known_ints.clear
         @cache_slot_cursor = 0
       end
 
       private def evict_vreg(vreg : UInt8)
         @zero_vregs.delete(vreg)
+        @bb_known_ints.delete(vreg)
         vi = vreg.to_i32
         3.times do |i|
           @cached_vregs[i] = -1 if @cached_vregs[i] == vi
@@ -103,6 +111,7 @@ module Citrine
         end
         emitter.sw(phys_src, (vi * 4), FP)
         @zero_vregs.delete(vreg)
+        @bb_known_ints.delete(vreg)
         existing_slot = -1
         3.times do |i|
           if @cached_vregs[i] == vi
@@ -127,6 +136,7 @@ module Citrine
           @cached_vregs[i] = -1 if @cached_vregs[i] == vi
         end
         @zero_vregs << vreg
+        @bb_known_ints[vreg] = 0
       end
 
       private def store_freg(vreg : UInt8, fpu_src : Int32, emitter : MipsEmitter)
@@ -293,6 +303,8 @@ module Citrine
             emitter.emit_string(cm.str_val)
           end
         end
+
+        emit_c_abi_bridges(emitter)
       end
 
       # Computes transitive function reachability from `__main__` and registered finalizers.
@@ -306,6 +318,9 @@ module Citrine
         reachable = Set(Int32).new
         worklist = [m_idx]
         fin_entries.each { |(_, fidx)| worklist << fidx if fidx >= 0 && fidx < @fns.size }
+        if prof = @profile
+          prof.c_exports.each { |exp| worklist << exp.fn_idx if exp.fn_idx >= 0 && exp.fn_idx < @fns.size }
+        end
         unless @extra_root_names.empty?
           @fns.each_with_index do |fn_m, idx|
             worklist << idx if @extra_root_names.includes?(fn_m.name)
@@ -496,8 +511,10 @@ module Citrine
             store_vreg(dst, T1, emitter)
             store_vreg(a, T0, emitter)
           else
+            prev_known = @bb_known_ints[a]?
             load_vreg(a, T0, emitter)
             store_vreg(dst, T0, emitter)
+            @bb_known_ints[dst] = prev_known if prev_known
           end
         when Opcode::LoadImm
           case subop
@@ -509,6 +526,7 @@ module Citrine
             else
               emitter.ori(T0, ZERO, instr.imm16.to_i32)
               store_vreg(dst, T0, emitter)
+              @bb_known_ints[dst] = instr.imm16.to_i32
             end
           when 2 # Int16
             raw_imm = instr.imm16.to_i32
@@ -518,6 +536,7 @@ module Citrine
             else
               emitter.li(T0, signed_imm)
               store_vreg(dst, T0, emitter)
+              @bb_known_ints[dst] = signed_imm
             end
           when 3, 5 # UInt16, Zero
             if instr.imm16 == 0_u16
@@ -525,16 +544,20 @@ module Citrine
             else
               emitter.li(T0, instr.imm16.to_i32)
               store_vreg(dst, T0, emitter)
+              @bb_known_ints[dst] = instr.imm16.to_i32
             end
           when 4 # Upper16
             emitter.lui(T0, instr.imm16.to_i32)
             store_vreg(dst, T0, emitter)
+            @bb_known_ints[dst] = (instr.imm16.to_i32 << 16)
           when 6 # MinusOne
             emitter.li(T0, -1)
             store_vreg(dst, T0, emitter)
+            @bb_known_ints[dst] = -1
           else
             emitter.li(T0, instr.imm16.to_i32)
             store_vreg(dst, T0, emitter)
+            @bb_known_ints[dst] = instr.imm16.to_i32
           end
         when Opcode::LoadConst
           const_idx = instr.imm16.to_i32
@@ -552,6 +575,7 @@ module Citrine
             else
               emitter.li(T0, cm.u32_val)
               store_vreg(dst, T0, emitter)
+              @bb_known_ints[dst] = cm.int_val if cm.type == ConstType::Int32
             end
           else
             store_vreg_zero(dst, emitter)
@@ -1529,3 +1553,4 @@ module Citrine
 end
 
 require "./mips_compiler/native_dispatch"
+require "./mips_compiler/c_abi_dispatch"

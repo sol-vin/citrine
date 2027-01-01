@@ -945,7 +945,7 @@ module Citrine
         instructions << Instruction.encode_abc(Opcode::Move, dest, inner_reg, 0_u8)
         allocator.free_temp(inner_reg)
         return dest
-      elsif node.name == "abs" && node.obj && node.args.empty?
+      elsif node.name == "abs" && node.obj && node.args.empty? && !user_type_defines_method?(node.obj, "abs")
         inner_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
         if is_float_type?(recv_inferred)
           instructions << Instruction.encode_rrr(Opcode::FloatAlu, FloatAluSubOp::Fabs.value, dest, inner_reg, 0_u8)
@@ -1300,6 +1300,26 @@ module Citrine
         end_call = Crystal::Call.new(cit_path.clone, "end_drawing")
         guarded = Crystal::ExceptionHandler.new(bbody, nil, nil, end_call)
         seq_expr = Crystal::Expressions.new([begin_call.as(Crystal::ASTNode), guarded.as(Crystal::ASTNode)])
+        res_r = compile_node(seq_expr, allocator, instructions, fn)
+        instructions << Instruction.encode_abc(Opcode::Move, dest, res_r, 0_u8)
+        allocator.free_temp(res_r)
+        return dest
+      end
+
+      # Scoped 3D Frame Block DSL: Citrine.draw_3d(camera) do |d| ... end / Draw3D.mode(camera) do |d| ... end
+      if ((node.name == "draw_3d" && (obj_str.empty? || obj_str == "Citrine")) ||
+         (node.name == "mode" && (obj_str == "Draw3D" || obj_str == "Citrine::Draw3D"))) && (d3_blk = node.block)
+        cit_path = Crystal::Path.new(["Citrine"])
+        d3d_path = Crystal::Path.new(["Citrine", "Draw3D"])
+        bbody = d3_blk.body.clone
+        if b_arg = d3_blk.args.first?
+          bbody = bbody.transform(ModuleAliasSubstituter.new(b_arg.name, d3d_path))
+        end
+        begin_args = node.args.empty? ? [] of Crystal::ASTNode : [node.args.first.clone.as(Crystal::ASTNode)]
+        begin_3d = Crystal::Call.new(cit_path.clone, "begin_mode_3d", begin_args)
+        end_3d = Crystal::Call.new(cit_path.clone, "end_mode_3d")
+        guarded = Crystal::ExceptionHandler.new(bbody, nil, nil, end_3d)
+        seq_expr = Crystal::Expressions.new([begin_3d.as(Crystal::ASTNode), guarded.as(Crystal::ASTNode)])
         res_r = compile_node(seq_expr, allocator, instructions, fn)
         instructions << Instruction.encode_abc(Opcode::Move, dest, res_r, 0_u8)
         allocator.free_temp(res_r)
@@ -2147,8 +2167,14 @@ module Citrine
         return dest
       end
 
+      # C-ABI FFI Calls (`lib` fun imports, C structs/unions, Proc#pointer, FixedPoint & ADPCM intrinsics)
+      # Must run before untyped `Vector2` `.x`/`.y` fallback so C `struct` fields named `x` or `y` resolve cleanly!
+      if cabi_dest = compile_c_abi_call(node, allocator, instructions, fn, dest, obj_str)
+        return cabi_dest
+      end
+
       has_class_method = @instance_method_names.includes?(node.name)
-      if recv_inferred == "Vector2" || !has_class_method
+      if (recv_inferred == "Vector2" || !has_class_method) && !is_c_record_type?(recv_inferred)
         if node.name == "x" && node.obj && node.args.empty?
           obj_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
           instructions << Instruction.encode_vec2_get_x(dest, obj_reg)

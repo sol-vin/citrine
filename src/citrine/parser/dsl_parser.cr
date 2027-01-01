@@ -1,6 +1,7 @@
 require "compiler/crystal/syntax"
 require "./error"
 require "./embedded_sdk_stubs"
+require "../compiler/c_abi_compiler"
 require "../compiler/macro_expander"
 require "../ast/vm_context"
 
@@ -27,6 +28,12 @@ module Citrine
     property shared_macros : Hash(String, Crystal::Macro) = {} of String => Crystal::Macro
     property shared_macro_origins : Hash(String, String) = {} of String => String
     property scanned_macro_files : Set(String) = Set(String).new
+    property c_libs : Set(String) = Set(String).new
+    property c_link_directives : Array(CAbiLinkDirective) = [] of CAbiLinkDirective
+    property c_raw_records : Hash(String, CAbiRawRecordDef) = {} of String => CAbiRawRecordDef
+    property c_raw_imports : Array(CAbiRawFunImport) = [] of CAbiRawFunImport
+    property c_raw_exports : Array(CAbiRawFunExport) = [] of CAbiRawFunExport
+    property c_raw_extern_vars : Array(CAbiRawExternVar) = [] of CAbiRawExternVar
 
     def initialize(@filename : String? = nil)
       @defs = {} of String => Crystal::Def
@@ -42,6 +49,34 @@ module Citrine
       @active_context_name = nil
       @boot_screen = true
       @project_dir = @filename ? File.dirname(File.expand_path(@filename.not_nil!)) : Dir.current
+      seed_builtin_libc_aliases!
+    end
+
+    private def seed_builtin_libc_aliases!
+      @c_libs << "LibC"
+      {
+        "LibC::Char"      => "UInt8",
+        "LibC::SChar"     => "Int8",
+        "LibC::UChar"     => "UInt8",
+        "LibC::Short"     => "Int16",
+        "LibC::UShort"    => "UInt16",
+        "LibC::Int"       => "Int32",
+        "LibC::UInt"      => "UInt32",
+        "LibC::Long"      => "Int32",
+        "LibC::ULong"     => "UInt32",
+        "LibC::LongLong"  => "Int64",
+        "LibC::ULongLong" => "UInt64",
+        "LibC::Float"     => "Float32",
+        "LibC::Double"    => "Float64",
+        "LibC::SizeT"     => "UInt32",
+        "LibC::SSizeT"    => "Int32",
+        "LibC::PtrDiffT"  => "Int32",
+        "LibC::IntPtrT"   => "Int32",
+        "LibC::UIntPtrT"  => "UInt32",
+        "LibC::Void"      => "Void",
+      }.each do |k, v|
+        @type_aliases[k] ||= Crystal::Path.new([v])
+      end
     end
   end
 
@@ -136,6 +171,16 @@ module Citrine
          (src_str.includes?("Time.local") || src_str.includes?("Time.utc") || src_str.includes?("Time.monotonic"))
         handle_require("citrine/time", program)
       end
+      if !program.loaded_requires.includes?("citrine/physics") &&
+         !program.structs.has_key?("FixedPoint") &&
+         src_str.includes?("FixedPoint")
+        handle_require("citrine/physics", program)
+      end
+      if !program.loaded_requires.includes?("citrine/audio") &&
+         !program.modules.has_key?("Audio") && !program.modules.has_key?("Citrine::Audio") &&
+         (src_str.includes?("PcmStream") || src_str.includes?("Audio::") || src_str.includes?("Citrine::Audio"))
+        handle_require("citrine/audio", program)
+      end
     end
 
     private def process_node(node : Crystal::ASTNode, program : ParsedProgram)
@@ -147,9 +192,25 @@ module Citrine
       when Crystal::VisibilityModifier
         process_top_level(node.exp, program, namespace)
       when Crystal::Expressions
+        pending_link_anns = [] of Crystal::Annotation
         i = 0
         while i < node.expressions.size
           child = node.expressions[i]
+          if child.is_a?(Crystal::Annotation) && child.path.names.last == "Link"
+            pending_link_anns << child
+            i += 1
+            next
+          end
+
+          if child.is_a?(Crystal::LibDef)
+            process_lib_def(child, program, namespace, pending_link_anns)
+            pending_link_anns.clear
+            i += 1
+            next
+          elsif !child.is_a?(Crystal::Annotation) && !child.is_a?(Crystal::Nop)
+            pending_link_anns.clear
+          end
+
           if child.is_a?(Crystal::Annotation) && (child.path.to_s == "ScratchOnly" || child.path.to_s == "NoHeapEscape")
             if (next_c = node.expressions[i + 1]?) && next_c.is_a?(Crystal::ClassDef)
               sname = next_c.name.to_s
@@ -422,6 +483,24 @@ module Citrine
           return
         end
         program.top_level_nodes << node if namespace.empty?
+      when Crystal::LibDef
+        process_lib_def(node, program, namespace, [] of Crystal::Annotation)
+      when Crystal::FunDef
+        if body = node.body
+          dnode = Crystal::Def.new(node.name, node.args.dup, body, return_type: node.return_type)
+          dnode.location = node.location
+          program.defs[node.name] = dnode
+          program.all_defs << {node.name, dnode}
+          c_sym = node.real_name.empty? ? node.name : node.real_name
+          program.c_raw_exports << CAbiRawFunExport.new(
+            crystal_name: node.name,
+            c_symbol: c_sym,
+            args: node.args.dup,
+            return_type: node.return_type,
+            body: body,
+            node: node
+          )
+        end
       when Crystal::Nop, Crystal::Macro
         # Skip empty or expanded compile-time macro definitions
       else
@@ -459,6 +538,291 @@ module Citrine
       end
     end
 
+    private def extract_link_string(node : Crystal::ASTNode, origin_dir : String) : String?
+      case node
+      when Crystal::StringLiteral
+        node.value
+      when Crystal::StringInterpolation
+        io = IO::Memory.new
+        node.expressions.each do |part|
+          case part
+          when Crystal::StringLiteral
+            io << part.value
+          when Crystal::MagicConstant
+            if part.name == :__DIR__
+              io << origin_dir.gsub('\\', '/')
+            elsif part.name == :__FILE__
+              io << (@filename || "").gsub('\\', '/')
+            end
+          else
+            io << part.to_s
+          end
+        end
+        io.to_s
+      else
+        nil
+      end
+    end
+
+    private def extract_string_list(arg : Crystal::ASTNode, origin_dir : String = "") : Array(String)
+      if single = extract_link_string(arg, origin_dir)
+        return [single]
+      end
+      case arg
+      when Crystal::ArrayLiteral
+        out = [] of String
+        arg.elements.each do |el|
+          if s = extract_link_string(el, origin_dir)
+            out << s
+          end
+        end
+        out
+      when Crystal::TupleLiteral
+        out = [] of String
+        arg.elements.each do |el|
+          if s = extract_link_string(el, origin_dir)
+            out << s
+          end
+        end
+        out
+      else
+        [] of String
+      end
+    end
+
+    private def process_lib_def(
+      node : Crystal::LibDef,
+      program : ParsedProgram,
+      namespace : Array(String),
+      link_anns : Array(Crystal::Annotation),
+    )
+      raw_lib = node.name.names.join("::")
+      full_lib = namespace.empty? ? raw_lib : "#{(namespace + [raw_lib]).join("::")}"
+      program.c_libs << full_lib
+      program.c_libs << raw_lib
+
+      eff_origin = @filename || program.filename || ""
+      origin_dir = (!eff_origin.empty? && !eff_origin.starts_with?("/__citrine_sdk__")) ? File.dirname(File.expand_path(eff_origin)) : program.project_dir
+
+      link_anns.each do |ann|
+        sources = [] of String
+        cflags = ""
+        ldflags = ""
+        lib_short = ""
+
+        ann.args.each do |parg|
+          if raw_val = extract_link_string(parg, origin_dir)
+            val = raw_val.strip
+            if CAbiCompiler.c_or_cpp_source?(val) || CAbiCompiler.object_or_archive?(val)
+              sources << val
+            else
+              lib_short = val
+            end
+          end
+        end
+
+        ann.named_args.try(&.each do |na|
+          case na.name
+          when "sources", "source", "files"
+            sources.concat(extract_string_list(na.value, origin_dir))
+          when "cflags", "flags"
+            if s = extract_link_string(na.value, origin_dir)
+              cflags = s
+            end
+          when "ldflags"
+            if s = extract_link_string(na.value, origin_dir)
+              ldflags = s
+            end
+          when "lib"
+            if s = extract_link_string(na.value, origin_dir)
+              lib_short = s
+            end
+          end
+        end)
+
+        loc = ann.location || node.location
+        if !sources.empty? || !ldflags.empty? || !cflags.empty?
+          program.c_link_directives << CAbiLinkDirective.new(
+            lib_name: full_lib,
+            sources: sources,
+            cflags: cflags,
+            ldflags: ldflags,
+            lib_short_name: lib_short,
+            origin_file: @filename || program.filename || "",
+            line_number: loc.try(&.line_number) || 1,
+            column_number: loc.try(&.column_number) || 1
+          )
+        end
+      end
+
+      items = node.body.is_a?(Crystal::Expressions) ? node.body.as(Crystal::Expressions).expressions : [node.body]
+      pending_packed = false
+
+      items.each do |raw_item|
+        item = raw_item
+        while item.is_a?(Crystal::VisibilityModifier)
+          item = item.exp
+        end
+
+        case item
+        when Crystal::Annotation
+          if item.path.names.last == "Packed"
+            pending_packed = true
+          end
+        when Crystal::CStructOrUnionDef
+          fields = [] of Tuple(String, Crystal::ASTNode)
+          f_items = item.body.is_a?(Crystal::Expressions) ? item.body.as(Crystal::Expressions).expressions : [item.body]
+          f_items.each do |fi|
+            if fi.is_a?(Crystal::TypeDeclaration)
+              fields << {fi.var.to_s.gsub(/^@/, ""), fi.declared_type}
+            elsif fi.is_a?(Crystal::Arg) && (rt = fi.restriction)
+              fields << {fi.name, rt}
+            end
+          end
+          rec_full = "#{full_lib}::#{item.name}"
+          rec_def = CAbiRawRecordDef.new(
+            lib_name: full_lib,
+            short_name: item.name,
+            full_name: rec_full,
+            is_union: item.union?,
+            is_packed: pending_packed,
+            fields: fields,
+            node: item
+          )
+          program.c_raw_records[rec_full] = rec_def
+          if raw_lib != full_lib
+            program.c_raw_records["#{raw_lib}::#{item.name}"] ||= rec_def
+          end
+          pending_packed = false
+        when Crystal::FunDef
+          pending_packed = false
+          if body = item.body
+            dnode = Crystal::Def.new(item.name, item.args.dup, body, return_type: item.return_type)
+            dnode.location = item.location
+            program.defs["#{full_lib}.#{item.name}"] = dnode
+            program.all_defs << {"#{full_lib}.#{item.name}", dnode}
+          else
+            c_sym = item.real_name.empty? ? item.name : item.real_name
+            program.c_raw_imports << CAbiRawFunImport.new(
+              lib_name: full_lib,
+              crystal_name: item.name,
+              c_symbol: c_sym,
+              args: item.args.dup,
+              return_type: item.return_type,
+              variadic: item.varargs?,
+              node: item
+            )
+          end
+        when Crystal::TypeDef
+          pending_packed = false
+          program.type_aliases["#{full_lib}::#{item.name}"] = item.type_spec
+          if raw_lib != full_lib
+            program.type_aliases["#{raw_lib}::#{item.name}"] ||= item.type_spec
+          end
+        when Crystal::Alias
+          pending_packed = false
+          program.type_aliases["#{full_lib}::#{item.name}"] = item.value
+          if raw_lib != full_lib
+            program.type_aliases["#{raw_lib}::#{item.name}"] ||= item.value
+          end
+        when Crystal::EnumDef
+          pending_packed = false
+          process_top_level(item, program, namespace + [raw_lib])
+        when Crystal::Assign
+          pending_packed = false
+          t_str = item.target.to_s
+          program.constants["#{full_lib}::#{t_str}"] = item.value
+          if raw_lib != full_lib
+            program.constants["#{raw_lib}::#{t_str}"] ||= item.value
+          end
+        when Crystal::ExternalVar
+          pending_packed = false
+          rn = item.real_name
+          c_sym = (rn && !rn.empty?) ? rn : item.name
+          program.c_raw_extern_vars << CAbiRawExternVar.new(
+            lib_name: full_lib,
+            crystal_name: item.name,
+            c_symbol: c_sym,
+            type_spec: item.type_spec,
+            node: item
+          )
+        when Crystal::Nop
+          # keep pending_packed across blank lines/nops
+        else
+          pending_packed = false
+        end
+      end
+    end
+
+    private def load_required_file(target_file : String, req_label : String, program : ParsedProgram)
+      canon_path = File.realpath(target_file) rescue target_file
+      if canon_path.gsub('\\', '/').ends_with?("/src/stubs/citrine.cr")
+        program.loaded_requires << "citrine"
+        return
+      end
+      program.loaded_requires << req_label
+      return if program.loaded_requires.includes?(canon_path)
+      program.loaded_requires << canon_path
+
+      sub_source = File.read(target_file)
+      sub_parser = DslParser.new(filename: target_file, release_mode: @release_mode)
+      sub_parser.current_context = @current_context
+      sub_parser.parse(sub_source, existing_program: program)
+    end
+
+    private def resolve_shard_require(req_name : String, program : ParsedProgram) : String?
+      rel_cr = req_name.ends_with?(".cr") ? req_name : "#{req_name}.cr"
+      first_seg = req_name.split('/').first
+
+      search_starts = [] of String
+      if (fn = @filename) && !fn.starts_with?("/__citrine_sdk__")
+        search_starts << File.dirname(File.expand_path(fn))
+      end
+      search_starts << File.expand_path(program.project_dir) unless program.project_dir.empty?
+      search_starts << Dir.current
+      search_starts.uniq!
+
+      visited_dirs = Set(String).new
+      search_starts.each do |start_dir|
+        cur = start_dir
+        6.times do
+          norm = cur.gsub('\\', '/')
+          if visited_dirs.add?(norm)
+            lib_root = File.join(cur, "lib")
+            if Dir.exists?(lib_root)
+              # 1. Direct shard match: `lib/<shard>/src/<req>.cr`
+              direct = File.join(lib_root, first_seg, "src", rel_cr)
+              return direct if File.file?(direct)
+
+              # 2. Any installed shard exposing `src/<req>.cr` (e.g. `lib/box3d-cr/src/box3d.cr`)
+              Dir.children(lib_root).sort!.each do |entry|
+                cand = File.join(lib_root, entry, "src", rel_cr)
+                return cand if File.file?(cand)
+              end
+            end
+          end
+          parent = File.dirname(cur)
+          break if parent == cur
+          cur = parent
+        end
+      end
+      nil
+    end
+
+    private def collect_cr_files_in_dir(dir_path : String, recursive : Bool) : Array(String)
+      results = [] of String
+      return results unless Dir.exists?(dir_path)
+      Dir.children(dir_path).sort!.each do |entry|
+        full = File.join(dir_path, entry)
+        if File.file?(full) && entry.ends_with?(".cr")
+          results << full
+        elsif recursive && Dir.exists?(full)
+          results.concat(collect_cr_files_in_dir(full, true))
+        end
+      end
+      results
+    end
+
     private def handle_require(req_name : String, program : ParsedProgram)
       if req_name == "citrine" || req_name == "../citrine" || req_name == "../../citrine" || req_name.ends_with?("stubs/citrine") || req_name.ends_with?("stubs/citrine.cr")
         program.loaded_requires << "citrine"
@@ -467,6 +831,22 @@ module Citrine
 
       if ctx = @current_context
         ctx.requires << req_name
+      end
+
+      # Wildcard relative require (`require "./foo/*"` or `require "./foo/**"`)
+      if req_name.starts_with?(".") && (req_name.ends_with?("/*") || req_name.ends_with?("/**"))
+        base_dir = @filename ? File.dirname(@filename.not_nil!) : program.project_dir
+        unless base_dir.starts_with?("/__citrine_sdk__")
+          recursive = req_name.ends_with?("/**")
+          sub_rel = recursive ? req_name[0...-3] : req_name[0...-2]
+          dir_target = File.expand_path(sub_rel, base_dir)
+          if Dir.exists?(dir_target)
+            collect_cr_files_in_dir(dir_target, recursive).each do |matched|
+              load_required_file(matched, matched, program)
+            end
+            return
+          end
+        end
       end
 
       target_file : String? = nil
@@ -497,29 +877,20 @@ module Citrine
           end
         else
           candidate = File.expand_path(rel_path, base_dir)
-          target_file = candidate if File.exists?(candidate)
+          target_file = candidate if File.file?(candidate)
         end
-      elsif @filename
-        base_dir = File.dirname(@filename.not_nil!)
-        rel_path = req_name.ends_with?(".cr") ? req_name : "#{req_name}.cr"
-        candidate = File.expand_path(rel_path, base_dir)
-        target_file = candidate if File.exists?(candidate)
+      else
+        if @filename && !@filename.not_nil!.starts_with?("/__citrine_sdk__")
+          base_dir = File.dirname(@filename.not_nil!)
+          rel_path = req_name.ends_with?(".cr") ? req_name : "#{req_name}.cr"
+          candidate = File.expand_path(rel_path, base_dir)
+          target_file = candidate if File.file?(candidate)
+        end
+        target_file ||= resolve_shard_require(req_name, program)
       end
 
-      if target_file && File.exists?(target_file)
-        canon_path = File.realpath(target_file) rescue target_file
-        if canon_path.gsub('\\', '/').ends_with?("/src/stubs/citrine.cr")
-          program.loaded_requires << "citrine"
-          return
-        end
-        program.loaded_requires << req_name
-        return if program.loaded_requires.includes?(canon_path)
-        program.loaded_requires << canon_path
-
-        sub_source = File.read(target_file)
-        sub_parser = DslParser.new(filename: target_file, release_mode: @release_mode)
-        sub_parser.current_context = @current_context
-        sub_parser.parse(sub_source, existing_program: program)
+      if target_file && File.file?(target_file)
+        load_required_file(target_file, req_name, program)
       elsif embedded_src = EmbeddedSdkStubs.source_for(req_name)
         clean_req = req_name.gsub('\\', '/').sub(/\.cr\z/, "")
         virtual_path = "/__citrine_sdk__/stubs/#{clean_req}.cr"

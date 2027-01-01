@@ -234,6 +234,96 @@ int citrine_wasm_invoke_macro_tool(
   );
 }
 
+// -----------------------------------------------------------------------------
+// In-Process Clang 24 C17/C++17 -> MIPS R5900 Object Compiler Hook (`@[Link]`)
+// -----------------------------------------------------------------------------
+EM_JS(int, citrine_js_invoke_c_compiler, (
+  const char *request_json_ptr,
+  uint8_t **out_obj_ptr,
+  size_t *out_obj_len,
+  char **out_err_file,
+  int *out_err_line,
+  int *out_err_col,
+  char **out_diag
+), {
+  if (out_obj_ptr) HEAPU32[out_obj_ptr >> 2] = 0;
+  if (out_obj_len) HEAPU32[out_obj_len >> 2] = 0;
+  if (out_err_file) HEAPU32[out_err_file >> 2] = 0;
+  if (out_err_line) HEAP32[out_err_line >> 2] = 0;
+  if (out_err_col) HEAP32[out_err_col >> 2] = 0;
+  if (out_diag) HEAPU32[out_diag >> 2] = 0;
+
+  var reqStr = request_json_ptr ? UTF8ToString(request_json_ptr) : "{}";
+  var enc = new TextEncoder();
+  function allocStr(s) {
+    if (!s) return 0;
+    var b = enc.encode(String(s));
+    var p = _malloc(b.length + 1);
+    HEAPU8.set(b, p >>> 0);
+    HEAPU8[(p + b.length) >>> 0] = 0;
+    return p >>> 0;
+  }
+
+  if (!globalThis.__citrineHost || !globalThis.__citrineHost.invokeCCompiler) {
+    if (out_diag) {
+      HEAPU32[out_diag >> 2] = allocStr("Embedded Clang MIPS compiler host is not initialized in this worker.");
+    }
+    return 127;
+  }
+
+  var res = globalThis.__citrineHost.invokeCCompiler(reqStr);
+  if (!res) {
+    if (out_diag) {
+      HEAPU32[out_diag >> 2] = allocStr("Embedded Clang MIPS compiler returned empty response.");
+    }
+    return 1;
+  }
+
+  if (res.objBytes && res.objBytes.byteLength > 0) {
+    var u8 = res.objBytes instanceof Uint8Array ? res.objBytes : new Uint8Array(res.objBytes);
+    var op = _malloc(u8.byteLength);
+    HEAPU8.set(u8, op >>> 0);
+    if (out_obj_ptr) HEAPU32[out_obj_ptr >> 2] = op >>> 0;
+    if (out_obj_len) HEAPU32[out_obj_len >> 2] = u8.byteLength >>> 0;
+  }
+
+  if (out_err_file && res.errFile) {
+    HEAPU32[out_err_file >> 2] = allocStr(res.errFile);
+  }
+  if (out_err_line && typeof res.errLine === "number") {
+    HEAP32[out_err_line >> 2] = res.errLine | 0;
+  }
+  if (out_err_col && typeof res.errCol === "number") {
+    HEAP32[out_err_col >> 2] = res.errCol | 0;
+  }
+  if (out_diag && res.diagnostics) {
+    HEAPU32[out_diag >> 2] = allocStr(res.diagnostics);
+  }
+
+  return (typeof res.exitCode === "number") ? (res.exitCode | 0) : 1;
+});
+
+EMSCRIPTEN_KEEPALIVE
+int citrine_wasm_invoke_c_compiler(
+  const char *request_json,
+  uint8_t **out_obj_ptr,
+  size_t *out_obj_len,
+  char **out_err_file,
+  int *out_err_line,
+  int *out_err_col,
+  char **out_diag
+) {
+  return citrine_js_invoke_c_compiler(
+    request_json,
+    out_obj_ptr,
+    out_obj_len,
+    out_err_file,
+    out_err_line,
+    out_err_col,
+    out_diag
+  );
+}
+
 #ifdef __cplusplus
 }
 #endif

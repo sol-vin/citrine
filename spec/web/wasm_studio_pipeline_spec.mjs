@@ -273,7 +273,7 @@ async function main() {
   const { CITRINE_EXAMPLES, CITRINE_CC0_LIBRARY } = await import(
     `file:///${catalogPath.replace(/\\/g, '/')}`
   );
-  assert.equal(CITRINE_EXAMPLES.length, 117, `Expected all 117 examples (87 basic + 30 advanced), got ${CITRINE_EXAMPLES.length}`);
+  assert.equal(CITRINE_EXAMPLES.length, 124, `Expected all 124 examples (93 basic + 31 advanced), got ${CITRINE_EXAMPLES.length}`);
   assert.ok(CITRINE_CC0_LIBRARY.length >= 20, `Expected >= 20 CC0 library entries, got ${CITRINE_CC0_LIBRARY.length}`);
   for (const item of CITRINE_CC0_LIBRARY) {
     assert.equal(item.license, 'CC0-1.0', `Non-CC0 asset in starter library: ${item.id} (${item.license})`);
@@ -287,10 +287,10 @@ async function main() {
   const { CITRINE_SDK_GUIDES, CITRINE_SDK_TYPES } = await import(
     `file:///${docsCatalogPath.replace(/\\/g, '/')}`
   );
-  assert.ok(CITRINE_SDK_GUIDES.length >= 25, `Expected >= 25 Citrine SDK guides, got ${CITRINE_SDK_GUIDES.length}`);
+  assert.ok(CITRINE_SDK_GUIDES.length >= 26, `Expected >= 26 Citrine SDK guides, got ${CITRINE_SDK_GUIDES.length}`);
   assert.ok(CITRINE_SDK_TYPES.length >= 220, `Expected >= 220 Citrine PS2 API types, got ${CITRINE_SDK_TYPES.length}`);
   console.log(
-    `[1/8] PASS — Verified all 117 examples (87 basic + 30 advanced), ${CITRINE_CC0_LIBRARY.length} CC0-1.0 assets, ${CITRINE_SDK_GUIDES.length} SDK guides & ${CITRINE_SDK_TYPES.length} PS2 API types.`
+    `[1/8] PASS — Verified all 124 examples (93 basic + 31 advanced), ${CITRINE_CC0_LIBRARY.length} CC0-1.0 assets, ${CITRINE_SDK_GUIDES.length} SDK guides & ${CITRINE_SDK_TYPES.length} PS2 API types.`
   );
 
   // ---------------------------------------------------------------------------
@@ -320,7 +320,69 @@ async function main() {
     });
   }
 
+  let cCompilerInvocations = 0;
+  let cCompilerCacheHits = 0;
+
   globalThis.__citrineHost = {
+    invokeCCompiler(reqStr) {
+      cCompilerInvocations += 1;
+      const latch = new Int32Array(toolLatchSab);
+      const xfer = new Uint8Array(toolXferSab);
+      Atomics.store(latch, 0, 0);
+      Atomics.store(latch, 1, 0);
+
+      const filesSnapshot = dumpTreeFs(studioMod.FS, '/work/project');
+      toolNodeWorker.postMessage({
+        kind: 'compile-c-mips',
+        latchSab: toolLatchSab,
+        xferSab: toolXferSab,
+        reqJson: reqStr,
+        filesSnapshot,
+      });
+
+      const chunks = [];
+      let total = 0;
+      while (true) {
+        while (Atomics.load(latch, 0) === 0) Atomics.wait(latch, 0, 0, 100);
+        const st = Atomics.load(latch, 0);
+        const len = Atomics.load(latch, 1);
+        if (st === -1) {
+          return {
+            exitCode: 1,
+            objBytes: null,
+            errFile: '',
+            errLine: 1,
+            errCol: 1,
+            diagnostics: Buffer.from(xfer.slice(0, len)).toString('utf8'),
+          };
+        }
+        const c = new Uint8Array(len);
+        c.set(xfer.subarray(0, len));
+        chunks.push(c);
+        total += len;
+        if (st === 1) break;
+        Atomics.store(latch, 0, 0);
+        Atomics.notify(latch, 0, 1);
+      }
+
+      const packed = new Uint8Array(total);
+      let pos = 0;
+      for (const c of chunks) { packed.set(c, pos); pos += c.byteLength; }
+      const hLen = new DataView(packed.buffer).getUint32(0, true);
+      const meta = JSON.parse(Buffer.from(packed.subarray(4, 4 + hLen)).toString('utf8'));
+      if (meta.cacheHit) cCompilerCacheHits += 1;
+      const objSize = meta.objSize | 0;
+      const objBytes = objSize > 0 ? packed.slice(4 + hLen, 4 + hLen + objSize) : null;
+      return {
+        exitCode: meta.exitCode | 0,
+        objBytes,
+        errFile: meta.errFile || '',
+        errLine: meta.errLine | 0,
+        errCol: meta.errCol | 0,
+        diagnostics: meta.diagnostics || '',
+      };
+    },
+
     invokeMacroTool(reqStr) {
       const latch = new Int32Array(toolLatchSab);
       const xfer = new Uint8Array(toolXferSab);
@@ -510,9 +572,9 @@ async function main() {
   // ---------------------------------------------------------------------------
   // 4. Standard Example Compile + R5900/GIF Audit + ISO Build (`basic/01_the_program`)
   // ---------------------------------------------------------------------------
-  assert.equal(CITRINE_EXAMPLES.length, 117, `Expected 117 catalog examples (87 basic + 30 advanced), got ${CITRINE_EXAMPLES.length}`);
-  assert.equal(CITRINE_EXAMPLES.filter((e) => e.category === 'basic').length, 87);
-  assert.equal(CITRINE_EXAMPLES.filter((e) => e.category === 'advanced').length, 30);
+  assert.equal(CITRINE_EXAMPLES.length, 124, `Expected 124 catalog examples (93 basic + 31 advanced), got ${CITRINE_EXAMPLES.length}`);
+  assert.equal(CITRINE_EXAMPLES.filter((e) => e.category === 'basic').length, 93);
+  assert.equal(CITRINE_EXAMPLES.filter((e) => e.category === 'advanced').length, 31);
 
   const ex01 = CITRINE_EXAMPLES.find((e) => e.id === 'basic/01_the_program');
   cleanDirFs(studioMod.FS, '/work/project');
@@ -624,7 +686,8 @@ async function main() {
     return ex;
   };
 
-  // 5a. Full 113 non-macro-tool examples (`87 basic + 26 direct advanced`) WASM compile sweep + `14_dynamic_overlay_screensaver_menu` 11-overlay ISO!
+  // 5a. Full 120 non-macro-tool examples (`93 basic + 27 direct advanced`, including C17 & C++17 Chapter 13 + Box3D!) WASM compile sweep + `14_dynamic_overlay_screensaver_menu` 11-overlay ISO!
+  await ensureV8ToolWorker();
   let directCompiledCount = 0;
   for (const ex of CITRINE_EXAMPLES) {
     if (ex.usesMacroTools) continue;
@@ -639,7 +702,40 @@ async function main() {
     assert.equal(compRes.elf_audit.valid, true, `ELF memory map audit failed for ${ex.id}: ${JSON.stringify(compRes.elf_audit)}`);
     directCompiledCount += 1;
   }
-  assert.equal(directCompiledCount, 113, `Expected 113 direct WASM example compiles (87 basic + 26 direct advanced), got ${directCompiledCount}`);
+  assert.equal(directCompiledCount, 120, `Expected 120 direct WASM example compiles (93 basic + 27 direct advanced), got ${directCompiledCount}`);
+  assert.ok(cCompilerInvocations >= 60, `Expected >= 60 in-WASM Clang 24 MIPS C/C++ compilations across Chapter 13 + Box3D examples, got ${cCompilerInvocations}`);
+
+  // Master `basic/91_c_abi_cpp_via_c_header_bridge` (`extern "C"` C++17 + `.init_array`) to a bootable PS2 .ISO 100% in WASM & verify SHA-256 .o cache hit!
+  stageExampleWorkspace('basic/91_c_abi_cpp_via_c_header_bridge');
+  const prevCacheHits = cCompilerCacheHits;
+  const iso91Cpp = callStudioJson('citrine_studio_wasm_build_iso', {
+    entry_path: '/work/project/main.cr',
+    project_dir: '/work/project',
+    output_iso: '/tmp/ex91_cpp_bridge_wasm.iso',
+  });
+  assert.equal(iso91Cpp.ok, true, `WASM C++17 ISO build failed: ${JSON.stringify(iso91Cpp)}`);
+  assert.ok(cCompilerCacheHits > prevCacheHits, 'Expected SHA-256 MIPS .o cache hit on second compile of biquad_filter.cpp in WASM');
+  const iso91Bytes = studioMod.FS.readFile('/tmp/ex91_cpp_bridge_wasm.iso');
+  assert.ok(iso91Bytes.byteLength >= 32 * 2048 && iso91Bytes.byteLength % 2048 === 0);
+
+  // Verify Clang 24 C/C++ syntax error file/line/column diagnostic propagation inside WASM
+  cleanDirFs(studioMod.FS, '/work/project');
+  mkdirpFs(studioMod.FS, '/work/project/c_src');
+  studioMod.FS.writeFile(
+    '/work/project/c_src/bad_unit.c',
+    Buffer.from('#include <stdint.h>\nint32_t bad_c_fn(void) {\n  int32_t ok = 1;\n  return missing_wasm_c_symbol + ok;\n}\n', 'utf8')
+  );
+  studioMod.FS.writeFile(
+    '/work/project/main.cr',
+    Buffer.from('@[Link(sources: ["c_src/bad_unit.c"])]\nlib LibBadWasm\n  fun bad_c_fn : Int32\nend\nputs LibBadWasm.bad_c_fn\n', 'utf8')
+  );
+  const badCComp = callStudioJson('citrine_studio_wasm_compile', {
+    entry_path: '/work/project/main.cr',
+    project_dir: '/work/project',
+  });
+  assert.equal(badCComp.ok, false, 'Expected WASM compile error on invalid C source');
+  assert.ok(String(badCComp.file || '').endsWith('c_src/bad_unit.c'), `Expected error file c_src/bad_unit.c, got ${JSON.stringify(badCComp)}`);
+  assert.equal(badCComp.line, 4, `Expected Clang error at line 4, got ${JSON.stringify(badCComp)}`);
 
   // Verify self-contained 11-overlay `advanced/14_dynamic_overlay_screensaver_menu` ISO build in WASM
   stageExampleWorkspace('advanced/14_dynamic_overlay_screensaver_menu');
@@ -651,7 +747,7 @@ async function main() {
   assert.equal(isoOvl.ok, true, JSON.stringify(isoOvl));
   const tocOvlPaths = (isoOvl.toc_entries || []).map((t) => t.logical_path);
   assert.ok(tocOvlPaths.some((p) => p.toUpperCase().includes('EX01.OVL')) && tocOvlPaths.some((p) => p.toUpperCase().includes('EX11.OVL')), `Expected EX01..EX11.OVL in overlay menu ISO, got ${JSON.stringify(tocOvlPaths)}`);
-  console.log(`[5b/8] PASS — All ${directCompiledCount} direct examples (87 Basic + 26 Advanced) compiled & 11-overlay COV1 ISO mastered in WASM.`);
+  console.log(`[5b/8] PASS — All ${directCompiledCount} direct examples (93 Basic + 27 Advanced, incl. C17/C++17 Chapter 13 & Box3D) compiled & 11-overlay COV1 ISO mastered in WASM.`);
 
   // 5b. `advanced/08_crystal_vanguard_shmup` (`assets/boom.vag`, `assets/laser.vag` auto-ingestion)
   stageExampleWorkspace('advanced/08_crystal_vanguard_shmup');
@@ -715,7 +811,7 @@ async function main() {
   const iso10Bytes = studioMod.FS.readFile('/tmp/ex01_music_player_wasm.iso');
   assert.ok(iso10Bytes.byteLength >= 10 * 1024 * 1024 && iso10Bytes.byteLength % 2048 === 0, `Expected >= 10 MB Moonrise DVD ISO, got ${iso10Bytes.byteLength}`);
   console.log(
-    `[6/8] PASS — All 117 examples compiled in WASM (87 Basic + 30 Advanced) & Dual-Engine mastered Moonrise (${iso10.iso_bytes} B)!`
+    `[6/8] PASS — All 124 examples compiled in WASM (93 Basic + 31 Advanced) & Dual-Engine mastered Moonrise (${iso10.iso_bytes} B)!`
   );
 
   // ---------------------------------------------------------------------------
@@ -723,6 +819,10 @@ async function main() {
   // ---------------------------------------------------------------------------
   const tmpHostDir = fs.mkdtempSync(path.join(os.tmpdir(), 'citrine-wasm-pcsx2-'));
   try {
+    const hostIso91 = path.join(tmpHostDir, 'ex91_cpp_bridge_wasm.iso');
+    fs.writeFileSync(hostIso91, iso91Bytes);
+    await verifyIsoBootsInPcsx2(hostIso91, '91_c_abi_cpp_via_c_header_bridge (WASM Clang 24 C++17 -> MIPS R5900 ISO)');
+
     const hostIso10 = path.join(tmpHostDir, 'ex10_cd_player_wasm.iso');
     fs.writeFileSync(hostIso10, iso10Bytes);
     await verifyIsoBootsInPcsx2(hostIso10, '10_cd_player Moonrise Optical Player (WASM Dual-Engine DVD ISO)');
@@ -736,7 +836,7 @@ async function main() {
       fs.rmSync(tmpHostDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 200 });
     } catch (_) {}
   }
-  console.log('[8/8] ALL V8 WEBASSEMBLY (117 EXAMPLES) + LIVE DOCS + PCSX2 HARDWARE PIPELINE CHECKS PASSED!');
+  console.log('[8/8] ALL V8 WEBASSEMBLY (124 EXAMPLES + IN-WASM CLANG 24 C/C++) + LIVE DOCS + PCSX2 HARDWARE PIPELINE CHECKS PASSED!');
 }
 
 async function runToolWorkerThread() {
@@ -776,12 +876,157 @@ async function runToolWorkerThread() {
   }
 
   const compiledCache = new Map();
+  const cObjCache = new Map();
+  let sharedCcMod = null;
   const { parentPort } = await import('node:worker_threads');
+
+  function sendSabPayload(latch, xfer, packed) {
+    let sent = 0;
+    while (sent < packed.byteLength) {
+      const chunkLen = Math.min(packed.byteLength - sent, xfer.byteLength);
+      const isFinal = sent + chunkLen >= packed.byteLength;
+      xfer.set(packed.subarray(sent, sent + chunkLen), 0);
+      sent += chunkLen;
+      Atomics.store(latch, 1, chunkLen);
+      Atomics.store(latch, 0, isFinal ? 1 : 2);
+      Atomics.notify(latch, 0, 1);
+      if (!isFinal) {
+        while (Atomics.load(latch, 0) === 2) Atomics.wait(latch, 0, 2, 50);
+      }
+    }
+  }
 
   parentPort.on('message', async (msg) => {
     const { latchSab, xferSab, reqJson, filesSnapshot } = msg;
     const latch = new Int32Array(latchSab);
     const xfer = new Uint8Array(xferSab);
+
+    if (msg.kind === 'compile-c-mips') {
+      try {
+        const reqObj = JSON.parse(reqJson || '{}');
+        const cacheSha = reqObj.cache_sha || '';
+        if (cacheSha && cObjCache.has(cacheSha)) {
+          const hitBytes = cObjCache.get(cacheSha);
+          const metaBytes = Buffer.from(
+            JSON.stringify({ exitCode: 0, cacheHit: true, objSize: hitBytes.byteLength, errFile: '', errLine: 0, errCol: 0, diagnostics: '' }),
+            'utf8'
+          );
+          const packed = new Uint8Array(4 + metaBytes.byteLength + hitBytes.byteLength);
+          new DataView(packed.buffer).setUint32(0, metaBytes.byteLength, true);
+          packed.set(metaBytes, 4);
+          packed.set(hitBytes, 4 + metaBytes.byteLength);
+          sendSabPayload(latch, xfer, packed);
+          return;
+        }
+
+        if (!sharedCcMod) {
+          sharedCcMod = await WavelliteCompilerModule({
+            wasmBinary: toolCompWasmBytes,
+            print: () => {},
+            printErr: (t) => console.warn('[ToolCompilerCC]', t),
+          });
+          mkdirpFs(sharedCcMod.FS, '/work/project');
+        }
+
+        const projDir = (reqObj.working_dir || '/work/project').replace(/\/+$/, '') || '/work/project';
+        cleanDirFs(sharedCcMod.FS, projDir);
+        mkdirpFs(sharedCcMod.FS, projDir);
+        for (const [rel, b] of Object.entries(filesSnapshot || {})) {
+          const full = `${projDir}/${rel.replace(/\\/g, '/').replace(/^\/+/, '')}`;
+          mkdirpFs(sharedCcMod.FS, path.posix.dirname(full));
+          sharedCcMod.FS.writeFile(full, new Uint8Array(b));
+        }
+
+        const srcPath = String(reqObj.source_path || '').replace(/\\/g, '/');
+        const srcText = Buffer.from(sharedCcMod.FS.readFile(srcPath)).toString('utf8');
+        const allocStr = (s) => {
+          const b = Buffer.from(String(s || ''), 'utf8');
+          const p = sharedCcMod._malloc(b.byteLength + 1) >>> 0;
+          sharedCcMod.HEAPU8.set(b, p);
+          sharedCcMod.HEAPU8[p + b.byteLength] = 0;
+          return p;
+        };
+
+        const pSrcFile = allocStr(srcPath);
+        const pSrcCode = allocStr(srcText);
+        const pWorkDir = allocStr(projDir);
+        const pCflags = allocStr(reqObj.cflags || '');
+        const pOutPtr = sharedCcMod._malloc(4) >>> 0;
+        const pOutLen = sharedCcMod._malloc(4) >>> 0;
+        const errFileCap = 1024;
+        const pErrFile = sharedCcMod._malloc(errFileCap) >>> 0;
+        const pErrLine = sharedCcMod._malloc(4) >>> 0;
+        const pErrCol = sharedCcMod._malloc(4) >>> 0;
+        const diagCap = 16384;
+        const pDiag = sharedCcMod._malloc(diagCap) >>> 0;
+
+        sharedCcMod.HEAPU32[pOutPtr >> 2] = 0;
+        sharedCcMod.HEAP32[pOutLen >> 2] = 0;
+        sharedCcMod.HEAPU8[pErrFile] = 0;
+        sharedCcMod.HEAP32[pErrLine >> 2] = 0;
+        sharedCcMod.HEAP32[pErrCol >> 2] = 0;
+        sharedCcMod.HEAPU8[pDiag] = 0;
+
+        let rc = 1;
+        let objBytes = new Uint8Array(0);
+        let errFile = '';
+        let errLine = 0;
+        let errCol = 0;
+        let diagnostics = '';
+        try {
+          rc = sharedCcMod._citrine_cc_compile_mips_obj(
+            pSrcFile, pSrcCode, pWorkDir, pCflags,
+            pOutPtr, pOutLen, pErrFile, errFileCap, pErrLine, pErrCol, pDiag, diagCap
+          ) | 0;
+          const objPtr = sharedCcMod.HEAPU32[pOutPtr >> 2] >>> 0;
+          const objLen = sharedCcMod.HEAP32[pOutLen >> 2] | 0;
+          errFile = sharedCcMod.UTF8ToString(pErrFile);
+          errLine = sharedCcMod.HEAP32[pErrLine >> 2] | 0;
+          errCol = sharedCcMod.HEAP32[pErrCol >> 2] | 0;
+          diagnostics = sharedCcMod.UTF8ToString(pDiag);
+          if (objPtr !== 0 && objLen > 0) {
+            objBytes = sharedCcMod.HEAPU8.subarray(objPtr, objPtr + objLen).slice(0);
+            if (typeof sharedCcMod._citrine_cc_free === 'function') sharedCcMod._citrine_cc_free(objPtr);
+            else sharedCcMod._free(objPtr);
+          }
+        } finally {
+          sharedCcMod._free(pSrcFile);
+          sharedCcMod._free(pSrcCode);
+          sharedCcMod._free(pWorkDir);
+          sharedCcMod._free(pCflags);
+          sharedCcMod._free(pOutPtr);
+          sharedCcMod._free(pOutLen);
+          sharedCcMod._free(pErrFile);
+          sharedCcMod._free(pErrLine);
+          sharedCcMod._free(pErrCol);
+          sharedCcMod._free(pDiag);
+        }
+
+        if (rc === 0 && objBytes.byteLength >= 52 && cacheSha) {
+          cObjCache.set(cacheSha, objBytes);
+        }
+
+        const metaBytes = Buffer.from(
+          JSON.stringify({ exitCode: rc, cacheHit: false, objSize: objBytes.byteLength, errFile, errLine, errCol, diagnostics }),
+          'utf8'
+        );
+        const packed = new Uint8Array(4 + metaBytes.byteLength + objBytes.byteLength);
+        new DataView(packed.buffer).setUint32(0, metaBytes.byteLength, true);
+        packed.set(metaBytes, 4);
+        if (objBytes.byteLength > 0) packed.set(objBytes, 4 + metaBytes.byteLength);
+        sendSabPayload(latch, xfer, packed);
+      } catch (err) {
+        const desc = (err && (err.stack || err.message)) ? (err.stack || err.message) : `${String(err)}`;
+        const eb = Buffer.from(desc, 'utf8');
+        const n = Math.min(eb.byteLength, xfer.byteLength);
+        xfer.set(eb.subarray(0, n), 0);
+        Atomics.store(latch, 1, n);
+        Atomics.store(latch, 0, -1);
+        Atomics.notify(latch, 0, 1);
+      }
+      return;
+    }
+
     try {
       const reqObj = JSON.parse(reqJson);
       const projDir = reqObj.project_dir || '/work/project';

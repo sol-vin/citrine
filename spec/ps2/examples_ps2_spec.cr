@@ -1,13 +1,13 @@
 require "../spec_helper"
 require "../../src/citrine/spec/ps2_spec"
 
-describe "Citrine PS2 Examples Suite (87 Basic Crystal 1.22 & Console + 30 Advanced Showcases)" do
-  it "compiles and verifies ELF memory maps for all 87 Basic and 30 Advanced examples" do
+describe "Citrine PS2 Examples Suite (93 Basic Crystal 1.22 & Console + 31 Advanced Showcases)" do
+  it "compiles and verifies ELF memory maps for all 93 Basic and 31 Advanced examples" do
     basic_dirs = Dir.children("examples/basic").select { |d| File.file?("examples/basic/#{d}/main.cr") }.sort
     adv_dirs = Dir.children("examples/advanced").select { |d| File.file?("examples/advanced/#{d}/main.cr") }.sort
 
-    basic_dirs.size.should eq(87)
-    adv_dirs.size.should eq(30)
+    basic_dirs.size.should eq(93)
+    adv_dirs.size.should eq(31)
 
     basic_dirs.each do |dir_name|
       tc = Citrine::Spec::Ps2TestCase.new("elf_audit_basic_#{dir_name}")
@@ -58,6 +58,12 @@ describe "Citrine PS2 Examples Suite (87 Basic Crystal 1.22 & Console + 30 Advan
     {"65_sizeof_alignof_offsetof", "[65_sizeof_alignof_offsetof] Initialized raw_uv: u=128, v=256"},
     {"66_inline_assembly", "[66_inline_assembly] MIPS R5900 $v0 result (19 + 23): 42"},
     {"67_compile_time_flags", "[67_compile_time_flags] Active target flag branch: PS2_MIPS_R5900_32BIT_LE"},
+    {"88_c_abi_inline_c_functions", "[88_c_abi_inline_c_functions] banner=EE[PS2-R5900@294MHz] calls=5"},
+    {"89_c_abi_structs_unions_and_packed", "[89_c_abi_structs_unions_and_packed] packed_sz=9 align=1 crc_off=3 bias=-777"},
+    {"90_c_abi_callbacks_and_fun_exports", "[90_c_abi_callbacks_and_fun_exports] exported=65 sorted=7,13,25,42,99"},
+    {"91_c_abi_cpp_via_c_header_bridge", "[91_c_abi_cpp_via_c_header_bridge] init_array_magic=0xc172c77 converged=true"},
+    {"92_fixed_point_q16_16_hardware_math", "[92_fixed_point_q16_16_hardware_math] prod_raw=-516096 quot_raw=294912 mul42=42"},
+    {"93_c_abi_spu2_pcm_synth_stream", "[93_c_abi_spu2_pcm_synth_stream] rate=22050 stereo=true"},
   ]
 
   basic_live_checks.each do |(dir_name, expected_puts)|
@@ -100,6 +106,7 @@ describe "Citrine PS2 Examples Suite (87 Basic Crystal 1.22 & Console + 30 Advan
     {"28_hardware_3d_fog_showcase", "Advanced 28: Hardware PS2 GS 3D Fog Observatory"},
     {"29_ps2_realtime_raytracer", "Advanced 29: Bare-Metal PS2 Real-Time Raytracer"},
     {"30_realtime_and_baked_lighting_lab", "Advanced 30: 64-Light Real-Time & Baked Lighting Lab"},
+    {"31_box3d_rigid_body_physics", "Advanced 31: Box3D C17 3D Rigid-Body Physics"},
   ]
 
   advanced_live_checks.each do |(dir_name, label)|
@@ -114,6 +121,9 @@ describe "Citrine PS2 Examples Suite (87 Basic Crystal 1.22 & Console + 30 Advan
       result = tc.boot_pcsx2(timeout: 3.2.seconds)
       result.should_have_output("[CITRINE] PS2 EE Engine Initialized")
       result.should_have_output("[CITRINE] Entering __main__")
+      if dir_name == "31_box3d_rigid_body_physics"
+        result.should_have_output("[31_box3d_rigid_body_physics] Box3D v")
+      end
       result.should_preserve_spram
       result.should_not_have_memory_faults
       result.should_verify_memory_map

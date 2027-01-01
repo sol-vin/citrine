@@ -4,6 +4,7 @@ require "./pad_runtime_payload"
 require "./program_profile"
 require "./rodata_segment_builder"
 require "./text_segment_builder"
+require "./c_abi_linker"
 require "./runtime_subroutines"
 require "./splash_screen_builder"
 
@@ -71,59 +72,81 @@ module Citrine
       @is_inline_assembly = profile.is_inline_assembly
       @inline_asm_words = profile.inline_asm_words
 
-      # 1. Build .rodata Segment
+      # 1. Build .rodata Segment & link C/C++ ELF32 EM_MIPS objects/archives
       rodata = RodataSegmentBuilder.build(profile, input_schedule)
+      c_plan = CAbiLinker.prepare(profile, rodata.data, @has_audio, vag_bytes, RODATA_VADDR)
 
       # 2. Build .text Segment (link full RuntimeSubroutines table if host dynamically mounts COV1 code overlays)
       keep_stubs = (profile.has_overlays || !DiscManifest.current.overlays.empty?) ? true : nil
-      text_data, emitter, compiler = TextSegmentBuilder.build(profile, rodata, cbc_bytes, keep_all_stubs: keep_stubs)
+      text_data, emitter, compiler = TextSegmentBuilder.build(profile, rodata, cbc_bytes, keep_all_stubs: keep_stubs, c_plan: c_plan)
       @host_labels = emitter.labels.dup
       @@last_host_labels = @host_labels
 
-      # 3. Build .data Segment
-      data_bytes = IO::Memory.new
-      data_bytes.write_bytes(0x70000000_u32, IO::ByteFormat::LittleEndian) # g_spram_base
-      data_bytes.write_bytes(0x00000000_u32, IO::ByteFormat::LittleEndian) # g_citrine_vm
-
-      vag_slice = vag_bytes
-      vag_transfer_size = 0
-      if @has_audio && vag_slice && !vag_slice.empty?
-        data_bytes.write_bytes(0_u64, IO::ByteFormat::LittleEndian)
-        data_bytes.write(vag_slice)
-        pad = (16 - (vag_slice.size % 16)) % 16
-        pad.times { data_bytes.write_byte(0_u8) }
-        vag_transfer_size = vag_slice.size + pad
-      end
-      data_data = data_bytes.to_slice
+      # 3. Finalized .rodata & .data Segments (relocated by CAbiLinker inside TextSegmentBuilder)
+      final_rodata_data = c_plan.rodata_bytes
+      data_data = c_plan.data_bytes
+      vag_transfer_size = c_plan.vag_transfer_size
 
       # 4. Symbol Table Layout (sorted by emitted virtual address with exact MIPS byte spans)
       text_end_addr = 0x00100000_u32 + (emitter.words.size.to_u32 * 4)
       raw_text_syms = [] of Tuple(String, UInt32)
+      seen_sym_names = Set(String).new
       ["_start", "main", "frame_loop", "dma02_wait", "dma_reset", "debug_puts", "Citrine_CheckCanary", "Citrine_FrameRetreat", "Citrine_HeapAlloc"].each do |core_sym|
         if addr = emitter.labels[core_sym]?
           raw_text_syms << {core_sym, addr}
+          seen_sym_names << core_sym
         end
       end
       RuntimeSubroutines::STUB_NAMES.each do |sname|
         if addr = emitter.labels[sname]?
           raw_text_syms << {sname, addr}
+          seen_sym_names << sname
+        end
+      end
+      ["Citrine_FixedDiv16", "Citrine_EncodeAdpcmBlocks"].each do |sname|
+        if addr = emitter.labels[sname]?
+          raw_text_syms << {sname, addr}
+          seen_sym_names << sname
         end
       end
       if comp = compiler
         comp.fns.each_with_index do |f, i|
           if addr = emitter.labels["fn_#{i}"]?
             raw_text_syms << {f.name, addr}
+            seen_sym_names << f.name
           end
         end
       end
+
+      extra_c_data_syms = [] of SymbolEntry
+      c_plan.collect_elf_symbols(raw_text_syms, extra_c_data_syms, seen_sym_names)
+
+      profile.c_exports.each do |exp|
+        if (addr = emitter.labels["cexp_#{exp.c_symbol}"]?) && !seen_sym_names.includes?(exp.c_symbol)
+          raw_text_syms << {exp.c_symbol, addr}
+          seen_sym_names << exp.c_symbol
+        end
+      end
+
+      emitter.labels.each do |lname, laddr|
+        if lname.starts_with?("cshim_")
+          csym = lname[6..]
+          if !csym.empty? && !seen_sym_names.includes?(csym)
+            raw_text_syms << {csym, laddr}
+            seen_sym_names << csym
+          end
+        end
+      end
+
       raw_text_syms.sort_by! { |(_, addr)| addr }
 
-      symbols = Array(SymbolEntry).new(raw_text_syms.size + 6)
+      symbols = Array(SymbolEntry).new(raw_text_syms.size + extra_c_data_syms.size + 16)
       raw_text_syms.each_with_index do |(sym_name, sym_addr), idx|
         next_addr = (idx + 1 < raw_text_syms.size) ? raw_text_syms[idx + 1][1] : text_end_addr
-        sym_len = next_addr >= sym_addr ? (next_addr - sym_addr) : 4_u32
+        sym_len = next_addr > sym_addr ? (next_addr - sym_addr) : 4_u32
         symbols << SymbolEntry.new(sym_name, sym_addr, sym_len, STT_FUNC, STB_GLOBAL, 1_u16)
       end
+      symbols.concat(extra_c_data_syms)
 
       symbols << SymbolEntry.new("citrine_pad_init", PadRuntimePayload::INIT_ENTRY, 16_u32, STT_FUNC, STB_GLOBAL, 3_u16)
       symbols << SymbolEntry.new("citrine_pad_poll", PadRuntimePayload::POLL_ENTRY, 16_u32, STT_FUNC, STB_GLOBAL, 3_u16)
@@ -142,8 +165,9 @@ module Citrine
       symbols << SymbolEntry.new("g_main_stack", Runtime::MemoryMap::MAIN_STACK_BOTTOM, Runtime::MemoryMap::RDRAM_LIMIT - Runtime::MemoryMap::MAIN_STACK_BOTTOM, STT_OBJECT, STB_GLOBAL, 2_u16)
       symbols << SymbolEntry.new("g_spram_base", Runtime::MemoryMap::SPRAM_BASE, Runtime::MemoryMap::SPRAM_SIZE, STT_OBJECT, STB_GLOBAL, 5_u16)
 
+      vag_slice = vag_bytes
       if @has_audio && vag_slice && !vag_slice.empty?
-        data_vaddr = ((RODATA_VADDR + rodata.data.size.to_u32 + 0xFFF) & ~0xFFF_u32)
+        data_vaddr = ((RODATA_VADDR + final_rodata_data.size.to_u32 + 0xFFF) & ~0xFFF_u32)
         symbols << SymbolEntry.new("g_audio_theme_vag", data_vaddr + 16_u32, vag_transfer_size.to_u32, STT_OBJECT, STB_GLOBAL, 4_u16)
       end
 
@@ -155,13 +179,14 @@ module Citrine
 
       ElfWriter.write(
         text_data,
-        rodata.data,
+        final_rodata_data,
         data_data,
         symbols,
         0x00100000_u32,
         rodata_vaddr: RODATA_VADDR,
         splash_payload: splash_payload,
-        splash_vaddr: SPLASH_VADDR
+        splash_vaddr: SPLASH_VADDR,
+        c_bss_size: c_plan.c_bss_size
       )
     end
 

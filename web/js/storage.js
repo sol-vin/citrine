@@ -18,13 +18,19 @@
 const DB_NAME = 'citrine_studio_v1';
 const DB_VERSION = 1;
 
+const C_CPP_SOURCE_EXTENSIONS = new Set([
+  '.c', '.cc', '.cpp', '.cxx', '.h', '.hh', '.hpp', '.hxx', '.inl',
+]);
+
 const TEXT_EXTENSIONS = new Set([
-  '.cr', '.yml', '.yaml', '.txt', '.md', '.json', '.fnt', '.bdf', '.hex',
+  '.cr', '.c', '.cc', '.cpp', '.cxx', '.h', '.hh', '.hpp', '.hxx', '.inl',
+  '.yml', '.yaml', '.txt', '.md', '.json', '.fnt', '.bdf', '.hex',
   '.gltf', '.dae', '.obj', '.mtl', '.srt', '.cnf', '.rc', '.xml', '.csv',
 ]);
 
 const CODE_EDITOR_EXTENSIONS = new Set([
-  '.cr', '.yml', '.yaml', '.txt', '.md', '.cnf', '.rc', '.csv', '.srt',
+  '.cr', '.c', '.cc', '.cpp', '.cxx', '.h', '.hh', '.hpp', '.hxx', '.inl',
+  '.yml', '.yaml', '.txt', '.md', '.cnf', '.rc', '.csv', '.srt',
 ]);
 
 const ASSET_TEXT_EXTENSIONS = new Set([
@@ -52,11 +58,11 @@ export function isCodeEditorFile(relPath) {
   if (!clean || lower.startsWith('.citrine/')) return false;
   const dot = lower.lastIndexOf('.');
   const ext = dot >= 0 ? lower.slice(dot) : '';
-  if (ext === '.cr') return true;
+  if (ext === '.cr' || C_CPP_SOURCE_EXTENSIONS.has(ext)) return true;
   if (ASSET_TEXT_EXTENSIONS.has(ext)) return false;
   if (ASSET_FOLDER_PREFIXES.some((pfx) => lower.startsWith(pfx))) {
     // License / README notes inside asset folders are still readable text, or keep only root/src/docs text files in Files
-    return ext === '.cr';
+    return ext === '.cr' || C_CPP_SOURCE_EXTENSIONS.has(ext);
   }
   if (dot < 0) return true;
   return CODE_EDITOR_EXTENSIONS.has(ext);
@@ -516,6 +522,28 @@ export async function putCachedMacroToolWasm(sha, wasmBytes) {
     const copy = wasmBytes instanceof Uint8Array ? wasmBytes.slice(0) : new Uint8Array(wasmBytes);
     await idbTx('tool_cache', 'readwrite', (st) =>
       st.put({ sha, wasmBytes: copy, createdAt: Date.now() })
+    );
+  } catch (_) {}
+}
+
+// -----------------------------------------------------------------------------
+// Compiled PS2 MIPS R5900 C/C++ Object (`.o`) Cache (IndexedDB `tool_cache`)
+// -----------------------------------------------------------------------------
+export async function getCachedMipsObj(sha) {
+  try {
+    const rec = await idbTx('tool_cache', 'readonly', (st) => st.get(`c_obj:${sha}`));
+    if (rec && rec.objBytes) {
+      return rec.objBytes instanceof Uint8Array ? rec.objBytes : new Uint8Array(rec.objBytes);
+    }
+  } catch (_) {}
+  return null;
+}
+
+export async function putCachedMipsObj(sha, objBytes) {
+  try {
+    const copy = objBytes instanceof Uint8Array ? objBytes.slice(0) : new Uint8Array(objBytes);
+    await idbTx('tool_cache', 'readwrite', (st) =>
+      st.put({ sha: `c_obj:${sha}`, objBytes: copy, createdAt: Date.now() })
     );
   } catch (_) {}
 }

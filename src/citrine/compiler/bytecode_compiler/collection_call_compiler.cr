@@ -444,6 +444,24 @@ module Citrine
           clean_vtype = clean_vtype[2..-1] if clean_vtype.starts_with?("::")
 
           if clean_vtype.starts_with?("Pointer")
+            if c_rec = resolve_c_record(raw_container_elem_type(bracket_recv_type))
+              ptr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+              idx_reg = compile_node(node.args[0], allocator, instructions, fn)
+              addr_r = allocator.alloc_temp
+              if c_rec.byte_size == 1
+                instructions << Instruction.encode_rrr(Opcode::Add, AddSubOp::AddI32.value, addr_r, ptr_reg, idx_reg)
+              else
+                st_r = emit_int32_const_reg(c_rec.byte_size, allocator, instructions)
+                off_r = allocator.alloc_temp
+                instructions << Instruction.encode_rrr(Opcode::Mul, MulSubOp::MulLo.value, off_r, idx_reg, st_r)
+                instructions << Instruction.encode_rrr(Opcode::Add, AddSubOp::AddI32.value, addr_r, ptr_reg, off_r)
+                allocator.free_temp(st_r)
+                allocator.free_temp(off_r)
+              end
+              emit_c_record_copy(c_rec, addr_r, allocator, instructions, dest)
+              [ptr_reg, idx_reg, addr_r].each { |r| allocator.free_temp(r) }
+              return dest
+            end
             get_op = pointer_get_op(bracket_recv_type)
             ptr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
             idx_reg = compile_node(node.args[0], allocator, instructions, fn)
@@ -589,6 +607,26 @@ module Citrine
           clean_vtype = clean_vtype[2..-1] if clean_vtype.starts_with?("::")
 
           if clean_vtype.starts_with?("Pointer")
+            if c_rec = resolve_c_record(raw_container_elem_type(bracket_recv_type))
+              ptr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+              idx_reg = compile_node(node.args[0], allocator, instructions, fn)
+              val_reg = compile_node(node.args[1], allocator, instructions, fn)
+              addr_r = allocator.alloc_temp
+              if c_rec.byte_size == 1
+                instructions << Instruction.encode_rrr(Opcode::Add, AddSubOp::AddI32.value, addr_r, ptr_reg, idx_reg)
+              else
+                st_r = emit_int32_const_reg(c_rec.byte_size, allocator, instructions)
+                off_r = allocator.alloc_temp
+                instructions << Instruction.encode_rrr(Opcode::Mul, MulSubOp::MulLo.value, off_r, idx_reg, st_r)
+                instructions << Instruction.encode_rrr(Opcode::Add, AddSubOp::AddI32.value, addr_r, ptr_reg, off_r)
+                allocator.free_temp(st_r)
+                allocator.free_temp(off_r)
+              end
+              emit_c_bytes_memcpy(addr_r, val_reg, c_rec.byte_size, allocator, instructions)
+              instructions << Instruction.encode_abc(Opcode::Move, dest, val_reg, 0_u8)
+              [ptr_reg, idx_reg, val_reg, addr_r].each { |r| allocator.free_temp(r) }
+              return dest
+            end
             set_op = case pointer_element_stride(bracket_recv_type)
                      when 1 then NativeId::PointerSetU8
                      when 2 then NativeId::PointerSetU16

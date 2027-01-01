@@ -425,17 +425,19 @@ module Citrine
       end
 
       # Instance method call: obj.method(args...) with polymorphic subclass dispatch
-      if node.obj && !node.obj.is_a?(Crystal::Path) && !node.obj.is_a?(Crystal::Generic) && !(node.obj.is_a?(Crystal::Self) && @current_class.nil?)
+      if node.obj && !node.obj.is_a?(Crystal::Path) && !node.obj.is_a?(Crystal::Generic) && !(node.obj.is_a?(Crystal::Self) && @current_class.nil? && @current_self_reg.nil?)
         recv_type = infer_expr_type(node.obj)
 
         matched_method : String? = nil
         base_cls_info : ClassInfo? = nil
+        is_enum_recv = false
         exp_args_probe = node.args.any?(&.is_a?(Crystal::Splat)) ? expand_splat_args(node.args) : node.args
         named_cnt_probe = node.named_args.try(&.size) || 0
         has_blk_probe = !node.block.nil? || !node.block_arg.nil?
         if clean_rt = strip_nilable_type(recv_type)
           clean_recv = clean_rt.split("(").first.strip
           clean_recv = clean_recv[2..-1] if clean_recv.starts_with?("::")
+          is_enum_recv = @enums.has_key?(clean_recv) || @enums.has_key?(clean_recv.split("::").last)
           base_cls_info = resolve_class_info(clean_recv)
           curr_cls : String? = base_cls_info ? base_cls_info.name : clean_recv
           seen_cls = Set(String).new
@@ -447,6 +449,11 @@ module Citrine
               break
             end
             curr_cls = resolve_class_info(curr_cls).try(&.superclass_name)
+          end
+          if matched_method.nil? && is_enum_recv
+            short_enum = clean_recv.split("::").last
+            matched_method = find_and_specialize_forall_callee("#{short_enum}##{node.name}", node) ||
+                             resolve_overloaded_callee("#{short_enum}##{node.name}", exp_args_probe, named_cnt_probe, has_blk_probe)
           end
         end
 
@@ -462,7 +469,7 @@ module Citrine
               poly_candidates << {sub_c.class_id, sub_f_idx} if sub_key != matched_method
             end
           end
-        elsif matched_method.nil? && !is_builtin_non_class_type?(recv_type) && @instance_method_names.includes?(node.name)
+        elsif matched_method.nil? && !is_enum_recv && !is_builtin_non_class_type?(recv_type) && @instance_method_names.includes?(node.name)
           # Untyped receiver (e.g. element from heterogeneous Array): check all classes implementing #method
           impl_classes = @classes.values.select { |c| @function_indices.has_key?("#{c.name}##{node.name}") }
           impl_classes.sort_by! { |c| -c.ancestor_ids(@classes).size }
@@ -629,6 +636,31 @@ module Citrine
           allocator.free_temp(idx_reg)
           allocator.free_temp(seq_base)
           allocator.free_temp((seq_base + 1).to_u8)
+          return dest
+        end
+      end
+
+      # Implicit self instance method call inside an enum method (`enum Foo; def bar; helper(...); end; end`)
+      if node.obj.nil? && @current_class.nil? && (enum_self_reg = @current_self_reg) && (enum_ns = @current_namespace) &&
+         (@enums.has_key?(enum_ns) || @enums.has_key?(enum_ns.split("::").last))
+        exp_enum_probe = node.args.any?(&.is_a?(Crystal::Splat)) ? expand_splat_args(node.args) : node.args
+        named_enum_cnt = node.named_args.try(&.size) || 0
+        has_blk_enum = !node.block.nil? || !node.block_arg.nil?
+        matched_enum_m = resolve_overloaded_callee("#{enum_ns}##{node.name}", exp_enum_probe, named_enum_cnt, has_blk_enum) ||
+                         resolve_overloaded_callee("#{enum_ns.split("::").last}##{node.name}", exp_enum_probe, named_enum_cnt, has_blk_enum)
+        if matched_enum_m && (ef_idx = @function_indices[matched_enum_m]?)
+          eff_e_args = bind_call_arguments(node, @program_defs[matched_enum_m]?)
+          e_arg_regs = eff_e_args.map { |arg| compile_node(arg, allocator, instructions, fn) }
+          call_base = allocator.alloc_call_frame(e_arg_regs.size + 2)
+          instructions << Instruction.encode_abc(Opcode::Move, (call_base + 1).to_u8, enum_self_reg, 0_u8)
+          e_arg_regs.each_with_index do |ar, i|
+            instructions << Instruction.encode_abc(Opcode::Move, (call_base + 2 + i).to_u8, ar, 0_u8)
+          end
+          instructions << Instruction.encode_ab_imm(Opcode::Call, call_base, ef_idx.to_u16)
+          (e_arg_regs.size + 1).times { |i| allocator.free_temp((call_base + 1 + i).to_u8) }
+          instructions << Instruction.encode_abc(Opcode::Move, dest, call_base, 0_u8)
+          allocator.free_temp(call_base)
+          e_arg_regs.each { |ar| allocator.free_temp(ar) }
           return dest
         end
       end

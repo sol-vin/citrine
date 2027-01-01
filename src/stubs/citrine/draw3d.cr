@@ -832,9 +832,14 @@ module Citrine
   # Scoped 3D rendering frame helper yielding `Citrine::Draw3D`.
   def self.draw_3d(camera : Camera3D? = nil, &block : Citrine::Draw3D.class -> Nil)
     if cam = camera
-      Citrine::Draw3D.mode(cam, &block)
+      Citrine.begin_mode_3d(cam)
     else
-      Citrine::Draw3D.mode(&block)
+      Citrine.begin_mode_3d
+    end
+    begin
+      yield Citrine::Draw3D
+    ensure
+      Citrine.end_mode_3d
     end
   end
 

@@ -2,6 +2,8 @@
 /bin/
 /lib/
 /shard.lock
+/examples/*/*/lib/
+/examples/*/*/shard.lock
 *.dwarf
 *.pdb
 

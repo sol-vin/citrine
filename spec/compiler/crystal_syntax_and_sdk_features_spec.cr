@@ -217,11 +217,11 @@ describe "Crystal Syntax Semantics, Macro Expansion, S.IRX Streaming & SDK Suite
     native_ids.should contain(Citrine::NativeId::ChannelTryReceive)
   end
 
-  it "compiles all 87 Basic Crystal 1.22 & PS2 Console examples and 30 Advanced PS2 showcase examples cleanly within SPRAM register budgets" do
+  it "compiles all 93 Basic Crystal 1.22 & PS2 Console examples and 31 Advanced PS2 showcase examples cleanly within SPRAM register budgets" do
     basic_dirs = Dir.children("examples/basic").select { |d| File.exists?(File.join("examples/basic", d, "main.cr")) }.sort
     adv_dirs = Dir.children("examples/advanced").select { |d| File.exists?(File.join("examples/advanced", d, "main.cr")) }.sort
-    basic_dirs.size.should eq(87)
-    adv_dirs.size.should eq(30)
+    basic_dirs.size.should eq(93)
+    adv_dirs.size.should eq(31)
 
     basic_dirs.each do |d|
       tc = Citrine::Spec::Ps2TestCase.new("compile_audit_basic_#{d}")

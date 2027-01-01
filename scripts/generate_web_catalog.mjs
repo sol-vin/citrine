@@ -29,7 +29,10 @@ const jsOutDir = path.join(outWebDir, 'js');
 fs.mkdirSync(mediaOutDir, { recursive: true });
 fs.mkdirSync(jsOutDir, { recursive: true });
 
-const TEXT_EXTS = new Set(['.cr', '.yml', '.yaml', '.txt', '.md', '.mtl', '.srt']);
+const TEXT_EXTS = new Set([
+  '.cr', '.c', '.cc', '.cpp', '.cxx', '.h', '.hh', '.hpp', '.hxx', '.inl',
+  '.yml', '.yaml', '.txt', '.md', '.mtl', '.srt',
+]);
 const SKIP_EXTS = new Set(['.cbc', '.cbcsym', '.elf', '.iso', '.exe', '.dll', '.pdb', '.o', '.a', '.lib', '.stamp', '.ovl']);
 
 // -----------------------------------------------------------------------------
@@ -135,6 +138,13 @@ const BASIC_META = {
   '85_usb_storage_hid_and_firewire': { title: '85 · USB (mass:, HID) & FireWire', tier: '12 · PS2 Disc, I/O & EyeToy', badge: 'OHCI USB + i.LINK', summary: 'OpenHCI 1.0 USB enumeration (HID Keyboard/Mouse, mass:/ FAT32 flash) & CXD3222 FireWire probe.' },
   '86_network_smap_ethernet': { title: '86 · Network SMAP Ethernet & UDP', tier: '12 · PS2 Disc, I/O & EyeToy', badge: 'SMAP IPv4 + UDP', summary: 'DEV9 SMAP 10/100 Ethernet MAC discovery, IPv4 configuration, and UDPSocket packet transmission.' },
   '87_eyetoy_usb_camera_and_mic': { title: '87 · Sony EyeToy USB Camera & Mic', tier: '12 · PS2 Disc, I/O & EyeToy', badge: 'OV519 + OV7648 + Mic', summary: 'Bare-metal Sony EyeToy USB camera driver: OV7648 I2C sensor, LED, JPEG video & 16 kHz mic PCM.' },
+  // Chapter 13 — Embedded Zero-CLI C-ABI, C/C++ Interop & Systems Primitives
+  '88_c_abi_inline_c_functions': { title: '88 · In-Process C17 & C-ABI Functions', tier: '13 · Embedded C-ABI & C/C++', badge: '@[Link] + Clang C17', summary: 'In-process Clang 24 MIPS R5900 C17 compilation, COP1 Float32 args, 6-arg O32 stack calls, libc/libm & extern globals.' },
+  '89_c_abi_structs_unions_and_packed': { title: '89 · C Structs, @[Packed] & Unions', tier: '13 · Embedded C-ABI & C/C++', badge: 'struct / @[Packed] / union', summary: 'Exact 32-bit MIPS O32 struct & union layouts, @[Packed] unaligned R5900 loads, inline T[N] arrays & offsetof.' },
+  '90_c_abi_callbacks_and_fun_exports': { title: '90 · C Callbacks & Exported fun', tier: '13 · Embedded C-ABI & C/C++', badge: 'Proc#pointer + fun', summary: 'Two-way C <-> Crystal calls: exported top-level Crystal fun, qsort Proc comparators & C struct function pointers.' },
+  '91_c_abi_cpp_via_c_header_bridge': { title: '91 · C++17 via extern "C" Header Bridge', tier: '13 · Embedded C-ABI & C/C++', badge: 'C++17 + extern "C"', summary: 'Freestanding C++17 BiquadFilter class (.init_array, new/delete, double design) wrapped in an extern "C" header for Crystal lib.' },
+  '92_fixed_point_q16_16_hardware_math': { title: '92 · Hardware Q16.16 FixedPoint Math', tier: '13 · Embedded C-ABI & C/C++', badge: 'FixedPoint Q16.16', summary: 'Deterministic signed Q16.16 FixedPoint arithmetic (R5900 mult HI:LO mul16 & 64-by-32 div16) with sub-texel precision.' },
+  '93_c_abi_spu2_pcm_synth_stream': { title: '93 · C FM Synth -> SPU2 PcmStream', tier: '13 · Embedded C-ABI & C/C++', badge: 'C17 FM + SPU2 Ring', summary: 'Real-time 60 FPS C17 2-operator stereo FM synthesizer streaming 22,050 Hz PCM onto SPU2 Voices 22 & 23 + GS oscilloscope.' },
 };
 
 // -----------------------------------------------------------------------------
@@ -175,6 +185,7 @@ const ADVANCED_META = {
   '28_hardware_3d_fog_showcase': { title: '28 · Hardware 3D Fog Observatory', tier: 'Games & Subsystems', badge: '6-Mode GS FOG', summary: 'Hardware GS FOGCOL + per-vertex FOG across Planar-Z, Radial 3D, Exp, Exp2, World-Y Mist/Canopy & Layered modes.' },
   '29_ps2_realtime_raytracer': { title: '29 · Bare-Metal PS2 Raytracer', tier: 'Dynamic Overlays & 3D', badge: 'R5900 Raytracer', summary: 'Real-time R5900 FPU raytracing with Fresnel glass refraction, 3-bounce mirrors, shadows & 2x temporal checkerboard.' },
   '30_realtime_and_baked_lighting_lab': { title: '30 · 64-Light Real-Time & Baked Lab', tier: 'Games & Subsystems', badge: '64 Lights + Bake', summary: 'Up to 64 simultaneous colored lights (Point/Spot/Dir) across Real-Time, 0us Baked Cast-Shadow, Hybrid & Cel-Toon modes.' },
+  '31_box3d_rigid_body_physics': { title: '31 · Box3D C17 3D Rigid-Body Physics', tier: 'Games & Subsystems', badge: 'Box3D C-ABI Shard', summary: 'Imports sol-vin/box3d-cr (55 C17 TUs compiled in-process via Clang 24 R5900) for 3D rigid bodies, hulls, raycasting & explosions.' },
 };
 
 const OVERLAY_SIBLING_FOLDERS = [
@@ -220,8 +231,13 @@ function stageBinaryAsset(absPath) {
 function walkExampleFiles(exDir) {
   const out = [];
   function rec(cur) {
+    const relDir = path.relative(exDir, cur).replace(/\\/g, '/');
+    const inShardLib = relDir === 'lib' || relDir.startsWith('lib/');
     for (const ent of fs.readdirSync(cur, { withFileTypes: true })) {
       if (ent.name === '.citrine' || ent.name.startsWith('.')) continue;
+      if (inShardLib && ent.isDirectory() && (ent.name === 'spec' || ent.name === 'scripts' || ent.name === 'rsrc')) {
+        continue;
+      }
       const full = path.join(cur, ent.name);
       if (ent.isDirectory()) {
         rec(full);
@@ -370,6 +386,10 @@ function processCategory(category, subDirName, metaTable) {
       }
     }
 
+    const fileKeys = Object.keys(textFiles);
+    const hasCpp = fileKeys.some((k) => /\.(?:cc|cpp|cxx|hh|hpp|hxx)$/i.test(k));
+    const hasC = !hasCpp && fileKeys.some((k) => /\.(?:c|h)$/i.test(k));
+
     catalogExamples.push({
       id,
       slug: folder,
@@ -380,6 +400,8 @@ function processCategory(category, subDirName, metaTable) {
       summary: meta.summary,
       entry: 'main.cr',
       usesMacroTools,
+      hasC,
+      hasCpp,
       files: textFiles,
       binaryAssets,
       optionalAssets,

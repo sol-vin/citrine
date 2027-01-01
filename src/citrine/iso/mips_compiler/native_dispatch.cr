@@ -263,6 +263,44 @@ module Citrine
         emitter : MipsEmitter,
         signed : Bool = false,
       )
+        # `--release` fast path: direct unchecked R5900 hardware load/store instructions!
+        if @release_mode
+          known_idx = @bb_known_ints[(base + 1).to_u8]?
+          load_vreg(base.to_u8, T0, emitter)
+          imm_off = 0
+          if known_idx
+            scaled = known_idx << shift
+            if scaled >= -32768 && scaled <= 32760
+              imm_off = scaled
+            else
+              emitter.li(T1, scaled)
+              emitter.addu(T0, T0, T1)
+            end
+          else
+            load_vreg((base + 1).to_u8, T1, emitter)
+            emitter.sll(T1, T1, shift) if shift > 0
+            emitter.addu(T0, T0, T1)
+          end
+
+          if is_store
+            load_vreg((base + 2).to_u8, T2, emitter)
+            case shift
+            when 0 then emitter.sb(T2, imm_off, T0)
+            when 1 then emitter.sh(T2, imm_off, T0)
+            else        emitter.sw(T2, imm_off, T0)
+            end
+            store_vreg(dst.to_u8, T2, emitter)
+          else
+            case shift
+            when 0 then signed ? emitter.lb(V0, imm_off, T0) : emitter.lbu(V0, imm_off, T0)
+            when 1 then signed ? emitter.lh(V0, imm_off, T0) : emitter.lhu(V0, imm_off, T0)
+            else        emitter.lw(V0, imm_off, T0)
+            end
+            store_vreg(dst.to_u8, V0, emitter)
+          end
+          return
+        end
+
         tag = "#{is_store ? "ps" : (signed ? "pgs" : "pg")}#{shift}_#{fn_idx}_#{pc}"
         load_vreg(base.to_u8, T0, emitter)
         load_vreg((base + 1).to_u8, T1, emitter)
@@ -695,6 +733,8 @@ module Citrine
         when NativeId::CpuCycleCount
           emitter.emit((0x10_u32 << 26) | (2_u32 << 16) | (9_u32 << 11))
           store_vreg(dst.to_u8, V0, emitter)
+        when NativeId::CAbiDispatch
+          emit_c_abi_dispatch_native(dst, base, fn_idx, pc, emitter)
         else
           return false
         end

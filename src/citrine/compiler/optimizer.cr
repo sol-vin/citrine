@@ -587,7 +587,7 @@ module Citrine
         when Opcode::Call
           return true if reg > inst.dst && reg.to_i32 <= inst.dst.to_i32 + 16
         when Opcode::CallNative, Opcode::FiberOp, Opcode::ChannelOp, Opcode::Ps2Hw
-          return true if reg >= inst.a && reg.to_i32 <= inst.a.to_i32 + 8
+          return true if reg >= inst.a && reg.to_i32 <= inst.a.to_i32 + 16
         else
           return true if inst.dst == reg || inst.a == reg || inst.b == reg
         end

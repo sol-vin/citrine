@@ -28,18 +28,28 @@ describe "Citrine Phase 2 AST Soundness & Collections Compiler" do
     end
   end
 
-  it "raises CompileError on unsupported C-binding LibDef instead of silently emitting nil" do
-    parser = Citrine::DslParser.new("unsupported_lib.cr")
+  it "raises CompileError on unexpanded MacroExpression AST node instead of silently emitting nil" do
+    parser = Citrine::DslParser.new("unsupported_node.cr")
+    prog = parser.parse("x = 1\n")
+    prog.top_level_nodes << Crystal::MacroExpression.new(Crystal::NilLiteral.new)
+    compiler = Citrine::BytecodeCompiler.new("unsupported_node.cr")
+    expect_raises(Citrine::CompileError, /Unsupported Crystal syntax node/) do
+      compiler.compile(prog)
+    end
+  end
+
+  it "compiles C-binding LibDef declarations cleanly into C-ABI import metadata" do
+    parser = Citrine::DslParser.new("supported_lib.cr")
     prog = parser.parse(<<-'CR'
-      lib LibUnsupportedC
+      lib LibSupportedC
         fun external_fn : Int32
       end
     CR
     )
-    compiler = Citrine::BytecodeCompiler.new("unsupported_lib.cr")
-    expect_raises(Citrine::CompileError, /Unsupported Crystal syntax node/) do
-      compiler.compile(prog)
-    end
+    compiler = Citrine::BytecodeCompiler.new("supported_lib.cr")
+    cbc = compiler.compile(prog)
+    cbc.size.should be > 32
+    compiler.c_imports.map(&.c_symbol).should contain("external_fn")
   end
 
   it "compiles Hash literals, NamedTuple literals, Bytes, ClassVars, and UninitializedVar cleanly" do

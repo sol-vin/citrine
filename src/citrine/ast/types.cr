@@ -124,6 +124,7 @@ module Citrine
     FiberId                  =  66
     FiberAlive               =  67
     StrBufFinishScratch      =  68
+    CAbiDispatch             =  69
     Log                      =  70
     DebugLog                 =  71
     FsReadFile               =  72

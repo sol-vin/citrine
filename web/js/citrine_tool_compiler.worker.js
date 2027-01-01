@@ -27,7 +27,12 @@ import {
   loadCachedArtifact,
   evaluateEmscriptenModuleFactory,
 } from './wasm_loader.js';
-import { getCachedMacroToolWasm, putCachedMacroToolWasm } from './storage.js';
+import {
+  getCachedMacroToolWasm,
+  putCachedMacroToolWasm,
+  getCachedMipsObj,
+  putCachedMipsObj,
+} from './storage.js';
 
 const MAX_COMPILER_REUSE_BYTES = 900 * 1024 * 1024;
 const buildLogChannel =
@@ -676,12 +681,201 @@ function streamResponseOverSab(latchSab, xferSab, packedBytes, isError = false) 
   }
 }
 
+function packCCompileResponseBuffer(result) {
+  const enc = new TextEncoder();
+  const objBytes = result.objBytes instanceof Uint8Array ? result.objBytes : new Uint8Array(0);
+  const meta = {
+    exitCode: result.exitCode | 0,
+    errFile: result.errFile || '',
+    errLine: result.errLine | 0,
+    errCol: result.errCol | 0,
+    diagnostics: result.diagnostics || '',
+    objSize: objBytes.byteLength,
+  };
+  const headerBytes = enc.encode(JSON.stringify(meta));
+  const packed = new Uint8Array(4 + headerBytes.byteLength + objBytes.byteLength);
+  new DataView(packed.buffer).setUint32(0, headerBytes.byteLength, true);
+  packed.set(headerBytes, 4);
+  if (objBytes.byteLength > 0) {
+    packed.set(objBytes, 4 + headerBytes.byteLength);
+  }
+  return packed;
+}
+
+async function compileCTuToMipsObj(baseUrl, reqObj, filesSnapshot) {
+  if (!cachedManifest) cachedManifest = await loadWasmManifest(baseUrl);
+  const rawSha = String(reqObj.cache_sha || '').trim();
+  const cacheKey = rawSha ? `${cachedManifest.toolCompilerSha256 || 'dev'}:${rawSha}` : '';
+  const sourcePath = String(reqObj.source_path || '/work/project/main.c').replace(/\\/g, '/');
+  const shortLabel = sourcePath.replace(/^\/work\/project\//, '');
+
+  if (cacheKey) {
+    const cachedObj = await getCachedMipsObj(cacheKey);
+    if (cachedObj && cachedObj.byteLength >= 52 && cachedObj[0] === 0x7f && cachedObj[1] === 0x45) {
+      const msg = `Using cached MIPS .o (${shortLabel})`;
+      self.postMessage({ type: 'tool-status', text: `${msg}…` });
+      broadcastToolLog('info', msg, msg);
+      return {
+        exitCode: 0,
+        objBytes: cachedObj,
+        errFile: '',
+        errLine: 0,
+        errCol: 0,
+        diagnostics: '',
+      };
+    }
+  }
+
+  broadcastToolLog('stage', `Clang 24 MIPS R5900: compiling ${shortLabel}…`, `Clang 24: ${shortLabel}`);
+  const mod = await getHealthyCompiler(baseUrl);
+  if (typeof mod._citrine_cc_compile_mips_obj !== 'function') {
+    throw new Error('citrine_tool_compiler.wasm is missing _citrine_cc_compile_mips_obj export (rebuild web artifacts via scripts/build_web.ps1)');
+  }
+
+  const FS = mod.FS;
+  const projDir = String(reqObj.working_dir || '/work/project').replace(/\\/g, '/');
+  mkdirpSync(FS, projDir);
+  cleanDirSync(FS, projDir);
+
+  const enc = new TextEncoder();
+  const dec = new TextDecoder('utf-8');
+  for (const rel of Object.keys(filesSnapshot || {})) {
+    const cleanRel = rel.replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!cleanRel || cleanRel.includes('..')) continue;
+    const full = `${projDir}/${cleanRel}`;
+    const slash = full.lastIndexOf('/');
+    if (slash > 0) mkdirpSync(FS, full.slice(0, slash));
+    const val = filesSnapshot[rel];
+    FS.writeFile(full, typeof val === 'string' ? enc.encode(val) : new Uint8Array(val));
+  }
+
+  let srcCode = '';
+  try {
+    srcCode = dec.decode(FS.readFile(sourcePath));
+  } catch (_) {
+    const relCand = sourcePath.startsWith(`${projDir}/`) ? sourcePath.slice(projDir.length + 1) : shortLabel;
+    const snapVal = filesSnapshot && filesSnapshot[relCand];
+    if (snapVal !== undefined) {
+      srcCode = typeof snapVal === 'string' ? snapVal : dec.decode(snapVal);
+    } else {
+      return {
+        exitCode: 1,
+        objBytes: null,
+        errFile: sourcePath,
+        errLine: 1,
+        errCol: 1,
+        diagnostics: `C/C++ source file not found in workspace: '${shortLabel}'`,
+      };
+    }
+  }
+
+  const allocCStr = (s) => {
+    const bytes = enc.encode(String(s || ''));
+    const p = mod._malloc(bytes.byteLength + 1);
+    mod.HEAPU8.set(bytes, p >>> 0);
+    mod.HEAPU8[(p + bytes.byteLength) >>> 0] = 0;
+    return p >>> 0;
+  };
+
+  const pSourceFile = allocCStr(sourcePath);
+  const pSourceCode = allocCStr(srcCode);
+  const pWorkDir = allocCStr(projDir);
+  const pCflags = allocCStr(reqObj.cflags || '');
+  const pOutObjPtr = mod._malloc(4) >>> 0;
+  const pOutObjLen = mod._malloc(4) >>> 0;
+  const errFileCap = 1024;
+  const pErrFile = mod._malloc(errFileCap) >>> 0;
+  const pErrLine = mod._malloc(4) >>> 0;
+  const pErrCol = mod._malloc(4) >>> 0;
+  const diagCap = 16384;
+  const pDiag = mod._malloc(diagCap) >>> 0;
+
+  mod.HEAPU32[pOutObjPtr >> 2] = 0;
+  mod.HEAP32[pOutObjLen >> 2] = 0;
+  mod.HEAPU8[pErrFile] = 0;
+  mod.HEAP32[pErrLine >> 2] = 0;
+  mod.HEAP32[pErrCol >> 2] = 0;
+  mod.HEAPU8[pDiag] = 0;
+
+  try {
+    const rc = mod._citrine_cc_compile_mips_obj(
+      pSourceFile,
+      pSourceCode,
+      pWorkDir,
+      pCflags,
+      pOutObjPtr,
+      pOutObjLen,
+      pErrFile,
+      errFileCap,
+      pErrLine,
+      pErrCol,
+      pDiag,
+      diagCap
+    ) | 0;
+
+    const objPtr = mod.HEAPU32[pOutObjPtr >> 2] >>> 0;
+    const objLen = mod.HEAP32[pOutObjLen >> 2] | 0;
+    const errFile = mod.UTF8ToString(pErrFile);
+    const errLine = mod.HEAP32[pErrLine >> 2] | 0;
+    const errCol = mod.HEAP32[pErrCol >> 2] | 0;
+    const diagnostics = mod.UTF8ToString(pDiag);
+
+    let objBytes = null;
+    if (objPtr !== 0 && objLen > 0) {
+      objBytes = mod.HEAPU8.subarray(objPtr, objPtr + objLen).slice(0);
+      if (typeof mod._citrine_cc_free === 'function') {
+        mod._citrine_cc_free(objPtr);
+      } else {
+        mod._free(objPtr);
+      }
+    }
+
+    if (rc === 0 && objBytes && objBytes.byteLength >= 52 && cacheKey) {
+      await putCachedMipsObj(cacheKey, objBytes);
+    }
+
+    return {
+      exitCode: rc,
+      objBytes,
+      errFile,
+      errLine,
+      errCol,
+      diagnostics,
+    };
+  } finally {
+    mod._free(pSourceFile);
+    mod._free(pSourceCode);
+    mod._free(pWorkDir);
+    mod._free(pCflags);
+    mod._free(pOutObjPtr);
+    mod._free(pOutObjLen);
+    mod._free(pErrFile);
+    mod._free(pErrLine);
+    mod._free(pErrCol);
+    mod._free(pDiag);
+  }
+}
+
 self.onmessage = async (ev) => {
   const data = ev.data || {};
-  if (data.cmd !== 'invoke-macro-tool') return;
+  if (data.cmd !== 'invoke-macro-tool' && data.cmd !== 'compile-c-mips') return;
 
   const baseUrl = data.baseUrl || new URL('../', self.location.href).href;
   const { latchSab, xferSab, reqJson, filesSnapshot } = data;
+
+  if (data.cmd === 'compile-c-mips') {
+    try {
+      const reqObj = JSON.parse(reqJson || '{}');
+      const ccRes = await compileCTuToMipsObj(baseUrl, reqObj, filesSnapshot || {});
+      const packed = packCCompileResponseBuffer(ccRes);
+      streamResponseOverSab(latchSab, xferSab, packed, false);
+    } catch (err) {
+      const msg = err && err.stack ? err.stack : (err && err.message ? err.message : String(err));
+      const errBytes = new TextEncoder().encode(msg);
+      streamResponseOverSab(latchSab, xferSab, errBytes, true);
+    }
+    return;
+  }
 
   try {
     const reqObj = JSON.parse(reqJson || '{}');

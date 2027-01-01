@@ -11,19 +11,6 @@ CRYSTAL_REPO="${CITRINE_CRYSTAL_REPO:-${REPO_ROOT}/../crystal}"
 CRYSTAL_BIN="${CITRINE_CRYSTAL_BIN:-${CRYSTAL_WASM_BIN:-${CRYSTAL_REPO}/.build/crystal}}"
 CRYSTAL_SRC="${CITRINE_CRYSTAL_SRC:-${CRYSTAL_WASM_PATH:-${CRYSTAL_REPO}/src}}"
 LLVM_EMSCRIPTEN_BUILD="${CITRINE_LLVM_EMSCRIPTEN_BUILD:-/opt/llvm-24-emscripten}"
-if [ -d "${LLVM_EMSCRIPTEN_BUILD}/sdk_headers/llvm/include" ]; then
-  LLVM_INC_DIR="${LLVM_EMSCRIPTEN_BUILD}/sdk_headers/llvm/include"
-  LLD_INC_DIR="${LLVM_EMSCRIPTEN_BUILD}/sdk_headers/lld/include"
-else
-  LLVM_SRC="${CITRINE_LLVM_SRC:-${BUILD_DIR}/llvm-24-src}"
-  if [ ! -d "${LLVM_SRC}/llvm/include" ] || [ ! -d "${LLVM_SRC}/lld/include" ]; then
-    rm -rf "${LLVM_SRC}"
-    git clone --depth 1 --filter=blob:none --sparse https://github.com/llvm/llvm-project.git "${LLVM_SRC}"
-    git -C "${LLVM_SRC}" sparse-checkout set llvm/include lld/include
-  fi
-  LLVM_INC_DIR="${LLVM_SRC}/llvm/include"
-  LLD_INC_DIR="${LLVM_SRC}/lld/include"
-fi
 WASM_DEPS="${CITRINE_WASM_DEPS:-/opt/wasm-deps/nothreads}"
 
 BUILD_DIR="${REPO_ROOT}/c_src/build/web"
@@ -31,6 +18,22 @@ WEB_DIR="${REPO_ROOT}/web"
 WEB_WASM_DIR="${WEB_DIR}/wasm"
 DIST_DIR="${REPO_ROOT}/dist/studio"
 mkdir -p "${BUILD_DIR}" "${WEB_WASM_DIR}" "${DIST_DIR}"
+
+if [ -d "${LLVM_EMSCRIPTEN_BUILD}/sdk_headers/llvm/include" ] && [ -d "${LLVM_EMSCRIPTEN_BUILD}/sdk_headers/clang/include" ]; then
+  LLVM_INC_DIR="${LLVM_EMSCRIPTEN_BUILD}/sdk_headers/llvm/include"
+  LLD_INC_DIR="${LLVM_EMSCRIPTEN_BUILD}/sdk_headers/lld/include"
+  CLANG_INC_DIR="${LLVM_EMSCRIPTEN_BUILD}/sdk_headers/clang/include"
+else
+  LLVM_SRC="${CITRINE_LLVM_SRC:-${BUILD_DIR}/llvm-24-src}"
+  if [ ! -d "${LLVM_SRC}/llvm/include" ] || [ ! -d "${LLVM_SRC}/lld/include" ] || [ ! -d "${LLVM_SRC}/clang/include" ]; then
+    rm -rf "${LLVM_SRC}"
+    git clone --depth 1 --filter=blob:none --sparse https://github.com/llvm/llvm-project.git "${LLVM_SRC}"
+    git -C "${LLVM_SRC}" sparse-checkout set llvm/include lld/include clang/include
+  fi
+  LLVM_INC_DIR="${LLVM_SRC}/llvm/include"
+  LLD_INC_DIR="${LLVM_SRC}/lld/include"
+  CLANG_INC_DIR="${LLVM_SRC}/clang/include"
+fi
 
 MEDIA_WASM_A="${REPO_ROOT}/lib/libffmpeg/rsrc/wasm32-emscripten/libffmpeg_crystal.a"
 if [ ! -f "${MEDIA_WASM_A}" ]; then
@@ -138,6 +141,13 @@ em++ -Os -std=c++17 -fno-exceptions -fno-rtti -ffunction-sections -fdata-section
   -I"${LLVM_EMSCRIPTEN_BUILD}/include" -I"${LLVM_EMSCRIPTEN_BUILD}/tools/lld/include" \
   -c "${REPO_ROOT}/c_src/lld_bridge.cpp" -o "${BUILD_DIR}/lld_bridge.o"
 
+em++ -Os -std=c++17 -fno-exceptions -fno-rtti -ffunction-sections -fdata-sections \
+  -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS \
+  -I"${REPO_ROOT}/c_src" \
+  -I"${LLVM_INC_DIR}" -I"${LLVM_EMSCRIPTEN_BUILD}/include" \
+  -I"${CLANG_INC_DIR}" -I"${LLVM_EMSCRIPTEN_BUILD}/tools/clang/include" \
+  -c "${REPO_ROOT}/c_src/citrine_cc_bridge.cpp" -o "${BUILD_DIR}/citrine_cc_bridge.o"
+
 COMP_DEPS="${BUILD_DIR}/compiler_deps"
 if [ ! -d "${COMP_DEPS}/lib/markd" ]; then
   mkdir -p "${COMP_DEPS}"
@@ -171,25 +181,26 @@ LLVM_CONFIG=echo LLVM_VERSION=24.0.0git LLVM_TARGETS=WebAssembly LLVM_LDFLAGS=" 
   "${REPO_ROOT}/src/citrine/web/citrine_tool_compiler.cr" -o "${BUILD_DIR}/citrine_tool_compiler"
 
 LLVM_LIBS=()
-for ar in "${LLVM_EMSCRIPTEN_BUILD}"/lib/libLLVM*.a "${LLVM_EMSCRIPTEN_BUILD}"/lib/liblld*.a; do
+for ar in "${LLVM_EMSCRIPTEN_BUILD}"/lib/libLLVM*.a "${LLVM_EMSCRIPTEN_BUILD}"/lib/liblld*.a "${LLVM_EMSCRIPTEN_BUILD}"/lib/libclang*.a; do
+  [ -f "${ar}" ] || continue
   base="$(basename "${ar}")"
   case "${base}" in
-    *WindowsManifest*|*WindowsDriver*|*LibDriver*|*DlltoolDriver*|*lldCOFF*|*lldELF*|*lldMachO*|*lldMinGW*|*Exegesis*|*ExecutionEngine*|*Interpreter*|*MCJIT*|*Orc*|*JITLink*|*XRay*) continue ;;
+    *WindowsManifest*|*WindowsDriver*|*LibDriver*|*DlltoolDriver*|*lldCOFF*|*lldELF*|*lldMachO*|*lldMinGW*|*Exegesis*|*ExecutionEngine*|*Interpreter*|*MCJIT*|*Orc*|*JITLink*|*XRay*|*clangStaticAnalyzer*|*clangARCMigrate*|*clangCrossTU*|*clangExtractAPI*|*clangFormat*|*clangHandleCXX*|*clangHandleLLVM*|*clangIndex*|*clangInstallAPI*|*clangInterpreter*|*clangRewrite*|*clangTooling*|*clangTransformer*|*clangDynamicASTMatchers*) continue ;;
   esac
   LLVM_LIBS+=("${ar}")
 done
 
-em++ -O0 -sASSERTIONS=0 --profiling-funcs -fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=1 \
+em++ -O0 -sASSERTIONS=0 --profiling-funcs -fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=1 -sSUPPORT_LONGJMP=wasm \
   -sENVIRONMENT=worker,node -sMODULARIZE=1 -sEXPORT_NAME=WavelliteCompilerModule \
   -sINCOMING_MODULE_JS_API=wasmBinary,locateFile,print,printErr,preRun \
   -sINVOKE_RUN=0 -sNO_EXIT_RUNTIME=1 -sALLOW_MEMORY_GROWTH=1 \
   -sINITIAL_MEMORY=134217728 -sMAXIMUM_MEMORY=2147483648 -sSTACK_SIZE=16777216 \
   -sFILESYSTEM=1 -sFORCE_FILESYSTEM=1 -sERROR_ON_UNDEFINED_SYMBOLS=0 \
   -sBINARYEN_EXTRA_PASSES=--strip-debug,--strip-producers \
-  -sEXPORTED_FUNCTIONS=_wavellite_compiler_wasm_init,_wavellite_compiler_wasm_build,_wavellite_compiler_wasm_format,_wavellite_compiler_version,_wavellite_lld_link,_malloc,_free \
-  -sEXPORTED_RUNTIME_METHODS=ccall,cwrap,FS,UTF8ToString,stringToUTF8,lengthBytesUTF8 \
+  -sEXPORTED_FUNCTIONS=_wavellite_compiler_wasm_init,_wavellite_compiler_wasm_build,_wavellite_compiler_wasm_format,_wavellite_compiler_version,_wavellite_lld_link,_citrine_cc_compile_mips_obj,_citrine_cc_free,_citrine_cc_version,_malloc,_free \
+  -sEXPORTED_RUNTIME_METHODS=ccall,cwrap,FS,UTF8ToString,stringToUTF8,lengthBytesUTF8,HEAPU8,HEAP32,HEAPU32 \
   -Wl,--gc-sections \
-  "${BUILD_DIR}/citrine_tool_compiler.o" "${BUILD_DIR}/lld_bridge.o" "${BUILD_DIR}/stdlib_vfs_blob.o" \
+  "${BUILD_DIR}/citrine_tool_compiler.o" "${BUILD_DIR}/lld_bridge.o" "${BUILD_DIR}/citrine_cc_bridge.o" "${BUILD_DIR}/stdlib_vfs_blob.o" \
   "${KIT_STAGE}/libgc.a" "${KIT_STAGE}/libpcre2-8.a" "${KIT_STAGE}/libz.a" \
   "${LLVM_LIBS[@]}" \
   -o "${WEB_WASM_DIR}/citrine_tool_compiler.js"
@@ -216,6 +227,15 @@ cat > "${WEB_WASM_DIR}/wasm_manifest.json" <<EOF
   "hasGzip": true
 }
 EOF
+
+for sf in "${REPO_ROOT}"/examples/*/*/shard.yml; do
+  [ -f "${sf}" ] || continue
+  ex_dir="$(dirname "${sf}")"
+  if [ ! -d "${ex_dir}/lib" ]; then
+    echo "[CitrineWebBuild] Hydrating external example shard in ${ex_dir}..."
+    (cd "${ex_dir}" && shards install --skip-postinstall)
+  fi
+done
 
 node "${REPO_ROOT}/scripts/generate_web_catalog.mjs" "${WEB_DIR}"
 HOST_CRYSTAL="$(command -v crystal 2>/dev/null || echo "${CRYSTAL_BIN}")"
