@@ -1020,6 +1020,62 @@ module Citrine
           emitter.beqz(T2, "dt_done")
           emitter.nop
 
+          # Mid-frame GS GIF DMA auto-flush if staging cursor approaches 1.91 MB (>= 0x309E8000),
+          # preventing heavy 3D + 2D HUD frames from ever overflowing 0x30A00000 into HEAP_BASE!
+          emitter.li(T9, 0x309E8000_u32)
+          emitter.sltu(T9, T1, T9)
+          emitter.bnez(T9, "dt_buf_ok")
+          emitter.nop
+          emitter.lw(T3, 0x94, T0)
+          emitter.blez(T3, "dt_fl_reset")
+          emitter.nop
+          emitter.lui(T5, 0x3080)
+          emitter.lui(T7, 0x1000); emitter.ori(T7, T7, 0xA000)
+          emitter.label("dt_fl_loop")
+          emitter.ori(T8, ZERO, 32760)
+          emitter.sltu(T9, T8, T3)
+          emitter.beqz(T9, "dt_fl_last")
+          emitter.nop
+          emitter.move(V1, T8)
+          emitter.j("dt_fl_kick")
+          emitter.nop
+          emitter.label("dt_fl_last")
+          emitter.move(V1, T3)
+          emitter.label("dt_fl_kick")
+          emitter.label("dt_fl_pre")
+          emitter.lw(T8, 0, T7); emitter.andi(T8, T8, 0x0100); emitter.bnez(T8, "dt_fl_pre"); emitter.nop
+          emitter.ori(T8, V1, 0x8000); emitter.sw(T8, 0, T5)
+          emitter.lui(T8, 0x1000); emitter.sw(T8, 4, T5)
+          emitter.ori(T8, ZERO, 0x0E); emitter.sw(T8, 8, T5)
+          emitter.sw(ZERO, 12, T5)
+          emitter.emit(0x0000000F_u32) # sync.l
+          emitter.lui(T9, 0x0FFF); emitter.ori(T9, T9, 0xFFFF); emitter.and_(T8, T5, T9)
+          emitter.sw(T8, 0x10, T7) # D2_MADR
+          emitter.addiu(T8, V1, 1)
+          emitter.sw(T8, 0x20, T7) # D2_QWC
+          emitter.ori(T8, ZERO, 0x0101)
+          emitter.sw(T8, 0x00, T7) # D2_CHCR
+          emitter.label("dt_fl_post")
+          emitter.lw(T8, 0, T7); emitter.andi(T8, T8, 0x0100); emitter.bnez(T8, "dt_fl_post"); emitter.nop
+          emitter.subu(T3, T3, V1)
+          emitter.blez(T3, "dt_fl_reset")
+          emitter.nop
+          emitter.sll(T8, V1, 4); emitter.addu(T5, T5, T8)
+          emitter.j("dt_fl_loop")
+          emitter.nop
+          emitter.label("dt_fl_reset")
+          emitter.lui(T1, 0x3080); emitter.ori(T1, T1, 0x0010)
+          emitter.sw(T1, 0x90, T0)
+          emitter.sw(ZERO, 0x94, T0)
+          emitter.lbu(T2, 0, S0)
+          emitter.label("dt_buf_ok")
+
+          # Hard safety ceiling at GIF_DMA_UNCACHED_SAFE (0x309F0000)
+          emitter.lui(T9, 0x309F)
+          emitter.sltu(T9, T1, T9)
+          emitter.beqz(T9, "dt_done")
+          emitter.nop
+
           # Check newline '\n' (0x0A)
           emitter.ori(T3, ZERO, 0x0A)
           emitter.bne(T2, T3, "dt_check_space")

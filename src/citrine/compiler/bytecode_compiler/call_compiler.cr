@@ -1513,6 +1513,86 @@ module Citrine
           res_r = emit_native_call(NativeId::GLStateControl, [op_r, a0_r, a1_r], allocator, instructions, dest)
           [op_r, a0_r, a1_r].each { |r| allocator.free_temp(r) }
           return res_r
+        when "z_fog"
+          compile_error("GL.z_fog requires 1 to 4 arguments: (enabled[, color, z_start, z_end])", node) if node.args.size < 1 || node.args.size > 4
+          if node.args.size == 1
+            op_e = emit_int32_const_reg(15, allocator, instructions)
+            en_b = compile_node(node.args[0], allocator, instructions, fn)
+            z_r = emit_int32_const_reg(0, allocator, instructions)
+            res_e = emit_native_call(NativeId::GLStateControl, [op_e, en_b, z_r], allocator, instructions, dest)
+            [op_e, en_b, z_r].each { |r| allocator.free_temp(r) }
+            return res_e
+          end
+          if node.args.size >= 4
+            op_rng = emit_int32_const_reg(18, allocator, instructions)
+            st_r = compile_gl_float32_arg(node.args[2], allocator, instructions, fn)
+            en_r = compile_gl_float32_arg(node.args[3], allocator, instructions, fn)
+            tmp_r = emit_native_call(NativeId::GLStateControl, [op_rng, st_r, en_r], allocator, instructions)
+            [op_rng, st_r, en_r, tmp_r].each { |r| allocator.free_temp(r) }
+          end
+          op_r = emit_int32_const_reg(12, allocator, instructions)
+          a0_r = compile_node(node.args[0], allocator, instructions, fn)
+          a1_r = compile_node(node.args[1], allocator, instructions, fn)
+          res_r = emit_native_call(NativeId::GLStateControl, [op_r, a0_r, a1_r], allocator, instructions, dest)
+          [op_r, a0_r, a1_r].each { |r| allocator.free_temp(r) }
+          return res_r
+        when "exp_fog", "exp2_fog"
+          compile_error("GL.#{node.name} requires 1 to 3 arguments: (enabled[, color, density])", node) if node.args.size < 1 || node.args.size > 3
+          if node.args.size == 1
+            op_e = emit_int32_const_reg(15, allocator, instructions)
+            en_b = compile_node(node.args[0], allocator, instructions, fn)
+            z_r = emit_int32_const_reg(0, allocator, instructions)
+            res_e = emit_native_call(NativeId::GLStateControl, [op_e, en_b, z_r], allocator, instructions, dest)
+            [op_e, en_b, z_r].each { |r| allocator.free_temp(r) }
+            return res_e
+          end
+          is_exp2 = node.name == "exp2_fog" ? 1 : 0
+          op_exp = emit_int32_const_reg(19, allocator, instructions)
+          dens_r = if node.args.size >= 3
+                     compile_gl_float32_arg(node.args[2], allocator, instructions, fn)
+                   else
+                     c_idx = add_constant(ConstValue.new(ConstType::Float32, float_val: 0.06_f64))
+                     dr = allocator.alloc_temp
+                     instructions << Instruction.encode_ab_imm(Opcode::LoadConst, dr, c_idx.to_u16)
+                     dr
+                   end
+          sub_r = emit_int32_const_reg(is_exp2, allocator, instructions)
+          tmp_r = emit_native_call(NativeId::GLStateControl, [op_exp, dens_r, sub_r], allocator, instructions)
+          [op_exp, dens_r, sub_r, tmp_r].each { |r| allocator.free_temp(r) }
+          op_r = emit_int32_const_reg(12, allocator, instructions)
+          a0_r = compile_node(node.args[0], allocator, instructions, fn)
+          a1_r = compile_node(node.args[1], allocator, instructions, fn)
+          res_r = emit_native_call(NativeId::GLStateControl, [op_r, a0_r, a1_r], allocator, instructions, dest)
+          [op_r, a0_r, a1_r].each { |r| allocator.free_temp(r) }
+          return res_r
+        when "layered_fog"
+          compile_error("GL.layered_fog requires 1 or 6 arguments: (enabled[, color, z_start, z_end, y_start, y_end])", node) if node.args.size != 1 && node.args.size != 6
+          if node.args.size == 1
+            op_e = emit_int32_const_reg(15, allocator, instructions)
+            en_b = compile_node(node.args[0], allocator, instructions, fn)
+            z_r = emit_int32_const_reg(0, allocator, instructions)
+            res_e = emit_native_call(NativeId::GLStateControl, [op_e, en_b, z_r], allocator, instructions, dest)
+            [op_e, en_b, z_r].each { |r| allocator.free_temp(r) }
+            return res_e
+          end
+          op_z = emit_int32_const_reg(18, allocator, instructions)
+          zs_r = compile_gl_float32_arg(node.args[2], allocator, instructions, fn)
+          ze_r = compile_gl_float32_arg(node.args[3], allocator, instructions, fn)
+          tz_r = emit_native_call(NativeId::GLStateControl, [op_z, zs_r, ze_r], allocator, instructions)
+          [op_z, zs_r, ze_r, tz_r].each { |r| allocator.free_temp(r) }
+
+          op_y = emit_int32_const_reg(20, allocator, instructions)
+          ys_r = compile_gl_float32_arg(node.args[4], allocator, instructions, fn)
+          ye_r = compile_gl_float32_arg(node.args[5], allocator, instructions, fn)
+          ty_r = emit_native_call(NativeId::GLStateControl, [op_y, ys_r, ye_r], allocator, instructions)
+          [op_y, ys_r, ye_r, ty_r].each { |r| allocator.free_temp(r) }
+
+          op_r = emit_int32_const_reg(12, allocator, instructions)
+          a0_r = compile_node(node.args[0], allocator, instructions, fn)
+          a1_r = compile_node(node.args[1], allocator, instructions, fn)
+          res_r = emit_native_call(NativeId::GLStateControl, [op_r, a0_r, a1_r], allocator, instructions, dest)
+          [op_r, a0_r, a1_r].each { |r| allocator.free_temp(r) }
+          return res_r
         end
       end
 

@@ -503,6 +503,43 @@ module Citrine
       nil
     end
 
+    # Configures hardware PS2 GS 3D planar camera-space Z depth fogging (`metric = zc` along the camera forward axis).
+    def self.z_fog(enabled : Bool, color : Color = Color::Black, z_start : Number = 2.0_f32, z_end : Number = 20.0_f32) : Nil
+      state_control(18, z_start.to_f32.unsafe_as(Int32), z_end.to_f32.unsafe_as(Int32))
+      state_control(12, enabled ? 1 : 0, color.to_u32.to_i32!)
+      nil
+    end
+
+    # Configures hardware PS2 GS 3D exponential (`Exp`, Beer-Lambert `exp(-d * density)`) atmospheric fogging.
+    def self.exp_fog(enabled : Bool, color : Color = Color::Black, density : Number = 0.06_f32) : Nil
+      state_control(19, density.to_f32.unsafe_as(Int32), 0)
+      state_control(12, enabled ? 1 : 0, color.to_u32.to_i32!)
+      nil
+    end
+
+    # Configures hardware PS2 GS 3D squared-exponential (`Exp2`, `exp(-(d * density)^2)`) dense blizzard/smoke fogging.
+    def self.exp2_fog(enabled : Bool, color : Color = Color::Black, density : Number = 0.06_f32) : Nil
+      state_control(19, density.to_f32.unsafe_as(Int32), 1)
+      state_control(12, enabled ? 1 : 0, color.to_u32.to_i32!)
+      nil
+    end
+
+    # Configures hardware PS2 GS 3D dual-layer fogging combining planar camera-Z horizon haze (`z_start..z_end`)
+    # with world-space Y ground mist or cloud canopy (`y_start..y_end`).
+    def self.layered_fog(
+      enabled : Bool,
+      color : Color,
+      z_start : Number,
+      z_end : Number,
+      y_start : Number,
+      y_end : Number,
+    ) : Nil
+      state_control(18, z_start.to_f32.unsafe_as(Int32), z_end.to_f32.unsafe_as(Int32))
+      state_control(20, y_start.to_f32.unsafe_as(Int32), y_end.to_f32.unsafe_as(Int32))
+      state_control(12, enabled ? 1 : 0, color.to_u32.to_i32!)
+      nil
+    end
+
     # Toggles active 3D hardware fog without changing the previously configured fog mode, color, or range.
     def self.fog_enabled(enabled : Bool) : Nil
       state_control(15, enabled ? 1 : 0, 0)

@@ -236,6 +236,10 @@ module Citrine
         compile_error("Citrine.draw_batch_3d requires 1 argument: (batch_desc_ptr)", node) if argc != 1
       when NativeId::GSDrawTexBatch3D
         compile_error("Citrine.draw_tex_batch_3d requires 2 arguments: (tex_handle, batch_desc_ptr)", node) if argc != 2
+      when NativeId::ShadeMeshLights
+        compile_error("Citrine.shade_mesh_lights requires 2 arguments: (rig_desc_ptr, target_desc_ptr)", node) if argc != 2
+      when NativeId::RaytraceScene
+        compile_error("Citrine.raytrace_scene requires 1 argument: (desc_ptr)", node) if argc != 1
       when NativeId::OverlayLoad
         compile_error("Citrine.overlay_load requires 1 or 2 arguments: (disc_path[, state_or_seed])", node) if argc != 1 && argc != 2
       when NativeId::OverlayUnload

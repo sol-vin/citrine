@@ -31,11 +31,13 @@ module Citrine
       #   +0x064 : fog_inv_range   (Float32 255.0f / (fog_end - fog_start), signed in height mode)
       #   +0x068 : fog_end         (Float32 radial end_dist or world-space y_end)
       #   +0x06C : force_nearest   (0 = normal filter, 1 = global nearest TEX1_1 = 0x00)
-      #   +0x070 : fog_mode        (0 = radial 3D Euclidean distance, 1 = world-space Y height)
+      #   +0x070 : fog_mode        (0 = radial 3D dist, 1 = world-Y height, 2 = planar camera-Z, 3 = Exp, 4 = Exp2, 5 = Layered Z+Y)
       #   +0x074 : force_unlit     (0 = per-material Gouraud studio lighting [default], 1 = globally unlit 3D models)
+      #   +0x078 : fog_density     (Float32 exponential fog density for fog_mode 3 [Exp] and 4 [Exp2])
       #   +0x080 : v_first (24B), +0x098 : v_slot0 (24B), +0x0B0 : v_slot1 (24B), +0x0C8 : v_slot2 (24B), +0x0E0 : v_cur (24B)
       #   +0x100 : clip_in (72B), +0x150 : clip_out (96B)
       #   +0x200 : 16 x 64B column-major 4x4 Float32 ModelView matrix stack
+      #   +0x940 : fog_layer_y_start (Float32), +0x944 : fog_layer_y_inv_range (Float32), +0x948 : fog_layer_y_end (Float32)
       def self.emit_gl_3d_stub(sname : String, emitter : MipsEmitter, profile : ProgramProfile?) : Bool
         case sname
         when "Citrine_GLStateControl" # A0 = op (0..8), A1 = arg0, A2 = arg1
@@ -402,10 +404,87 @@ module Citrine
           # op == 17: lighting(enabled: S1 != 0 -> force_unlit = 0, S1 == 0 -> force_unlit = 1)
           emitter.label("glsc_chk_op17")
           emitter.ori(T0, ZERO, 17)
-          emitter.bne(S0, T0, "glsc_ret")
+          emitter.bne(S0, T0, "glsc_chk_op18")
           emitter.nop
           emitter.sltiu(T1, S1, 1)
           emitter.sw(T1, 0x74, V1) # force_unlit = (S1 == 0) ? 1 : 0
+          emitter.j("glsc_ret")
+          emitter.nop
+
+          # op == 18: z_fog_range(z_start_f32_bits: S1, z_end_f32_bits: S2)
+          # Configures planar camera-space Z depth fog (fog_mode = 2).
+          emitter.label("glsc_chk_op18")
+          emitter.ori(T0, ZERO, 18)
+          emitter.bne(S0, T0, "glsc_chk_op19")
+          emitter.nop
+          emitter.ori(T1, ZERO, 2)
+          emitter.sw(T1, 0x70, V1) # fog_mode = 2 (planar camera-Z)
+          emitter.sw(S1, 0x60, V1) # fog_start = z_start
+          emitter.sw(S2, 0x68, V1) # fog_end = z_end
+          emitter.mtc1(S1, F1)
+          emitter.mtc1(S2, F2)
+          emitter.sub_s(F3, F2, F1)
+          emitter.li(T1, 0x3C23D70A_u32) # 0.01f min span
+          emitter.mtc1(T1, F4)
+          emitter.c_lt_s(F3, F4)
+          emitter.bc1f("glsc_zfr_ok")
+          emitter.nop
+          emitter.mov_s(F3, F4)
+          emitter.label("glsc_zfr_ok")
+          emitter.li(T1, 0x437F0000_u32) # 255.0f
+          emitter.mtc1(T1, F5)
+          emitter.div_s_fpu(F5, F5, F3)
+          emitter.swc1(F5, 0x64, V1) # fog_inv_range
+          emitter.j("glsc_ret")
+          emitter.nop
+
+          # op == 19: exp_fog_params(density_f32_bits: S1, is_exp2: S2 -> fog_mode = 3 [Exp] or 4 [Exp2])
+          emitter.label("glsc_chk_op19")
+          emitter.ori(T0, ZERO, 19)
+          emitter.bne(S0, T0, "glsc_chk_op20")
+          emitter.nop
+          emitter.ori(T1, ZERO, 3)
+          emitter.beqz(S2, "glsc_exp_mset")
+          emitter.nop
+          emitter.ori(T1, ZERO, 4)
+          emitter.label("glsc_exp_mset")
+          emitter.sw(T1, 0x70, V1) # fog_mode = 3 or 4
+          emitter.sw(S1, 0x78, V1) # fog_density
+          emitter.j("glsc_ret")
+          emitter.nop
+
+          # op == 20: layered_fog_y_range(y_start_f32_bits: S1, y_end_f32_bits: S2 -> fog_mode = 5)
+          # Pairs with op 18 (distance range at +0x60..+0x68) to combine horizon Z-fog with world-Y ground/canopy mist.
+          emitter.label("glsc_chk_op20")
+          emitter.ori(T0, ZERO, 20)
+          emitter.bne(S0, T0, "glsc_ret")
+          emitter.nop
+          emitter.ori(T1, ZERO, 5)
+          emitter.sw(T1, 0x70, V1)  # fog_mode = 5 (layered Z + world-Y)
+          emitter.sw(S1, 0x940, V1) # fog_layer_y_start
+          emitter.sw(S2, 0x948, V1) # fog_layer_y_end
+          emitter.mtc1(S1, F1)
+          emitter.mtc1(S2, F2)
+          emitter.sub_s(F3, F2, F1)
+          emitter.abs_s(F4, F3)
+          emitter.li(T1, 0x3C23D70A_u32) # 0.01f min |span|
+          emitter.mtc1(T1, F5)
+          emitter.c_lt_s(F4, F5)
+          emitter.bc1f("glsc_lyf_ok")
+          emitter.nop
+          emitter.mfc1(T2, F3)
+          emitter.bltz(T2, "glsc_lyf_neg")
+          emitter.nop
+          emitter.mov_s(F3, F5)
+          emitter.j("glsc_lyf_ok")
+          emitter.nop
+          emitter.label("glsc_lyf_neg")
+          emitter.neg_s(F3, F5)
+          emitter.label("glsc_lyf_ok")
+          emitter.li(T1, 0x437F0000_u32) # 255.0f
+          emitter.mtc1(T1, F5)
+          emitter.div_s_fpu(F5, F5, F3)
+          emitter.swc1(F5, 0x944, V1) # signed fog_layer_y_inv_range
 
           emitter.label("glsc_ret")
           emitter.ori(V0, ZERO, 1)
@@ -811,12 +890,12 @@ module Citrine
           emitter.sw(T1, 0x90, T0)
           emitter.lw(T4, 0x94, T0); emitter.addiu(T4, T4, 1); emitter.sw(T4, 0x94, T0)
 
-          # Mid-frame GS GIF DMA emergency auto-flush only when staging buffer exceeds 1.91 MB (>= 0x309E8000)
-          # so normal & heavy 3D frames (<= 122,000 QWC) defer 100% of GS writes until V-Blank in Citrine_EndDrawing!
+          # Mid-frame GS GIF DMA emergency auto-flush when staging buffer exceeds 1.50 MB (>= 0x30980000),
+          # leaving 512 KB of staging headroom while normal 3D frames defer GS writes until Citrine_EndDrawing!
           emitter.label("gle_chk_flush")
           emitter.lui(T0, 0x7000)
           emitter.lw(T1, 0x90, T0)
-          emitter.li(T2, 0x309E8000_u32)
+          emitter.li(T2, 0x30980000_u32)
           emitter.sltu(T2, T1, T2)
           emitter.bnez(T2, "gle_ret")
           emitter.nop
@@ -1220,6 +1299,13 @@ module Citrine
         emitter.lui(T1, 0x41A0)
         emitter.sw(T1, 0x68, V1)   # fog_end = 20.0f
         emitter.sw(ZERO, 0x70, V1) # fog_mode = 0 (radial 3D distance)
+        emitter.li(T1, 0x3D75C28F_u32)
+        emitter.sw(T1, 0x78, V1) # fog_density = 0.06f
+        emitter.lui(T1, 0x4080)
+        emitter.sw(T1, 0x940, V1) # fog_layer_y_start = 4.0f
+        emitter.li(T1, 0xC27F0000_u32)
+        emitter.sw(T1, 0x944, V1)   # fog_layer_y_inv_range = -63.75f
+        emitter.sw(ZERO, 0x948, V1) # fog_layer_y_end = 0.0f
         emitter.addiu(T2, V1, 0x200)
         16.times do |wi|
           if wi == 0 || wi == 5 || wi == 10 || wi == 15
@@ -1956,33 +2042,107 @@ module Citrine
           emitter.lw(T8, 0x58, S0)
           emitter.beqz(T8, "glet3d_nfog_#{k}")
           emitter.nop
-          emitter.lw(T9, 0x70, S0) # fog_mode: 0 = radial 3D distance, 1 = world-space Y height
-          emitter.bnez(T9, "glet3d_yfog_#{k}")
+          emitter.lw(T9, 0x70, S0) # fog_mode: 0=radial, 1=world-Y, 2=planar-Z, 3=exp, 4=exp2, 5=layered Z+Y
+          emitter.ori(T8, ZERO, 1)
+          emitter.beq(T9, T8, "glet3d_yfog_#{k}")
           emitter.nop
+          emitter.ori(T8, ZERO, 2)
+          emitter.beq(T9, T8, "glet3d_zfog_#{k}")
+          emitter.nop
+          emitter.ori(T8, ZERO, 5)
+          emitter.beq(T9, T8, "glet3d_lfog_#{k}")
+          emitter.nop
+
+          # Modes 0 (Radial 3D), 3 (Exp), 4 (Exp2): compute Euclidean camera distance sqrt(xc^2 + yc^2 + zc^2)
           emitter.mul_s(F6, F1, F1)
           emitter.mul_s(F7, F2, F2)
           emitter.add_s(F6, F6, F7)
           emitter.mul_s(F7, F3, F3)
           emitter.add_s(F6, F6, F7)
-          emitter.sqrt_s(F6, F6) # radial 3D Euclidean camera distance sqrt(xc^2 + yc^2 + zc^2)
+          emitter.sqrt_s(F6, F6)
+          emitter.beqz(T9, "glet3d_fogc_#{k}")
+          emitter.nop
+
+          # Modes 3 (Exp) & 4 (Exp2): Padé rational Beer-Lambert exp(-u) = 1 / (1 + u*(1 + u*(0.48 + 0.235*u)))
+          emitter.lwc1(F4, 0x78, S0) # fog_density
+          emitter.mul_s(F6, F6, F4)
+          emitter.abs_s(F6, F6)
+          emitter.ori(T8, ZERO, 4)
+          emitter.bne(T9, T8, "glet3d_exp_eval_#{k}")
+          emitter.nop
+          emitter.mul_s(F6, F6, F6) # u = (dist * density)^2 for Exp2
+          emitter.label("glet3d_exp_eval_#{k}")
+          emitter.li(T8, 0x3E70A3D7_u32); emitter.mtc1(T8, F7) # 0.235f
+          emitter.li(T8, 0x3EF5C28F_u32); emitter.mtc1(T8, F8) # 0.48f
+          emitter.mul_s(F7, F7, F6)
+          emitter.add_s(F7, F7, F8)
+          emitter.mul_s(F7, F7, F6)
+          emitter.add_s(F7, F7, F12) # + 1.0f
+          emitter.mul_s(F7, F7, F6)
+          emitter.add_s(F7, F7, F12)                           # denom = 1.0f + u*(1.0f + u*(0.48f + 0.235f*u))
+          emitter.li(T8, 0x437F0000_u32); emitter.mtc1(T8, F8) # 255.0f
+          emitter.div_s_fpu(F4, F8, F7)
+          emitter.j("glet3d_fclamp_#{k}")
+          emitter.nop
+
+          # Mode 2: Planar Camera-Z depth (zc = F3)
+          emitter.label("glet3d_zfog_#{k}")
+          emitter.mov_s(F6, F3)
           emitter.j("glet3d_fogc_#{k}")
           emitter.nop
-          emitter.label("glet3d_yfog_#{k}")
-          # Reconstruct exact post-ModelView world-space Y from post-clipped camera-space (xc, yc, zc):
-          # world_y = cam_y(0x108) + xc * R.y(0x114) + yc * U.y(0x120) + zc * F.y(0x12C)
+
+          # Mode 5: Layered Dual Fog (Planar-Z horizon transmittance * World-Y ground/canopy transmittance)
+          emitter.label("glet3d_lfog_#{k}")
+          emitter.lwc1(F4, 0x68, S0)
+          emitter.lwc1(F5, 0x64, S0)
+          emitter.sub_s(F4, F4, F3)
+          emitter.mul_s(F4, F4, F5)
+          emitter.cvt_w_s(F4, F4)
+          emitter.mfc1(T6, F4)
+          emitter.bgez(T6, "glet3d_lfdlo_#{k}"); emitter.nop; emitter.move(T6, ZERO); emitter.label("glet3d_lfdlo_#{k}")
+          emitter.slti(T9, T6, 256); emitter.bnez(T9, "glet3d_lfdhi_#{k}"); emitter.nop; emitter.ori(T6, ZERO, 255); emitter.label("glet3d_lfdhi_#{k}")
+
           emitter.lwc1(F6, 0x108, T0)
           emitter.lwc1(F7, 0x114, T0); emitter.mul_s(F7, F1, F7); emitter.add_s(F6, F6, F7)
           emitter.lwc1(F7, 0x120, T0); emitter.mul_s(F7, F2, F7); emitter.add_s(F6, F6, F7)
           emitter.lwc1(F7, 0x12C, T0); emitter.mul_s(F7, F3, F7); emitter.add_s(F6, F6, F7)
+          emitter.lwc1(F4, 0x948, S0) # fog_layer_y_end
+          emitter.lwc1(F5, 0x944, S0) # fog_layer_y_inv_range
+          emitter.sub_s(F4, F4, F6)
+          emitter.mul_s(F4, F4, F5)
+          emitter.cvt_w_s(F4, F4)
+          emitter.mfc1(T7, F4)
+          emitter.bgez(T7, "glet3d_lfylo_#{k}"); emitter.nop; emitter.move(T7, ZERO); emitter.label("glet3d_lfylo_#{k}")
+          emitter.slti(T9, T7, 256); emitter.bnez(T9, "glet3d_lfyhi_#{k}"); emitter.nop; emitter.ori(T7, ZERO, 255); emitter.label("glet3d_lfyhi_#{k}")
+
+          emitter.multu(T6, T7)
+          emitter.mflo(T6)
+          emitter.addiu(T6, T6, 255)
+          emitter.srl(T6, T6, 8)
+          emitter.j("glet3d_fstore_#{k}")
+          emitter.nop
+
+          # Mode 1: Reconstruct exact post-ModelView world-space Y from post-clipped camera-space (xc, yc, zc):
+          # world_y = cam_y(0x108) + xc * R.y(0x114) + yc * U.y(0x120) + zc * F.y(0x12C)
+          emitter.label("glet3d_yfog_#{k}")
+          emitter.lwc1(F6, 0x108, T0)
+          emitter.lwc1(F7, 0x114, T0); emitter.mul_s(F7, F1, F7); emitter.add_s(F6, F6, F7)
+          emitter.lwc1(F7, 0x120, T0); emitter.mul_s(F7, F2, F7); emitter.add_s(F6, F6, F7)
+          emitter.lwc1(F7, 0x12C, T0); emitter.mul_s(F7, F3, F7); emitter.add_s(F6, F6, F7)
+
           emitter.label("glet3d_fogc_#{k}")
-          emitter.lwc1(F4, 0x68, S0) # fog_end (or y_end)
+          emitter.lwc1(F4, 0x68, S0) # fog_end (or y_end / z_end)
           emitter.lwc1(F5, 0x64, S0) # fog_inv_range (signed 255.0f / (y_end - y_start) in height mode)
           emitter.sub_s(F4, F4, F6)  # fog_end - metric
           emitter.mul_s(F4, F4, F5)
+
+          emitter.label("glet3d_fclamp_#{k}")
           emitter.cvt_w_s(F4, F4)
           emitter.mfc1(T6, F4)
           emitter.bgez(T6, "glet3d_fmin_#{k}"); emitter.nop; emitter.move(T6, ZERO); emitter.label("glet3d_fmin_#{k}")
           emitter.slti(T9, T6, 256); emitter.bnez(T9, "glet3d_fmax_#{k}"); emitter.nop; emitter.ori(T6, ZERO, 255); emitter.label("glet3d_fmax_#{k}")
+
+          emitter.label("glet3d_fstore_#{k}")
           emitter.sll(T6, T6, 24)
           emitter.sw(T6, 72 + k * 4, SP)
           emitter.label("glet3d_nfog_#{k}")

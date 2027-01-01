@@ -566,7 +566,7 @@ def draw_two_pass_glass_ex(
   model : Model,
   pos : Vector3,
   axis : Vector3,
-  angle_deg : Float32,
+  angle_rad : Float32,
   scale_vec : Vector3,
   tint : Color = Color::White,
 ) : Nil
@@ -575,14 +575,14 @@ def draw_two_pass_glass_ex(
     model.materials[i].cull_mode = CullMode::Front
     i += 1
   end
-  Citrine.draw_model_ex(model, pos, axis, angle_deg, scale_vec, tint)
+  Citrine.draw_model_ex(model, pos, axis, angle_rad, scale_vec, tint)
 
   i = 0
   while i < model.materials.size
     model.materials[i].cull_mode = CullMode::Back
     i += 1
   end
-  Citrine.draw_model_ex(model, pos, axis, angle_deg, scale_vec, tint)
+  Citrine.draw_model_ex(model, pos, axis, angle_rad, scale_vec, tint)
   nil
 end
 
@@ -592,7 +592,7 @@ end
 
 # Lab 1: All 7 Procedural `Mesh.gen_*` Generators, UV Repeat vs Clamp & Multi-Material
 def render_lab_1_procedural(
-  spin_deg : Float32,
+  spin_rad : Float32,
   selected_idx : Int32,
   nearest : Bool,
   wire : Bool,
@@ -662,7 +662,7 @@ def render_lab_1_procedural(
     py = positions_y[idx]
     pz = positions_z[idx]
     pos = Vector3.new(px, py, pz)
-    ang = (idx == 5) ? (spin_deg * 0.25_f32) : (spin_deg + idx.to_f32 * 28.0_f32)
+    ang = (idx == 5) ? (spin_rad * 0.25_f32) : (spin_rad + idx.to_f32 * 0.48_f32)
     axis = (idx == 2) ? axis_tilt : axis_y
     Citrine.draw_model_ex(models[idx], pos, axis, ang, unit_one, Color::White)
 
@@ -677,7 +677,7 @@ end
 # Lab 2: Hardware GS Alpha-Cutout vs Translucent Glass vs Additive Energy (+ Sort Toggle)
 def render_lab_2_transparency(
   camera : Camera3D,
-  spin_deg : Float32,
+  spin_rad : Float32,
   selected_idx : Int32,
   live_alpha : Int32,
   live_cutoff : Int32,
@@ -740,7 +740,7 @@ def render_lab_2_transparency(
     # Drawing glass BEFORE the opaque backdrop wall, floor & inner core blends against empty sky!
     mt_glass.blend_mode = BlendMode3D::Alpha
     mt_glass.cull_mode = CullMode::Back
-    Citrine.draw_model_ex(mdl_glass_sphere, pos_mid, axis_y, spin_deg * 0.6_f32, unit_one, Color::White)
+    Citrine.draw_model_ex(mdl_glass_sphere, pos_mid, axis_y, spin_rad * 0.50_f32, unit_one, Color::White)
     Citrine.draw_model_ex(mdl_stained_pane, Vector3.new(0.0_f32, 1.15_f32, 1.32_f32), axis_y, 0.0_f32, unit_one, Color::White)
   end
 
@@ -752,24 +752,24 @@ def render_lab_2_transparency(
   Citrine.draw_model(mdl_wall, Vector3.new(0.0_f32, 1.62_f32, -2.15_f32), 1.0_f32, Color::White)
 
   # Solid rotating gem cores inside all 3 stations
-  Citrine.draw_model_ex(mdl_core, pos_left, axis_tilt, spin_deg * 1.6_f32, unit_one, Color::White)
-  Citrine.draw_model_ex(mdl_core, pos_mid, axis_tilt, spin_deg * 1.6_f32, unit_one, Color::White)
-  Citrine.draw_model_ex(mdl_core, pos_right, axis_tilt, spin_deg * 1.6_f32, unit_one, Color.new(255, 195, 120, 255))
+  Citrine.draw_model_ex(mdl_core, pos_left, axis_tilt, spin_rad * 0.90_f32, unit_one, Color::White)
+  Citrine.draw_model_ex(mdl_core, pos_mid, axis_tilt, spin_rad * 0.90_f32, unit_one, Color::White)
+  Citrine.draw_model_ex(mdl_core, pos_right, axis_tilt, spin_rad * 0.90_f32, unit_one, Color.new(255, 195, 120, 255))
 
   # Station A (Left): Alpha-Cutout Iron Grate Cage + Medallion (`TEST_1` `ATST`, `ZMSK = 0`)
-  Citrine.draw_model_ex(mdl_cutout_cage, pos_left, axis_y, spin_deg * 0.45_f32, unit_one, Color::White)
-  Citrine.draw_model_ex(mdl_medallion, Vector3.new(-2.85_f32, 1.15_f32, 1.25_f32), axis_y, Math.sin(spin_deg * 0.03_f32) * 24.0_f32, unit_one, Color::White)
+  Citrine.draw_model_ex(mdl_cutout_cage, pos_left, axis_y, spin_rad * 0.45_f32, unit_one, Color::White)
+  Citrine.draw_model_ex(mdl_medallion, Vector3.new(-2.85_f32, 1.15_f32, 1.25_f32), axis_y, Math.sin(spin_rad * 1.4_f32) * 0.32_f32, unit_one, Color::White)
 
   if !broken_order
     # PASS 2: Translucent `BlendMode3D::Alpha` Geometry Sorted Back-to-Front (`ZMSK = 1` depth-masked)
-    draw_two_pass_glass_ex(mdl_glass_sphere, pos_mid, axis_y, spin_deg * 0.55_f32, unit_one, Color::White)
-    Citrine.draw_model_ex(mdl_stained_pane, Vector3.new(0.0_f32, 1.15_f32, 1.32_f32), axis_y, Math.sin(spin_deg * 0.02_f32) * 14.0_f32, unit_one, Color::White)
+    draw_two_pass_glass_ex(mdl_glass_sphere, pos_mid, axis_y, spin_rad * 0.50_f32, unit_one, Color::White)
+    Citrine.draw_model_ex(mdl_stained_pane, Vector3.new(0.0_f32, 1.15_f32, 1.32_f32), axis_y, Math.sin(spin_rad * 1.1_f32) * 0.20_f32, unit_one, Color::White)
   end
 
   # PASS 3: Additive `BlendMode3D::Additive` Energy Rings & 3D Camera Billboard (`ZMSK = 1`)
-  Citrine.draw_model_ex(mdl_add_shell, pos_right, axis_y, -spin_deg * 0.8_f32, unit_one, Color::White)
-  Citrine.draw_model_ex(mdl_add_ring, pos_right, axis_tilt, spin_deg * 1.4_f32, unit_one, Color::White)
-  Citrine.draw_model_ex(mdl_add_ring, pos_right, axis_x, -spin_deg * 1.1_f32, Vector3.new(0.82_f32, 0.82_f32, 0.82_f32), Color.new(255, 130, 220, a_u8))
+  Citrine.draw_model_ex(mdl_add_shell, pos_right, axis_y, -spin_rad * 0.65_f32, unit_one, Color::White)
+  Citrine.draw_model_ex(mdl_add_ring, pos_right, axis_tilt, spin_rad * 1.05_f32, unit_one, Color::White)
+  Citrine.draw_model_ex(mdl_add_ring, pos_right, axis_x, -spin_rad * 0.85_f32, Vector3.new(0.82_f32, 0.82_f32, 0.82_f32), Color.new(255, 130, 220, a_u8))
   Draw3D.billboard(camera, tex_medallion, Vector3.new(2.85_f32, 2.38_f32, 0.0_f32), 0.65_f32, Color.new(150, 240, 255, 185))
 
   sel_x = selected_idx == 0 ? -2.85_f32 : (selected_idx == 1 ? 0.0_f32 : 2.85_f32)
@@ -779,7 +779,7 @@ end
 
 # Lab 3: Imported CC0 3D Models (`.obj` + `.glb`) & Live Runtime Material Re-Skinning
 def render_lab_3_imported(
-  spin_deg : Float32,
+  spin_rad : Float32,
   selected_idx : Int32,
   preset_idx : Int32,
   live_alpha : Int32,
@@ -835,7 +835,7 @@ def render_lab_3_imported(
         sc = slot.fit_scale
         svec = Vector3.new(sc, sc, sc)
         mpos = Vector3.new(xs[si], 0.50_f32, 0.0_f32)
-        ang = spin_deg * 0.75_f32 + si.to_f32 * 30.0_f32
+        ang = spin_rad * 0.68_f32 + si.to_f32 * 0.52_f32
         if eff_preset == 2
           draw_two_pass_glass_ex(slot.model, mpos, axis_y, ang, svec, Color::White)
         else
@@ -855,7 +855,7 @@ end
 # Lab 4: Complete 3-Pass PS2 Courtyard Diorama (Imported Models + Procedural + Alpha)
 def render_lab_4_diorama(
   camera : Camera3D,
-  spin_deg : Float32,
+  spin_rad : Float32,
   live_alpha : Int32,
   live_cutoff : Int32,
   nearest : Bool,
@@ -894,27 +894,27 @@ def render_lab_4_diorama(
   mdl_hmap.materials[0].nearest_filter = nearest
   mdl_hmap.materials[0].wireframe = wire
   Citrine.draw_model_ex(mdl_hmap, Vector3.new(-3.8_f32, 0.0_f32, -3.2_f32), axis_y, 0.0_f32, Vector3.new(1.6_f32, 1.3_f32, 1.5_f32), Color.new(145, 220, 165, 255))
-  Citrine.draw_model_ex(mdl_hmap, Vector3.new(3.8_f32, 0.0_f32, -3.2_f32), axis_y, 90.0_f32, Vector3.new(1.6_f32, 1.3_f32, 1.5_f32), Color.new(145, 220, 165, 255))
+  Citrine.draw_model_ex(mdl_hmap, Vector3.new(3.8_f32, 0.0_f32, -3.2_f32), axis_y, 1.5707963_f32, Vector3.new(1.6_f32, 1.3_f32, 1.5_f32), Color.new(145, 220, 165, 255))
 
   # Imported KayKit Armored Knight (`knight.glb`), Golden Chest (`chest_gold.obj`) & Solo Oasis Sofa (`new_sofa.glb`)
   kn = slots[1]
   kn_s = kn.fit_scale * 1.02_f32
-  Citrine.draw_model_ex(kn.model, Vector3.new(-1.55_f32, 0.0_f32, 1.45_f32), axis_y, 24.0_f32, Vector3.new(kn_s, kn_s, kn_s), Color::White)
+  Citrine.draw_model_ex(kn.model, Vector3.new(-1.55_f32, 0.0_f32, 1.45_f32), axis_y, 0.42_f32, Vector3.new(kn_s, kn_s, kn_s), Color::White)
 
   ch = slots[0]
   ch_s = ch.fit_scale * 0.78_f32
-  Citrine.draw_model_ex(ch.model, Vector3.new(-2.65_f32, 0.0_f32, 0.45_f32), axis_y, 38.0_f32, Vector3.new(ch_s, ch_s, ch_s), Color::White)
+  Citrine.draw_model_ex(ch.model, Vector3.new(-2.65_f32, 0.0_f32, 0.45_f32), axis_y, 0.66_f32, Vector3.new(ch_s, ch_s, ch_s), Color::White)
 
   sf = slots[2]
   sf_s = sf.fit_scale * 0.96_f32
-  Citrine.draw_model_ex(sf.model, Vector3.new(1.85_f32, 0.0_f32, 1.35_f32), axis_y, -32.0_f32, Vector3.new(sf_s, sf_s, sf_s), Color::White)
+  Citrine.draw_model_ex(sf.model, Vector3.new(1.85_f32, 0.0_f32, 1.35_f32), axis_y, -0.56_f32, Vector3.new(sf_s, sf_s, sf_s), Color::White)
 
   # Procedural stone pillars & multi-material obelisks flanking the rear perimeter
   mdl_cyl.materials[0].texture = tex_bricks
   Citrine.draw_model_ex(mdl_cyl, Vector3.new(-3.25_f32, 0.72_f32, -1.05_f32), axis_y, 0.0_f32, unit_one, Color::White)
   Citrine.draw_model_ex(mdl_cyl, Vector3.new(3.25_f32, 0.72_f32, -1.05_f32), axis_y, 0.0_f32, unit_one, Color::White)
-  Citrine.draw_model_ex(mdl_obelisk, Vector3.new(-3.35_f32, 0.0_f32, 0.85_f32), axis_y, spin_deg * 0.3_f32, Vector3.new(0.82_f32, 0.82_f32, 0.82_f32), Color::White)
-  Citrine.draw_model_ex(mdl_obelisk, Vector3.new(3.35_f32, 0.0_f32, 0.85_f32), axis_y, -spin_deg * 0.3_f32, Vector3.new(0.82_f32, 0.82_f32, 0.82_f32), Color::White)
+  Citrine.draw_model_ex(mdl_obelisk, Vector3.new(-3.35_f32, 0.0_f32, 0.85_f32), axis_y, spin_rad * 0.35_f32, Vector3.new(0.82_f32, 0.82_f32, 0.82_f32), Color::White)
+  Citrine.draw_model_ex(mdl_obelisk, Vector3.new(3.35_f32, 0.0_f32, 0.85_f32), axis_y, -spin_rad * 0.35_f32, Vector3.new(0.82_f32, 0.82_f32, 0.82_f32), Color::White)
 
   # Alpha-cutout iron fence perimeter panels (`TEST_1` `ATST`, `ZMSK = 0`)
   mt_fence = mdl_cutout_cage.materials[0]
@@ -927,7 +927,7 @@ def render_lab_4_diorama(
 
   # Central shrine opaque spinning crystal core
   shrine_center = Vector3.new(0.0_f32, 1.05_f32, 0.45_f32)
-  Citrine.draw_model_ex(mdl_core, shrine_center, axis_tilt, spin_deg * 1.8_f32, Vector3.new(0.85_f32, 0.85_f32, 0.85_f32), Color::White)
+  Citrine.draw_model_ex(mdl_core, shrine_center, axis_tilt, spin_rad * 0.95_f32, Vector3.new(0.85_f32, 0.85_f32, 0.85_f32), Color::White)
 
   # ---- PASS 2: Translucent `BlendMode3D::Alpha` Shrine Dome & Stained Arch (`ZMSK = 1`) ----
   mdl_stained_mat = mdl_stained_pane.materials[0]
@@ -936,11 +936,11 @@ def render_lab_4_diorama(
 
   mdl_glass_sphere.materials[0].color = Color.new(115, 232, 255, a_u8)
   mdl_glass_sphere.materials[0].wireframe = wire
-  draw_two_pass_glass_ex(mdl_glass_sphere, shrine_center, axis_y, spin_deg * 0.5_f32, Vector3.new(0.96_f32, 0.96_f32, 0.96_f32), Color::White)
+  draw_two_pass_glass_ex(mdl_glass_sphere, shrine_center, axis_y, spin_rad * 0.45_f32, Vector3.new(0.96_f32, 0.96_f32, 0.96_f32), Color::White)
 
   # ---- PASS 3: Additive `BlendMode3D::Additive` Energy Halo & Billboard (`ZMSK = 1`) ----
   mdl_add_ring.materials[0].color = Color.new(95, 225, 255, a_u8)
-  Citrine.draw_model_ex(mdl_add_ring, shrine_center, axis_tilt, spin_deg * 1.5_f32, Vector3.new(1.12_f32, 1.12_f32, 1.12_f32), Color::White)
+  Citrine.draw_model_ex(mdl_add_ring, shrine_center, axis_tilt, spin_rad * 0.85_f32, Vector3.new(1.12_f32, 1.12_f32, 1.12_f32), Color::White)
   Draw3D.billboard(camera, tex_medallion, Vector3.new(0.0_f32, 2.42_f32, 0.45_f32), 0.72_f32, Color.new(255, 220, 120, 195))
   nil
 end
@@ -1060,11 +1060,11 @@ paused = false
 cam_angle = 0.20_f32
 cam_dist = 6.35_f32
 cam_pitch = 2.75_f32
-spin_deg = 24.0_f32
+spin_rad = 0.42_f32
 
 Citrine.main_loop do
   dt = Citrine.delta_time
-  dt = 0.0166_f32 if dt <= 0.0_f32 || dt > 0.1_f32
+  dt = 0.016683_f32 if dt <= 0.0_f32 || dt > 0.25_f32
 
   if Citrine.button_pressed?(0, Button::R1)
     lab_idx = (lab_idx + 1) % 4
@@ -1121,9 +1121,9 @@ Citrine.main_loop do
   rx = Citrine.get_analog(0, 2)
   ry = Citrine.get_analog(0, 3)
   if lx.abs > 0.14_f32
-    cam_angle += lx * 1.85_f32 * dt
+    cam_angle += lx * 1.65_f32 * dt
   elsif !paused
-    cam_angle += 0.12_f32 * dt
+    cam_angle += 0.07_f32 * dt
   end
   if rx.abs > 0.14_f32
     cam_angle += rx * 1.45_f32 * dt
@@ -1138,8 +1138,8 @@ Citrine.main_loop do
   end
 
   if !paused
-    spin_deg += 40.0_f32 * dt
-    spin_deg -= 360.0_f32 if spin_deg >= 360.0_f32
+    spin_rad += 0.48_f32 * dt
+    spin_rad -= 6.2831853_f32 if spin_rad >= 6.2831853_f32
   end
 
   camera.position = Vector3.new(
@@ -1157,26 +1157,26 @@ Citrine.main_loop do
     Citrine.draw_3d(camera) do
       if lab_idx == 0
         render_lab_1_procedural(
-          spin_deg, sel_idx, nearest_filter, wireframe, clamp_uv_mode, cull_mode,
+          spin_rad, sel_idx, nearest_filter, wireframe, clamp_uv_mode, cull_mode,
           surface_tex_ring[surf_tex_idx],
           tex_bricks, tex_gem, tex_tile, tex_bricks, tex_medallion, tex_bricks,
           mdl_floor, mdl_p_cube, mdl_p_sphere, mdl_p_torus, mdl_p_cyl, mdl_p_cone, mdl_p_hmap, mdl_composite_obelisk
         )
       elsif lab_idx == 1
         render_lab_2_transparency(
-          camera, spin_deg, sel_idx, live_alpha, live_cutoff, broken_order, nearest_filter, wireframe,
+          camera, spin_rad, sel_idx, live_alpha, live_cutoff, broken_order, nearest_filter, wireframe,
           mdl_floor, mdl_backdrop_wall, mdl_inner_core, mdl_cutout_cage, mdl_medallion,
           mdl_glass_sphere, mdl_stained_pane, mdl_additive_ring, mdl_additive_shell, tex_medallion
         )
       elsif lab_idx == 2
         render_lab_3_imported(
-          spin_deg, sel_idx, preset_idx, live_alpha, live_cutoff, nearest_filter, wireframe, cull_mode,
+          spin_rad, sel_idx, preset_idx, live_alpha, live_cutoff, nearest_filter, wireframe, cull_mode,
           imported_slots, mdl_floor, mdl_pedestal, mdl_backdrop_wall,
           tex_bricks, tex_gem, tex_fence
         )
       else
         render_lab_4_diorama(
-          camera, spin_deg, live_alpha, live_cutoff, nearest_filter, wireframe,
+          camera, spin_rad, live_alpha, live_cutoff, nearest_filter, wireframe,
           imported_slots, mdl_floor, mdl_p_hmap, mdl_p_cyl, mdl_composite_obelisk,
           mdl_cutout_cage, mdl_inner_core, mdl_glass_sphere, mdl_stained_pane, mdl_additive_ring,
           tex_bricks, tex_fence, tex_medallion

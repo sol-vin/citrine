@@ -149,6 +149,9 @@ const ADVANCED_META = {
   '25_gl_3d_crystal_cathedral': { title: '25 · GL 3D Crystal Cathedral', tier: 'Dynamic Overlays & 3D', badge: 'Multi-Pass Glass', summary: 'Multi-pass stained-glass 3D cathedral showcasing translucent + additive GS compositing.' },
   '26_splitscreen_fps_arena': { title: '26 · Split-Screen 4P FPS Arena', tier: 'Games & Subsystems', badge: '4P Split + Procs', summary: 'Hardware GS scissored 1P/2P/3P/4P split-screen FPS arena with callback Procs & AI bots.' },
   '27_chronometer_clock_suite': { title: '27 · PS2 Chronometer & Horology Suite', tier: 'Hardware & UI Tools', badge: 'Mechacon RTC + 6 Modes', summary: 'Live PS2 Mechacon system-time clock with Wall, VFD Digital, Polar, BCD Binary, 3D Sundial & Word/Flip modes.' },
+  '28_hardware_3d_fog_showcase': { title: '28 · Hardware 3D Fog Observatory', tier: 'Games & Subsystems', badge: '6-Mode GS FOG', summary: 'Hardware GS FOGCOL + per-vertex FOG across Planar-Z, Radial 3D, Exp, Exp2, World-Y Mist/Canopy & Layered modes.' },
+  '29_ps2_realtime_raytracer': { title: '29 · Bare-Metal PS2 Raytracer', tier: 'Dynamic Overlays & 3D', badge: 'R5900 Raytracer', summary: 'Real-time R5900 FPU raytracing with Fresnel glass refraction, 3-bounce mirrors, shadows & 2x temporal checkerboard.' },
+  '30_realtime_and_baked_lighting_lab': { title: '30 · 64-Light Real-Time & Baked Lab', tier: 'Games & Subsystems', badge: '64 Lights + Bake', summary: 'Up to 64 simultaneous colored lights (Point/Spot/Dir) across Real-Time, 0us Baked Cast-Shadow, Hybrid & Cel-Toon modes.' },
 };
 
 const OVERLAY_SIBLING_FOLDERS = [

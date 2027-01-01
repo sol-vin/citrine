@@ -141,6 +141,8 @@ module Citrine
     ChannelCapacity          =  85
     UserPointerMallocBytes   =  86
     UserPointerMallocAtomic  =  87
+    ShadeMeshLights          =  88
+    RaytraceScene            =  89
     LoadVideo                =  90
     PlayVideo                =  91
     DrawVideoFrame           =  92

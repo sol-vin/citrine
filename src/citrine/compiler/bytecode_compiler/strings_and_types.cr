@@ -357,6 +357,8 @@ module Citrine
       when "clear_depth_buffer"                                                                                           then NativeId::ClearDepthBuffer
       when "draw_batch_3d", "gs_draw_batch_3d"                                                                            then NativeId::GSDrawBatch3D
       when "draw_tex_batch_3d", "gs_draw_tex_batch_3d"                                                                    then NativeId::GSDrawTexBatch3D
+      when "shade_mesh_lights"                                                                                            then NativeId::ShadeMeshLights
+      when "raytrace_scene"                                                                                               then NativeId::RaytraceScene
       when "overlay_load"                                                                                                 then NativeId::OverlayLoad
       when "overlay_unload"                                                                                               then NativeId::OverlayUnload
       when "overlay_call"                                                                                                 then NativeId::OverlayCall

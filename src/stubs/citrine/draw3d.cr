@@ -1290,7 +1290,7 @@ def draw_model(model : Model, position : Vector3, scale : Float32 = 1.0_f32, tin
   Citrine.draw_model(model, position, scale, tint)
 end
 
-# Renders a 3D `Model` with explicit `rotation_axis`, `rotation_angle` (degrees), non-uniform `scale`, and `tint`.
+# Renders a 3D `Model` with explicit `rotation_axis`, `rotation_angle` (radians), non-uniform `scale`, and `tint`.
 def draw_model_ex(model : Model, position : Vector3, rotation_axis : Vector3, rotation_angle : Float32, scale : Vector3, tint : Color = Color::White)
   Citrine.draw_model_ex(model, position, rotation_axis, rotation_angle, scale, tint)
 end

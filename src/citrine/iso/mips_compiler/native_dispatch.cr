@@ -21,6 +21,8 @@ module Citrine
         NativeId::SetViewport      => NativeAbiSpec.new("Citrine_SetViewport", 5),
         NativeId::GSDrawBatch3D    => NativeAbiSpec.new("Citrine_GSDrawBatch3D", 1),
         NativeId::GSDrawTexBatch3D => NativeAbiSpec.new("Citrine_GSDrawTexBatch3D", 2),
+        NativeId::ShadeMeshLights  => NativeAbiSpec.new("Citrine_ShadeMeshLights", 2),
+        NativeId::RaytraceScene    => NativeAbiSpec.new("Citrine_RaytraceScene", 1),
         NativeId::OverlayLoad      => NativeAbiSpec.new("Citrine_OverlayLoad", 2),
         NativeId::OverlayUnload    => NativeAbiSpec.new("Citrine_OverlayUnload", 0),
         NativeId::OverlayCall      => NativeAbiSpec.new("Citrine_OverlayCall", 1),

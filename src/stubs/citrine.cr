@@ -1700,6 +1700,17 @@ module Citrine
     0
   end
 
+  # Evaluates up to 64 custom colored Directional, Point, and Spot lights (+ Hemisphere ambient)
+  # across a 3D submesh with per-submesh world-AABB light culling on the Emotion Engine R5900 FPU.
+  def self.shade_mesh_lights(rig_desc_ptr : Pointer(UInt32), target_desc_ptr : Pointer(UInt32)) : Int32
+    0
+  end
+
+  # Executes bare-metal Emotion Engine R5900 + COP1 FPU real-time raytracing into a 16B-aligned `PSMCT32` framebuffer.
+  def self.raytrace_scene(desc_ptr : Pointer(UInt32)) : Int32
+    0
+  end
+
   # Draws a 2D rotated rectangle with custom pivot origin.
   def self.draw_rectangle_rotated(x : Number, y : Number, width : Number, height : Number, rotation : Number, ox : Number = 0.0, oy : Number = 0.0, color : Color = Color::White)
     Citrine::Draw2D.rect(x, y, width, height, rotation: rotation, origin: Vector2.new(ox, oy), fill: color)
@@ -1850,12 +1861,12 @@ module Citrine
   end
 
   # Uploads raw texels (and optional CSM1-swizzled CLUT) directly into GS VRAM (`DMA2 GIF IMAGE`).
-  def self.upload_texture_raw(width : Int32, height : Int32, psm : Int32, pixels_ptr : Pointer(UInt8), clut_ptr : Pointer(UInt8) = Pointer(UInt8).null, bilinear : Int32 = 0) : UInt32
+  def self.upload_texture_raw(width : Int32, height : Int32, psm : Int32, pixels_ptr : Pointer(UInt8) | Pointer(UInt32), clut_ptr : Pointer(UInt8) | Pointer(UInt32) = Pointer(UInt8).null, bilinear : Int32 = 0) : UInt32
     1_u32
   end
 
   # Updates an existing GS VRAM texture slot in-place without reallocating VRAM blocks.
-  def self.update_texture_raw(handle : UInt32 | Int32, pixels_ptr : Pointer(UInt8), clut_ptr : Pointer(UInt8) = Pointer(UInt8).null) : Int32
+  def self.update_texture_raw(handle : UInt32 | Int32, pixels_ptr : Pointer(UInt8) | Pointer(UInt32), clut_ptr : Pointer(UInt8) | Pointer(UInt32) = Pointer(UInt8).null) : Int32
     1
   end
 

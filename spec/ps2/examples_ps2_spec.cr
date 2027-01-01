@@ -1,13 +1,13 @@
 require "../spec_helper"
 require "../../src/citrine/spec/ps2_spec"
 
-describe "Citrine PS2 Examples Suite (67 Basic Crystal 1.22 + 27 Advanced Showcases)" do
-  it "compiles and verifies ELF memory maps for all 67 Basic and 27 Advanced examples" do
+describe "Citrine PS2 Examples Suite (67 Basic Crystal 1.22 + 30 Advanced Showcases)" do
+  it "compiles and verifies ELF memory maps for all 67 Basic and 30 Advanced examples" do
     basic_dirs = Dir.children("examples/basic").select { |d| File.file?("examples/basic/#{d}/main.cr") }.sort
     adv_dirs = Dir.children("examples/advanced").select { |d| File.file?("examples/advanced/#{d}/main.cr") }.sort
 
     basic_dirs.size.should eq(67)
-    adv_dirs.size.should eq(27)
+    adv_dirs.size.should eq(30)
 
     basic_dirs.each do |dir_name|
       tc = Citrine::Spec::Ps2TestCase.new("elf_audit_basic_#{dir_name}")
@@ -97,6 +97,9 @@ describe "Citrine PS2 Examples Suite (67 Basic Crystal 1.22 + 27 Advanced Showca
     {"13_vu1_shaders_and_gs_postfx", "Advanced 13: VU1 Shaders & GS Post-FX"},
     {"26_splitscreen_fps_arena", "Advanced 26: Split-Screen Multi-Controller FPS Arena"},
     {"27_chronometer_clock_suite", "Advanced 27: PS2 Chronometer & Horology Suite"},
+    {"28_hardware_3d_fog_showcase", "Advanced 28: Hardware PS2 GS 3D Fog Observatory"},
+    {"29_ps2_realtime_raytracer", "Advanced 29: Bare-Metal PS2 Real-Time Raytracer"},
+    {"30_realtime_and_baked_lighting_lab", "Advanced 30: 64-Light Real-Time & Baked Lighting Lab"},
   ]
 
   advanced_live_checks.each do |(dir_name, label)|

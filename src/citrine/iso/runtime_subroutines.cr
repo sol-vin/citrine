@@ -140,6 +140,8 @@ module Citrine
         "Citrine_Verlet3DSolveConstraints",
         "Citrine_VU0ParticleStep3D",
         "Citrine_GSFlushParticles3D",
+        "Citrine_ShadeMeshLights",
+        "Citrine_RaytraceScene",
         "Citrine_ArrayNew",
         "Citrine_StaticArrayNew",
         "Citrine_ArrayGet",
@@ -417,6 +419,8 @@ module Citrine
         return "Citrine_LoadSound" if label.starts_with?("spu_sfx_")
         return "Citrine_OverlayUnload" if label.starts_with?("ovl_")
         return "Citrine_GLStateControl" if label.starts_with?("gl3d_")
+        return "Citrine_ShadeMeshLights" if label.starts_with?("ltk_")
+        return "Citrine_RaytraceScene" if label.starts_with?("rtk_")
         nil
       end
 
@@ -440,6 +444,8 @@ module Citrine
                   emit_objects_stub(sname, emitter, profile) ||
                   emit_vu0_physics_stub(sname, emitter, profile) ||
                   emit_vu0_3d_kernels_stub(sname, emitter, profile) ||
+                  emit_lighting_kernel_stub(sname, emitter, profile) ||
+                  emit_raytracer_kernel_stub(sname, emitter, profile) ||
                   emit_collections_stub(sname, emitter, profile) ||
                   emit_strings_stub(sname, emitter, profile) ||
                   emit_concurrency_stub(sname, emitter, profile, sched_addr) ||
