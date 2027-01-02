@@ -1020,6 +1020,10 @@ module Citrine
         @is_open
       end
 
+      def valid? : Bool
+        @is_open
+      end
+
       def paused? : Bool
         @is_paused
       end

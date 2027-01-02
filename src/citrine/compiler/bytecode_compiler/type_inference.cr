@@ -208,19 +208,40 @@ module Citrine
       end
     end
 
+    private def is_type_or_module_receiver_node?(obj : Crystal::ASTNode?) : Bool
+      return false unless obj
+      cur = obj
+      while cur.is_a?(Crystal::Expressions) && cur.expressions.size == 1
+        cur = cur.expressions.first
+      end
+      cur.is_a?(Crystal::Path) || cur.is_a?(Crystal::Generic) || cur.is_a?(Crystal::Metaclass) || cur.is_a?(Crystal::Self)
+    end
+
+    private def receiver_type_path_str(obj : Crystal::ASTNode?) : String
+      return "" unless is_type_or_module_receiver_node?(obj)
+      cur = obj.not_nil!
+      while cur.is_a?(Crystal::Expressions) && cur.expressions.size == 1
+        cur = cur.expressions.first
+      end
+      return "self" if cur.is_a?(Crystal::Self)
+      normalize_type_name(cur.to_s)
+    end
+
     private def normalize_type_name(raw : String, alias_depth : Int32 = 0) : String
       s = raw.strip
       s = s[2..-1] if s.starts_with?("::")
 
       # Pointer shorthand `T*`, `T**` (preserve exact C/Crystal element width inside Pointer!)
-      if s.ends_with?("*") && !s.includes?("->") && !s.ends_with?("?*")
+      if s.ends_with?("*") && !s.includes?("->") && !s.ends_with?("?*") &&
+         s.matches?(/\A[A-Z][A-Za-z0-9_:\s*,()\[\]]*\*\z/)
         inner_raw = s[0...-1].strip
         inner_c = resolve_c_type_name_str(inner_raw, @current_namespace || "", @program)
         return "Pointer(#{inner_c})"
       end
 
-      # Inline C array shorthand `T[N]` -> `StaticArray(T, N)`
-      if md_arr = s.match(/\A(.+)\[([^\[\]]+)\]\z/)
+      # Inline C array shorthand `T[N]` -> `StaticArray(T, N)` (strictly uppercase type syntax, never runtime `expr[idx]`)
+      if (md_arr = s.match(/\A([A-Z][A-Za-z0-9_:\s*,()*]*)\[([A-Za-z0-9_:\s+\-*\/()]+)\]\z/)) &&
+         !@program_constants.has_key?(md_arr[1].strip)
         inner_c = resolve_c_type_name_str(md_arr[1].strip, @current_namespace || "", @program)
         cnt = parse_c_const_int(md_arr[2].strip, @current_namespace || "", @program)
         return "StaticArray(#{inner_c}, #{cnt})"
@@ -873,8 +894,16 @@ module Citrine
         end
       end
 
-      obj_s = node.obj ? normalize_type_name(node.obj.to_s) : ""
-      raw_obj_s = node.obj ? node.obj.to_s.strip.gsub(/^::/, "") : ""
+      obj_s = receiver_type_path_str(node.obj)
+      raw_obj_s = if is_type_or_module_receiver_node?(node.obj)
+                    cur_o = node.obj.not_nil!
+                    while cur_o.is_a?(Crystal::Expressions) && cur_o.expressions.size == 1
+                      cur_o = cur_o.expressions.first
+                    end
+                    cur_o.to_s.strip.gsub(/^::/, "")
+                  else
+                    ""
+                  end
 
       # C-ABI `lib` fun imports, external C globals, C struct/union constructors & field access, Proc#pointer, FixedPoint intrinsics
       if (raw_obj_s == "FixedPoint" || raw_obj_s == "Citrine::FixedPoint") && (node.name == "mul16" || node.name == "div16")

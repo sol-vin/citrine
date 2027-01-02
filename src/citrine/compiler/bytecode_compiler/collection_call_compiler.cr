@@ -19,7 +19,7 @@ module Citrine
       end
 
       recv_type = infer_expr_type(node.obj)
-      clean_obj_str = normalize_type_name(obj_str)
+      clean_obj_str = receiver_type_path_str(node.obj)
 
       # Defer to OOP compiler whenever receiver is a user module or defines a static/class method!
       if node.obj.is_a?(Crystal::Path) || node.obj.is_a?(Crystal::Generic)
@@ -103,7 +103,7 @@ module Citrine
         end
       end
 
-      if (obj_str == "Bytes" || clean_obj_str == "Slice(UInt8)" || clean_obj_str == "Slice" || clean_obj_str.starts_with?("Slice(")) && node.name == "new" && node.args.size >= 1
+      if !clean_obj_str.empty? && (obj_str == "Bytes" || clean_obj_str == "Slice(UInt8)" || clean_obj_str == "Slice" || clean_obj_str.starts_with?("Slice(")) && node.name == "new" && node.args.size >= 1
         arg0_t = infer_expr_type(node.args[0])
         is_ptr_wrap = arg0_t.try(&.starts_with?("Pointer")) == true && node.args.size == 2
         slice_t = obj_str == "Bytes" ? "Slice(UInt8)" : (clean_obj_str == "Slice" ? (node.args.size >= 2 ? "Slice(#{infer_expr_type(node.args[1]) || "Int32"})" : "Slice(UInt8)") : clean_obj_str)
@@ -202,7 +202,7 @@ module Citrine
         return dest
       end
 
-      if obj_str.starts_with?("StaticArray") && node.name == "new"
+      if is_type_or_module_receiver_node?(node.obj) && obj_str.starts_with?("StaticArray") && node.name == "new"
         sz = 4
         if obj_str =~ /\((\w+),\s*(\d+)\)/
           sz = $2.to_i
@@ -228,7 +228,7 @@ module Citrine
         return dest
       end
 
-      if (obj_str == "StaticArray" || obj_str.starts_with?("StaticArray(") || obj_str == "::StaticArray") && node.name == "[]"
+      if is_type_or_module_receiver_node?(node.obj) && (obj_str == "StaticArray" || obj_str.starts_with?("StaticArray(") || obj_str == "::StaticArray") && node.name == "[]"
         cap = node.args.size > 0 ? node.args.size : 4
         cap_reg = emit_int32_const_reg(cap, allocator, instructions)
         instructions << Instruction.new(Instruction.call_native_raw(dest, cap_reg, NativeId::ArrayNew))

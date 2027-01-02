@@ -301,7 +301,7 @@ module Citrine
       dest : UInt8,
       obj_str : String,
     ) : UInt8?
-      clean_obj = normalize_type_name(obj_str)
+      clean_obj = receiver_type_path_str(node.obj)
       recv_type = node.obj ? infer_expr_type(node.obj) : nil
 
       # =======================================================================

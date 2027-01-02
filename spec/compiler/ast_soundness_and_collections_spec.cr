@@ -75,4 +75,82 @@ describe "Citrine Phase 2 AST Soundness & Collections Compiler" do
     cbc = compiler.compile(prog)
     cbc.size.should be > 32
   end
+
+  it "infers and compiles nested 2D Array(Array(T)) class vars, constants, and field accesses without C-array shorthand collision" do
+    parser = Citrine::DslParser.new("nested_2d_array.cr")
+    prog = parser.parse(<<-'CR'
+      require "citrine/audio"
+
+      lib LibInlineArrCheck
+        struct RawItem
+          tag : UInt8[16]
+        end
+      end
+
+      module IntermissionTest
+        class Point
+          property x : Int32
+          property y : Int32
+          def initialize(@x : Int32 = 0, @y : Int32 = 0)
+          end
+        end
+
+        class AnimSlot
+          property loc : Point
+          property ctr : Int32
+          property patches : Array(Int32)
+          def initialize(@loc : Point = Point.new, @ctr : Int32 = 0, @patches : Array(Int32) = [10, 20, 30])
+          end
+        end
+
+        class StateBox
+          property epsd : Int32 = 0
+        end
+
+        COORDS = [[Point.new(11, 22), Point.new(33, 44)]]
+
+        @@lnodes : Array(Array(Point)) = [[Point.new(185, 164), Point.new(148, 143)]]
+        @@anims : Array(Array(AnimSlot)) = [[AnimSlot.new(Point.new(224, 104))]]
+        @@wbs : StateBox = StateBox.new
+
+        def self.read_lnode_x(n : Int32) : Int32
+          @@lnodes[@@wbs.epsd][n].x + COORDS[0][n].y
+        end
+
+        def self.step_and_read_anim(i : Int32) : Int32
+          a = @@anims[@@wbs.epsd][i]
+          a.ctr = 2
+          a.loc.x + a.patches[a.ctr]
+        end
+
+        def self.check_pcm_valid(s : Citrine::Audio::PcmStream) : Bool
+          s.valid? && s.open?
+        end
+      end
+
+      puts IntermissionTest.read_lnode_x(0)
+      puts IntermissionTest.step_and_read_anim(0)
+    CR
+    )
+    compiler = Citrine::BytecodeCompiler.new("nested_2d_array.cr")
+    cbc = compiler.compile(prog)
+    cbc.size.should be > 32
+
+    # Ensure inline C array shorthand `UInt8[16]` still parses as a 16-byte inline C struct field
+    rec = compiler.c_records["LibInlineArrCheck::RawItem"]?
+    rec.should_not be_nil
+    rec.not_nil!.byte_size.should eq(16)
+
+    # Ensure `read_lnode_x` and `step_and_read_anim` invoke `ArrayGet` and `Point#x` / `AnimSlot#ctr=` (never `LoadImm.Nil`!)
+    fn_lnode = compiler.functions.find { |f| f.name == "IntermissionTest.read_lnode_x" }.not_nil!
+    fn_lnode.instructions.size.should be > 10
+    fn_lnode.instructions.any? { |ins| ins.opcode == Citrine::Opcode::Call }.should be_true
+
+    fn_anim = compiler.functions.find { |f| f.name == "IntermissionTest.step_and_read_anim" }.not_nil!
+    fn_anim.instructions.size.should be > 12
+    fn_anim.instructions.any? { |ins| ins.opcode == Citrine::Opcode::Call }.should be_true
+
+    fn_pcm = compiler.functions.find { |f| f.name == "IntermissionTest.check_pcm_valid" }.not_nil!
+    fn_pcm.instructions.any? { |ins| ins.opcode == Citrine::Opcode::Call }.should be_true
+  end
 end

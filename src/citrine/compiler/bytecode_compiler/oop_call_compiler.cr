@@ -156,13 +156,13 @@ module Citrine
         elsif generic_module_exists?(g_base)
           obj_str = ensure_generic_module_instantiated(g_base, t_args)
         end
-      elsif !obj_str.empty? && (prog = @program) && prog.type_aliases.has_key?(obj_str)
+      elsif is_type_or_module_receiver_node?(node.obj) && !obj_str.empty? && (prog = @program) && prog.type_aliases.has_key?(obj_str)
         norm_alias = normalize_type_name(obj_str)
         obj_str = norm_alias if @classes.has_key?(norm_alias) || @modules.has_key?(norm_alias)
       end
 
       eff_obj_str = obj_str
-      if node.name == "new"
+      if node.name == "new" && is_type_or_module_receiver_node?(node.obj)
         if !@classes.has_key?(eff_obj_str) && generic_template_exists?(eff_obj_str) && (prog = @program)
           if tmpl = (prog.generic_structs[eff_obj_str]? || prog.generic_structs[eff_obj_str.split("::").last]?)
             inferred_targs = infer_generic_ctor_type_args(tmpl, node.args, node.named_args)

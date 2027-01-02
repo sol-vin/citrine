@@ -188,16 +188,16 @@ module Citrine
         end
       end
 
+      clean_str_obj = receiver_type_path_str(node.obj)
+
       # Enum.new(val) / Enum.from_value(val) / Enum.from_value?(val) constructor
-      if (node.name == "new" || node.name == "from_value" || node.name == "from_value?") &&
-         (@enums.has_key?(obj_str) || @enums.has_key?(normalize_type_name(obj_str))) && node.args.size > 0
+      if !clean_str_obj.empty? && (node.name == "new" || node.name == "from_value" || node.name == "from_value?") &&
+         (@enums.has_key?(obj_str) || @enums.has_key?(clean_str_obj)) && node.args.size > 0
         arg_reg = compile_node(node.args.first, allocator, instructions, fn)
         instructions << Instruction.encode_abc(Opcode::Move, dest, arg_reg, 0_u8)
         allocator.free_temp(arg_reg)
         return dest
       end
-
-      clean_str_obj = normalize_type_name(obj_str)
       if (node.obj.is_a?(Crystal::Path) || node.obj.is_a?(Crystal::Generic)) && node.name != "to_s"
         if @modules.has_key?(clean_str_obj) ||
            @classes[clean_str_obj]?.try(&.class_methods.has_key?(node.name)) == true ||
