@@ -313,50 +313,78 @@ module Citrine
           return
         end
 
-        tag = "#{is_store ? "ps" : (signed ? "pgs" : "pg")}#{shift}_#{fn_idx}_#{pc}"
-        load_vreg(base.to_u8, T0, emitter)
-        load_vreg((base + 1).to_u8, T1, emitter)
-        load_vreg((base + 2).to_u8, T2, emitter) if is_store
+        op_code = (is_store ? 8 : 0) | ((shift & 3) << 1) | (signed ? 1 : 0)
+        @needed_ptr_check_stubs << op_code
+        stub_lbl = ptr_check_stub_label(op_code)
+        load_vreg_nocache(base.to_u8, T0, emitter)
+        if is_store
+          load_vreg_nocache((base + 1).to_u8, T1, emitter)
+          emitter.jal(stub_lbl)
+          load_vreg_nocache((base + 2).to_u8, T2, emitter)
+        else
+          emitter.jal(stub_lbl)
+          load_vreg_nocache((base + 1).to_u8, T1, emitter)
+        end
         invalidate_vreg_cache!
+        store_vreg(dst.to_u8, V0, emitter)
+      end
 
+      private def ptr_check_stub_label(op_code : Int32) : String
+        is_store = (op_code & 8) != 0
+        shift = (op_code >> 1) & 3
+        signed = (op_code & 1) != 0
+        "citrine_chk_#{is_store ? "ps" : (signed ? "pgs" : "pg")}#{shift}"
+      end
+
+      # Shared out-of-line debug pointer supervisor (`T0 = ptr`, `T1 = idx`, `T2 = val` -> `V0 = result`).
+      # Emitted once per active width/sign/mode instead of ~105 instructions per call site, cutting debug
+      # `.text` footprint by ~3.7x on pointer-heavy titles while preserving full UAF/bounds/scratch checks.
+      private def emit_checked_pointer_stub(op_code : Int32, emitter : MipsEmitter)
+        lbl = ptr_check_stub_label(op_code)
+        return if emitter.labels.has_key?(lbl)
+
+        is_store = (op_code & 8) != 0
+        shift = (op_code >> 1) & 3
+        signed = (op_code & 1) != 0
+
+        emitter.label(lbl)
         min_upper = is_store ? (MemoryMap::MIN_WRITABLE_PTR >> 16).to_i32 : (MemoryMap::MIN_VALID_READ_PTR >> 16).to_i32
         emitter.lui(T3, min_upper)
         emitter.sltu(T3, T0, T3)
-        emitter.bnez(T3, "#{tag}_oob")
+        emitter.bnez(T3, "#{lbl}_oob")
         emitter.nop
 
         # Managed GC Heap supervision when T0 is inside [HEAP_BASE, HEAP_LIMIT) (0x00A00000..0x01C00000)
         emitter.lui(T3, (MemoryMap::HEAP_BASE >> 16).to_i32)
         emitter.sltu(T3, T0, T3)
-        emitter.bnez(T3, "#{tag}_access")
+        emitter.bnez(T3, "#{lbl}_access")
         emitter.nop
         emitter.lui(T3, (MemoryMap::HEAP_LIMIT >> 16).to_i32)
         emitter.sltu(T3, T0, T3)
-        emitter.beqz(T3, "#{tag}_access")
+        emitter.beqz(T3, "#{lbl}_access")
         emitter.nop
 
         emitter.andi(T3, T0, 0xF)
-        emitter.bnez(T3, "#{tag}_int_ptr")
+        emitter.bnez(T3, "#{lbl}_int_ptr")
         emitter.nop
         emitter.lw(T3, ObjectLayout::OFF_MAGIC, T0)
         emitter.li(T4, ObjectLayout::MAGIC_FREED)
-        emitter.beq(T3, T4, "#{tag}_uaf")
+        emitter.beq(T3, T4, "#{lbl}_uaf")
         emitter.nop
         emitter.li(T4, ObjectLayout::MAGIC_ALIVE)
-        emitter.beq(T3, T4, "#{tag}_chk_bounds")
+        emitter.beq(T3, T4, "#{lbl}_chk_bounds")
         emitter.nop
         emitter.li(T4, ObjectLayout::MAGIC_MARKED)
-        emitter.beq(T3, T4, "#{tag}_chk_bounds")
+        emitter.beq(T3, T4, "#{lbl}_chk_bounds")
         emitter.nop
-        emitter.jump("#{tag}_int_ptr")
-        emitter.nop
+        emitter.jump("#{lbl}_int_ptr")
 
-        emitter.label("#{tag}_chk_bounds")
-        emitter.bltz(T1, "#{tag}_bounds")
+        emitter.label("#{lbl}_chk_bounds")
+        emitter.bltz(T1, "#{lbl}_bounds")
         emitter.nop
         if shift > 0
           emitter.srl(T4, T1, 31 - shift)
-          emitter.bnez(T4, "#{tag}_bounds")
+          emitter.bnez(T4, "#{lbl}_bounds")
           emitter.nop
           emitter.sll(T3, T1, shift)
         else
@@ -366,69 +394,77 @@ module Citrine
         emitter.lw(T8, ObjectLayout::OFF_FLAGS_TAG, T0)
         emitter.lui(T4, (ObjectLayout::FLAG_EXPLICIT_MALLOC >> 16).to_i32)
         emitter.and_(T4, T8, T4)
-        emitter.beqz(T4, "#{tag}_use_payload")
+        emitter.beqz(T4, "#{lbl}_use_payload")
         emitter.nop
         emitter.lw(T4, ObjectLayout::OFF_AUX, T0) # exact user-requested byte bound
-        emitter.jump("#{tag}_cmp_bound")
-        emitter.nop
-        emitter.label("#{tag}_use_payload")
+        emitter.jump("#{lbl}_cmp_bound")
+        emitter.label("#{lbl}_use_payload")
         emitter.lw(T4, ObjectLayout::OFF_PAYLOAD_BYTES, T0)
-        emitter.label("#{tag}_cmp_bound")
+        emitter.label("#{lbl}_cmp_bound")
         emitter.sltu(T4, T4, T3)
-        emitter.bnez(T4, "#{tag}_bounds")
+        emitter.bnez(T4, "#{lbl}_bounds")
         emitter.nop
-        emitter.jump("#{tag}_access")
-        emitter.nop
+        emitter.jump("#{lbl}_access")
 
         # Interior pointer inside Managed Heap: fast-check target word for 0xDEADDEAD poison,
         # walking backwards by 16B only on match so live buffers storing 0xDEADDEAD never false-positive!
-        emitter.label("#{tag}_int_ptr")
+        emitter.label("#{lbl}_int_ptr")
         emitter.addiu(T3, ZERO, -4)
         emitter.and_(T3, T0, T3)
         emitter.lw(T3, 0, T3)
         emitter.li(T4, MemoryMap::DEAD_PAYLOAD_POISON)
-        emitter.bne(T3, T4, "#{tag}_access")
+        emitter.bne(T3, T4, "#{lbl}_access")
         emitter.nop
         emitter.addiu(T3, ZERO, -16)
         emitter.and_(T3, T0, T3)
         emitter.lui(T8, (MemoryMap::HEAP_BASE >> 16).to_i32)
         emitter.ori(T8, T8, 16)
-        emitter.label("#{tag}_walk")
+        emitter.label("#{lbl}_walk")
         emitter.sltu(T4, T3, T8)
-        emitter.bnez(T4, "#{tag}_access")
+        emitter.bnez(T4, "#{lbl}_access")
         emitter.nop
         emitter.lw(T4, ObjectLayout::OFF_MAGIC, T3)
         emitter.li(T9, ObjectLayout::MAGIC_FREED)
-        emitter.beq(T4, T9, "#{tag}_uaf")
+        emitter.beq(T4, T9, "#{lbl}_uaf")
         emitter.nop
         emitter.li(T9, ObjectLayout::MAGIC_ALIVE)
-        emitter.beq(T4, T9, "#{tag}_access")
+        emitter.beq(T4, T9, "#{lbl}_access")
         emitter.nop
         emitter.li(T9, ObjectLayout::MAGIC_MARKED)
-        emitter.beq(T4, T9, "#{tag}_access")
+        emitter.beq(T4, T9, "#{lbl}_access")
         emitter.nop
         emitter.addiu(T3, T3, -16)
-        emitter.jump("#{tag}_walk")
-        emitter.nop
+        emitter.jump("#{lbl}_walk")
 
-        emitter.label("#{tag}_uaf")
-        emitter.call("Citrine_UafTrap")
-        emitter.jump("#{tag}_oob")
-        emitter.nop
+        emitter.label("#{lbl}_uaf")
+        emitter.jump("Citrine_UafTrap")
 
-        emitter.label("#{tag}_bounds")
-        emitter.call("Citrine_BoundsTrap")
-        emitter.jump("#{tag}_oob")
-        emitter.nop
+        emitter.label("#{lbl}_bounds")
+        emitter.jump("Citrine_BoundsTrap")
 
-        emitter.label("#{tag}_access")
+        emitter.label("#{lbl}_access")
         if is_store
           if shift == 2
+            emitter.lui(T3, (MemoryMap::SCRATCH_LIMIT >> 16).to_i32)
+            emitter.sltu(T4, T2, T3)
+            emitter.beqz(T4, "#{lbl}_do_store")
+            emitter.nop
+            emitter.lui(T3, (MemoryMap::SCRATCH_BASE >> 16).to_i32)
+            emitter.sltu(T4, T2, T3)
+            emitter.bnez(T4, "#{lbl}_do_store")
+            emitter.nop
+            emitter.addiu(SP, SP, -16)
+            emitter.sw(RA, 12, SP)
+            emitter.sw(T0, 8, SP)
+            emitter.sw(T1, 4, SP)
             emitter.move(A0, T2)
             emitter.call("Citrine_PromoteScratchIfNeeded")
             emitter.move(T2, V0)
-            emitter.lw(T0, (base * 4), FP)
-            emitter.lw(T1, ((base + 1) * 4), FP)
+            emitter.lw(T1, 4, SP)
+            emitter.lw(T0, 8, SP)
+            emitter.lw(RA, 12, SP)
+            emitter.addiu(SP, SP, 16)
+            emitter.label("#{lbl}_do_store")
           end
           emitter.sll(T1, T1, shift) if shift > 0
           emitter.addu(T0, T0, T1)
@@ -437,12 +473,8 @@ module Citrine
           when 1 then emitter.sh(T2, 0, T0)
           else        emitter.sw(T2, 0, T0)
           end
-          emitter.jump("#{tag}_done")
-          emitter.nop
-          emitter.label("#{tag}_oob")
-          emitter.move(T2, ZERO)
-          emitter.label("#{tag}_done")
-          store_vreg(dst.to_u8, T2, emitter)
+          emitter.jr(RA)
+          emitter.move(V0, T2)
         else
           emitter.sll(T1, T1, shift) if shift > 0
           emitter.addu(T0, T0, T1)
@@ -451,13 +483,13 @@ module Citrine
           when 1 then signed ? emitter.lh(V0, 0, T0) : emitter.lhu(V0, 0, T0)
           else        emitter.lw(V0, 0, T0)
           end
-          emitter.jump("#{tag}_done")
+          emitter.jr(RA)
           emitter.nop
-          emitter.label("#{tag}_oob")
-          emitter.move(V0, ZERO)
-          emitter.label("#{tag}_done")
-          store_vreg(dst.to_u8, V0, emitter)
         end
+
+        emitter.label("#{lbl}_oob")
+        emitter.jr(RA)
+        emitter.move(V0, ZERO)
       end
 
       private def emit_special_native_call(

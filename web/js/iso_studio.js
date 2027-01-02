@@ -55,6 +55,10 @@ export class IsoStudioController {
             <input type="checkbox" id="iso-cfg-pak" ${!cfg.loose ? 'checked' : ''} />
             <span>.PAK</span>
           </label>
+          <label class="wb-chk" title="Enable release bytecode optimizations &amp; unchecked R5900 pointer fast-paths (--release)">
+            <input type="checkbox" id="iso-cfg-release" ${cfg.release ? 'checked' : ''} />
+            <span>Release</span>
+          </label>
           <button type="button" id="iso-btn-build" class="export-btn mini-btn export-btn-primary icon-btn" title="Compile BOOT.ELF &amp; master bootable PlayStation 2 .ISO (Ctrl+Shift+B)">
             <i class="fa-solid fa-compact-disc"></i>
             <span>Build .ISO</span>
@@ -175,14 +179,17 @@ export class IsoStudioController {
 
     const mediaSel = this.mountEl.querySelector('#iso-cfg-media');
     const pakChk = this.mountEl.querySelector('#iso-cfg-pak');
+    const relChk = this.mountEl.querySelector('#iso-cfg-release');
     const syncCfg = () => {
       this.cb.setDiscConfig({
         mediaType: mediaSel.value,
         loose: !pakChk.checked,
+        release: Boolean(relChk && relChk.checked),
       });
     };
     mediaSel.addEventListener('change', syncCfg);
     pakChk.addEventListener('change', syncCfg);
+    if (relChk) relChk.addEventListener('change', syncCfg);
 
     const btnBuild = this.mountEl.querySelector('#iso-btn-build');
     if (btnBuild) btnBuild.addEventListener('click', () => this.cb.buildIso());

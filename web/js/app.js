@@ -957,7 +957,10 @@ const inspectorCtrl = new HardwareInspectorController(el.panelCompile, {
   getReleaseMode: () => Boolean(state.project && state.project.discConfig && state.project.discConfig.release),
   setReleaseMode: (val) => {
     if (!state.project) return;
-    state.project.discConfig = Object.assign({}, state.project.discConfig, { release: Boolean(val) });
+    const rel = Boolean(val);
+    state.project.discConfig = Object.assign({}, state.project.discConfig, { release: rel });
+    const isoRelChk = document.getElementById('iso-cfg-release');
+    if (isoRelChk) isoRelChk.checked = rel;
     scheduleAutosave();
   },
   openCompilerLogs: () => openCompilerLogModal(),
@@ -1037,6 +1040,10 @@ const isoStudioCtrl = new IsoStudioController(el.panelIso, {
   setDiscConfig: (cfg) => {
     if (!state.project) return;
     state.project.discConfig = Object.assign({}, state.project.discConfig, cfg);
+    if (cfg && Object.prototype.hasOwnProperty.call(cfg, 'release')) {
+      const compRelChk = document.getElementById('compile-chk-release');
+      if (compRelChk) compRelChk.checked = Boolean(cfg.release);
+    }
     scheduleAutosave();
   },
   buildIso: () => buildAndDownloadIso(false),
@@ -3355,6 +3362,7 @@ function wireUiEvents() {
       });
       scheduleAutosave();
       inspectorCtrl.render();
+      isoStudioCtrl.render();
     }
   });
 

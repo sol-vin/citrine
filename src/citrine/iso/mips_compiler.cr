@@ -50,8 +50,10 @@ module Citrine
       @emitted_tdiv_s32 : Bool = false
       @emitted_trem_s32 : Bool = false
       @emitted_fast_val_eq : Bool = false
+      @emitted_bss_store_chk : Bool = false
       @needed_fcall_stubs : Set(Int32) = Set(Int32).new
       @needed_c_import_stubs : Set(Int32) = Set(Int32).new
+      @needed_ptr_check_stubs : Set(Int32) = Set(Int32).new
 
       def self.compile(
         cbc_bytes : Bytes,
@@ -223,9 +225,13 @@ module Citrine
         @emitted_mod_s32 = false
         @emitted_div_u32 = false
         @emitted_mod_u32 = false
+        @emitted_tdiv_s32 = false
+        @emitted_trem_s32 = false
         @emitted_fast_val_eq = false
+        @emitted_bss_store_chk = false
         @needed_fcall_stubs.clear
         @needed_c_import_stubs.clear
+        @needed_ptr_check_stubs.clear
 
         fin_entries = [] of Tuple(UInt32, Int32)
         div0_cid = 0x0FFF_u32
@@ -486,6 +492,34 @@ module Citrine
           emitter.label("cfve_true")
           emitter.jr(RA)
           emitter.nop
+        end
+
+        if @emitted_bss_store_chk && !emitter.labels.has_key?("citrine_bss_store")
+          emitter.label("citrine_bss_store")
+          emitter.lui(T3, (MemoryMap::SCRATCH_LIMIT >> 16).to_i32)
+          emitter.sltu(T4, A0, T3)
+          emitter.beqz(T4, "cbss_do_sw")
+          emitter.move(V0, A0)
+          emitter.lui(T3, (MemoryMap::SCRATCH_BASE >> 16).to_i32)
+          emitter.sltu(T4, A0, T3)
+          emitter.bnez(T4, "cbss_do_sw")
+          emitter.nop
+          emitter.addiu(SP, SP, -16)
+          emitter.sw(RA, 12, SP)
+          emitter.sw(T0, 8, SP)
+          emitter.call("Citrine_PromoteScratchIfNeeded")
+          emitter.lw(T0, 8, SP)
+          emitter.lw(RA, 12, SP)
+          emitter.addiu(SP, SP, 16)
+          emitter.label("cbss_do_sw")
+          emitter.jr(RA)
+          emitter.sw(V0, 0, T0)
+        end
+
+        unless @needed_ptr_check_stubs.empty?
+          @needed_ptr_check_stubs.to_a.sort!.each do |op_code|
+            emit_checked_pointer_stub(op_code, emitter)
+          end
         end
 
         unless @needed_fcall_stubs.empty?
@@ -798,7 +832,7 @@ module Citrine
         i4 = Instruction.new(instr_slice[pc + 4])
 
         # 1. Static .bss global/class_property read & write (`emit_bss_slot_read` / `emit_bss_slot_write`)
-        if @release_mode && i0.opcode == Opcode::LoadConst
+        if i0.opcode == Opcode::LoadConst
           cidx = i0.imm16.to_i32
           if cidx >= 0 && cidx < @constants.size && @constants[cidx].type == ConstType::Int32
             addr = @constants[cidx].u32_val
@@ -834,20 +868,34 @@ module Citrine
                        (seq == out_r || vreg_dead_after?(instr_slice, pc + 6, max_pc, seq)) &&
                        ((seq &+ 1_u8) == out_r || vreg_dead_after?(instr_slice, pc + 6, max_pc, seq &+ 1_u8)) &&
                        ((seq &+ 2_u8) == out_r || vreg_dead_after?(instr_slice, pc + 6, max_pc, seq &+ 2_u8))
-                      r_val = load_vreg_src(val_vreg, emitter)
-                      hi = ((addr &+ 0x8000_u32) >> 16).to_i32 & 0xFFFF
-                      raw_lo = (addr & 0xFFFF_u32).to_i32
-                      lo = raw_lo >= 0x8000 ? raw_lo - 0x10000 : raw_lo
-                      emitter.lui(T0, hi)
-                      emitter.sw(r_val, lo, T0)
-                      unless vreg_dead_after?(instr_slice, pc + 6, max_pc, out_r)
-                        if r_val == ZERO
-                          store_vreg_zero(out_r, emitter)
-                        else
-                          emitter.sw(r_val, (out_r.to_i32 * 4), FP)
-                          @zero_vregs.delete(out_r)
-                          @bb_known_ints.delete(out_r)
-                          3.times { |j| @cached_vregs[j] = -1 if @cached_vregs[j] == out_r.to_i32 }
+                      known_val = @bb_known_ints[val_vreg]?
+                      val_cannot_be_scratch = @release_mode || @zero_vregs.includes?(val_vreg) ||
+                                              (known_val && (known_val.to_u32! < MemoryMap::SCRATCH_BASE || known_val.to_u32! >= MemoryMap::SCRATCH_LIMIT))
+                      if val_cannot_be_scratch
+                        r_val = load_vreg_src(val_vreg, emitter)
+                        hi = ((addr &+ 0x8000_u32) >> 16).to_i32 & 0xFFFF
+                        raw_lo = (addr & 0xFFFF_u32).to_i32
+                        lo = raw_lo >= 0x8000 ? raw_lo - 0x10000 : raw_lo
+                        emitter.lui(T0, hi)
+                        emitter.sw(r_val, lo, T0)
+                        unless vreg_dead_after?(instr_slice, pc + 6, max_pc, out_r)
+                          if r_val == ZERO
+                            store_vreg_zero(out_r, emitter)
+                          else
+                            emitter.sw(r_val, (out_r.to_i32 * 4), FP)
+                            @zero_vregs.delete(out_r)
+                            @bb_known_ints.delete(out_r)
+                            3.times { |j| @cached_vregs[j] = -1 if @cached_vregs[j] == out_r.to_i32 }
+                          end
+                        end
+                      else
+                        @emitted_bss_store_chk = true
+                        load_vreg_nocache(val_vreg, A0, emitter)
+                        emitter.li(T0, addr)
+                        invalidate_vreg_cache!
+                        emitter.call("citrine_bss_store")
+                        unless vreg_dead_after?(instr_slice, pc + 6, max_pc, out_r)
+                          store_vreg(out_r, V0, emitter)
                         end
                       end
                       return 6
