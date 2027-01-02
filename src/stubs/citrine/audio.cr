@@ -958,7 +958,7 @@ module Citrine
     # Real-time low-latency PCM audio synthesizer & DSP stream driving PlayStation 2 SPU2 Voices 22 & 23
     # via `Citrine_EncodeAdpcmBlocks` and `Citrine.spu_stereo_ring` with zero steady-state heap allocations.
     class PcmStream
-      MAX_BATCH_BLOCKS = 96
+      MAX_BATCH_BLOCKS = 128
 
       getter sample_rate : Int32
       getter pitch_reg : Int32
@@ -1057,7 +1057,7 @@ module Citrine
       end
 
       # Returns how many 28-frame ADPCM blocks are needed to keep the SPU2 ring filled to `target_blocks`.
-      def needed_blocks(target_blocks : Int32 = 48) : Int32
+      def needed_blocks(target_blocks : Int32 = 96) : Int32
         return 0 unless @is_open && !@is_paused
         poll_state
         need = target_blocks - @queued_blocks
@@ -1065,7 +1065,7 @@ module Citrine
       end
 
       # Returns how many PCM sample frames (`needed_blocks * 28`) should be synthesized this frame.
-      def needed_frames(target_blocks : Int32 = 48) : Int32
+      def needed_frames(target_blocks : Int32 = 96) : Int32
         nb = needed_blocks(target_blocks)
         nb > 0 ? (nb * 28) : 0
       end

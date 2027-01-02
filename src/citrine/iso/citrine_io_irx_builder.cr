@@ -3259,6 +3259,10 @@ module Citrine
         a.beq(T7, ZERO, "sring_st_played")
         a.nop
         a.move(T5, T6)
+        # Underrun recovery: re-anchor wr_block 2 blocks ahead of live SD_VA_NAX so new audio never writes behind playhead
+        a.addiu(T8, T1, 2)
+        a.andi(T8, T8, 1023)
+        a.sw(T8, 4, S6)
         a.label("sring_st_played")
         a.sw(T5, 12, S6)
 
