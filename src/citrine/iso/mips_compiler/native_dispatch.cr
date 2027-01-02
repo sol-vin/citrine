@@ -224,7 +224,7 @@ module Citrine
       private def emit_c_abi_call(spec : NativeAbiSpec, dst : Int32, base : Int32, emitter : MipsEmitter)
         reg_args = Math.min(spec.argc, 4)
         reg_args.times do |i|
-          load_vreg((base + i).to_u8, ARG_REGS[i], emitter)
+          load_vreg_nocache((base + i).to_u8, ARG_REGS[i], emitter)
         end
         if @overlay_mode && spec.stub == "Citrine_ProcNew"
           emitter.ori(A0, A0, MemoryMap::OVERLAY_FN_TAG_BIT.to_i32)
@@ -234,7 +234,7 @@ module Citrine
         if extra > 0
           stack_frame = extra <= 4 ? 32 : 48
           extra.times do |i|
-            load_vreg((base + 4 + i).to_u8, TEMP_REGS[i], emitter)
+            load_vreg_nocache((base + 4 + i).to_u8, TEMP_REGS[i], emitter)
           end
           emitter.addiu(SP, SP, -stack_frame)
           extra.times do |i|
@@ -266,37 +266,49 @@ module Citrine
         # `--release` fast path: direct unchecked R5900 hardware load/store instructions!
         if @release_mode
           known_idx = @bb_known_ints[(base + 1).to_u8]?
-          load_vreg(base.to_u8, T0, emitter)
           imm_off = 0
-          if known_idx
-            scaled = known_idx << shift
-            if scaled >= -32768 && scaled <= 32760
-              imm_off = scaled
-            else
-              emitter.li(T1, scaled)
-              emitter.addu(T0, T0, T1)
-            end
+          r_base = T0
+          if known_idx && (known_idx << shift) >= -32768 && (known_idx << shift) <= 32760
+            imm_off = known_idx << shift
+            r_base = load_vreg_src(base.to_u8, emitter)
+          elsif known_idx
+            r_ptr0 = load_vreg_src(base.to_u8, emitter)
+            emitter.li(T1, known_idx << shift)
+            emitter.addu(T0, r_ptr0, T1)
           else
-            load_vreg((base + 1).to_u8, T1, emitter)
-            emitter.sll(T1, T1, shift) if shift > 0
-            emitter.addu(T0, T0, T1)
+            r_ptr0 = load_vreg_src(base.to_u8, emitter)
+            r_idx = load_vreg_src((base + 1).to_u8, emitter, pin: r_ptr0)
+            if shift > 0
+              emitter.sll(T1, r_idx, shift)
+              emitter.addu(T0, r_ptr0, T1)
+            else
+              emitter.addu(T0, r_ptr0, r_idx)
+            end
           end
 
           if is_store
-            load_vreg((base + 2).to_u8, T2, emitter)
+            r_val = load_vreg_src((base + 2).to_u8, emitter, pin: r_base)
             case shift
-            when 0 then emitter.sb(T2, imm_off, T0)
-            when 1 then emitter.sh(T2, imm_off, T0)
-            else        emitter.sw(T2, imm_off, T0)
+            when 0 then emitter.sb(r_val, imm_off, r_base)
+            when 1 then emitter.sh(r_val, imm_off, r_base)
+            else        emitter.sw(r_val, imm_off, r_base)
             end
-            store_vreg(dst.to_u8, T2, emitter)
+            if r_val == ZERO
+              store_vreg_zero(dst.to_u8, emitter)
+            else
+              emitter.sw(r_val, (dst * 4), FP)
+              @zero_vregs.delete(dst.to_u8)
+              @bb_known_ints.delete(dst.to_u8)
+              3.times { |j| @cached_vregs[j] = -1 if @cached_vregs[j] == dst }
+            end
           else
+            c_dst = prepare_vreg_write_reg(dst.to_u8)
             case shift
-            when 0 then signed ? emitter.lb(V0, imm_off, T0) : emitter.lbu(V0, imm_off, T0)
-            when 1 then signed ? emitter.lh(V0, imm_off, T0) : emitter.lhu(V0, imm_off, T0)
-            else        emitter.lw(V0, imm_off, T0)
+            when 0 then signed ? emitter.lb(c_dst, imm_off, r_base) : emitter.lbu(c_dst, imm_off, r_base)
+            when 1 then signed ? emitter.lh(c_dst, imm_off, r_base) : emitter.lhu(c_dst, imm_off, r_base)
+            else        emitter.lw(c_dst, imm_off, r_base)
             end
-            store_vreg(dst.to_u8, V0, emitter)
+            emitter.sw(c_dst, (dst * 4), FP)
           end
           return
         end

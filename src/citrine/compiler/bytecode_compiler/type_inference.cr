@@ -195,6 +195,19 @@ module Citrine
       end
     end
 
+    private def qualify_scoped_alias_target(alias_key : String, raw_target : String, prog : ParsedProgram) : String
+      return raw_target if raw_target.includes?("::") || !alias_key.includes?("::")
+      ns = alias_key.split("::")[0...-1].join("::")
+      scoped = "#{ns}::#{raw_target}"
+      if @c_records.has_key?(scoped) || prog.c_raw_records.has_key?(scoped) ||
+         prog.type_aliases.has_key?(scoped) || @classes.has_key?(scoped) ||
+         prog.structs.has_key?(scoped) || @enums.has_key?(scoped) || prog.enums.has_key?(scoped)
+        scoped
+      else
+        raw_target
+      end
+    end
+
     private def normalize_type_name(raw : String, alias_depth : Int32 = 0) : String
       s = raw.strip
       s = s[2..-1] if s.starts_with?("::")
@@ -221,14 +234,14 @@ module Citrine
 
       if alias_depth < 4 && !@classes.has_key?(s) && !@modules.has_key?(s)
         if (prog_a = @program) && (aliased = prog_a.type_aliases[s]?)
-          aliased_s = aliased.to_s.strip.gsub(/^::/, "")
+          aliased_s = qualify_scoped_alias_target(s, aliased.to_s.strip.gsub(/^::/, ""), prog_a)
           if aliased_s != s && aliased_s != "Citrine::#{s}" && !aliased_s.includes?(s)
             return normalize_type_name(aliased_s, alias_depth + 1)
           end
         elsif s.ends_with?("?") && (prog_q = @program)
           base_q = s[0...-1].strip
           if !@classes.has_key?(base_q) && !@modules.has_key?(base_q) && (aliased_q = prog_q.type_aliases[base_q]?)
-            aliased_qs = aliased_q.to_s.strip.gsub(/^::/, "")
+            aliased_qs = qualify_scoped_alias_target(base_q, aliased_q.to_s.strip.gsub(/^::/, ""), prog_q)
             if aliased_qs != base_q && aliased_qs != "Citrine::#{base_q}" && !aliased_qs.includes?(base_q)
               nt_q = normalize_type_name(aliased_qs, alias_depth + 1)
               return nt_q.ends_with?("?") ? nt_q : "#{nt_q}?"
@@ -281,11 +294,15 @@ module Citrine
         "FileStream"
       when "Char"
         "Char"
-      when "Int", "Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64",
+      when "UInt32", "UInt64",
+           "LibC::UInt", "LibC::ULong", "LibC::ULongLong",
+           "LibC::SizeT", "LibC::UIntPtrT"
+        "UInt32"
+      when "Int", "Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16",
            "Int32 | UInt32", "UInt32 | Int32",
            "LibC::Char", "LibC::SChar", "LibC::UChar", "LibC::Short", "LibC::UShort",
-           "LibC::Int", "LibC::UInt", "LibC::Long", "LibC::ULong", "LibC::LongLong", "LibC::ULongLong",
-           "LibC::SizeT", "LibC::SSizeT", "LibC::PtrDiffT", "LibC::IntPtrT", "LibC::UIntPtrT"
+           "LibC::Int", "LibC::Long", "LibC::LongLong",
+           "LibC::SSizeT", "LibC::PtrDiffT", "LibC::IntPtrT"
         "Int32"
       when "Float", "Float32", "Float64", "Float32 | Float64", "Float64 | Float32",
            "LibC::Float", "LibC::Double"
@@ -343,6 +360,12 @@ module Citrine
 
     private def pointer_element_stride(ptr_type : String?) : Int32
       elem = raw_container_elem_type(ptr_type)
+      if elem && elem.starts_with?("StaticArray(") && elem.ends_with?(")")
+        targs = split_top_level_type_args(elem[12...-1])
+        inner_t = targs[0]? || "UInt8"
+        inner_cnt = (targs[1]?.try(&.to_i32?) || 1).clamp(1, 1_048_576)
+        return pointer_element_stride("Pointer(#{inner_t})") * inner_cnt
+      end
       case elem
       when "UInt8", "Int8", "Bool", "LibC::Char", "LibC::UChar", "LibC::SChar" then 1
       when "UInt16", "Int16", "LibC::Short", "LibC::UShort"                    then 2
@@ -373,11 +396,43 @@ module Citrine
       clean == "Int32?" || clean == "Int32 | Nil" || clean == "Nil | Int32"
     end
 
+    private def is_unsigned_int_type?(t : String?) : Bool
+      return false unless t
+      clean = strip_nilable_type(t)
+      clean == "UInt32" || clean == "UInt64"
+    end
+
+    private def c_record_is_pointer_free?(rec : CAbiRecordLayout, depth : Int32 = 0) : Bool
+      return false if depth > 6
+      rec.fields.all? do |f|
+        if f.prim_kind == CAbiPrimKind::Pointer || f.type_name.starts_with?("Pointer(") || f.type_name.ends_with?("*")
+          false
+        elsif f.is_inline_array
+          !(f.array_elem_type.starts_with?("Pointer(") || f.array_elem_type.ends_with?("*")) &&
+            (resolve_c_record(f.array_elem_type).try { |nr| c_record_is_pointer_free?(nr, depth + 1) } != false)
+        elsif f.is_nested_record
+          if nr = resolve_c_record(f.nested_record_name)
+            c_record_is_pointer_free?(nr, depth + 1)
+          else
+            false
+          end
+        else
+          true
+        end
+      end
+    end
+
+    private def c_record_malloc_op(rec : CAbiRecordLayout?) : NativeId
+      (rec && c_record_is_pointer_free?(rec)) ? NativeId::PointerMallocAtomic : NativeId::PointerMallocBytes
+    end
+
     private def pointer_is_atomic?(ptr_type : String?) : Bool
       elem = raw_container_elem_type(ptr_type)
       return false unless elem
-      return true if ["Void", "UInt8", "Int8", "UInt16", "Int16", "Int32", "UInt32", "Int64", "UInt64", "Int", "Float32", "Float64", "Float", "Bool"].includes?(elem)
-      return true if elem.starts_with?("Pointer(") || elem.ends_with?("*") || !resolve_c_record(elem).nil?
+      return true if ["UInt8", "Int8", "UInt16", "Int16", "Int32", "UInt32", "Int64", "UInt64", "Int", "Float32", "Float64", "Float", "Bool"].includes?(elem)
+      if rec = resolve_c_record(elem)
+        return c_record_is_pointer_free?(rec)
+      end
       false
     end
 
@@ -526,14 +581,7 @@ module Citrine
       nil
     end
 
-    private def user_type_defines_method?(recv_node : Crystal::ASTNode?, method_name : String, depth : Int32 = 0) : Bool
-      rt = if recv_node
-             infer_expr_type(recv_node, depth + 1)
-           elsif cls = @current_class
-             cls.name
-           else
-             nil
-           end
+    private def user_type_name_defines_method?(rt : String?, method_name : String) : Bool
       return false unless rt
       clean = rt.split("(").first.strip
       clean = clean[2..-1] if clean.starts_with?("::")
@@ -561,8 +609,19 @@ module Citrine
       false
     end
 
+    private def user_type_defines_method?(recv_node : Crystal::ASTNode?, method_name : String, depth : Int32 = 0) : Bool
+      rt = if recv_node
+             infer_expr_type(recv_node, depth + 1)
+           elsif cls = @current_class
+             cls.name
+           else
+             nil
+           end
+      user_type_name_defines_method?(rt, method_name)
+    end
+
     private def infer_expr_type(node : Crystal::ASTNode?, depth : Int32 = 0) : String?
-      return nil if node.nil? || depth > 8
+      return nil if node.nil? || depth > 28
 
       case node
       when Crystal::NilLiteral, Crystal::Nop
@@ -576,8 +635,10 @@ module Citrine
       when Crystal::RegexLiteral
         "Regex"
       when Crystal::NumberLiteral
-        if node.kind == :f32 || node.kind == :f64 || node.value.includes?(".")
+        if node.kind.f32? || node.kind.f64? || node.value.includes?(".")
           "Float32"
+        elsif node.kind.u32? || node.kind.u64?
+          "UInt32"
         else
           "Int32"
         end
@@ -630,6 +691,10 @@ module Citrine
         if node.names.size >= 2
           ename = node.names[0...-1].join("::")
           return ename if @enums.has_key?(ename)
+          norm_ename = normalize_type_name(ename)
+          return norm_ename if @enums.has_key?(norm_ename)
+          short_ename = ename.split("::").last
+          return short_ename if @enums.has_key?(short_ename)
         end
         nil
       when Crystal::ArrayLiteral
@@ -698,6 +763,14 @@ module Citrine
         ret_t = pdef.return_type ? normalize_type_name(pdef.return_type.to_s) : (infer_expr_type(pdef.body, depth + 1) || "Object")
         "Proc(#{(arg_ts + [ret_t]).join(", ")})"
       when Crystal::ProcPointer
+        if recv = node.obj
+          recv_s = recv.to_s.strip.gsub(/^::/, "")
+          if imp = (@c_import_map["#{recv_s}.#{node.name}"]? || (@current_namespace ? @c_import_map["#{@current_namespace}::#{recv_s}.#{node.name}"]? : nil))
+            p_norm = imp.param_types.map { |pt| normalize_type_name(pt) }
+            r_norm = normalize_type_name(imp.return_type)
+            return "Proc(#{(p_norm + [r_norm]).join(", ")})"
+          end
+        end
         "Proc"
       when Crystal::UninitializedVar
         resolved_c = resolve_c_type_string(node.declared_type, @current_namespace || "", @program)
@@ -726,7 +799,7 @@ module Citrine
       when Crystal::ExceptionHandler
         infer_expr_type(node.else || node.body, depth + 1)
       when Crystal::Expressions
-        infer_expr_type(node.expressions.last?, depth + 1)
+        infer_expr_type(node.expressions.last?, node.expressions.size == 1 ? depth : depth + 1)
       when Crystal::Assign
         infer_expr_type(node.value, depth + 1)
       when Crystal::Cast
@@ -834,14 +907,17 @@ module Citrine
         end
       end
 
+      cached_obj_t : String? = node.obj ? infer_expr_type(node.obj, depth) : nil
+      eff_recv_t : String? = node.obj ? cached_obj_t : @current_class.try(&.name)
+
       if node.obj
         if (node.name == "pointer" || node.name == "closure_data") && node.args.empty?
           return "Pointer(Void)"
-        elsif node.name == "null?" && node.args.empty? && !user_type_defines_method?(node.obj, "null?", depth)
+        elsif node.name == "null?" && node.args.empty? && !user_type_name_defines_method?(cached_obj_t, "null?")
           return "Bool"
         end
 
-        c_recv_t = infer_expr_type(node.obj, depth + 1)
+        c_recv_t = cached_obj_t
         c_rec = resolve_c_record(c_recv_t)
         if node.name == "to_unsafe" && node.args.empty? && c_rec
           return "Pointer(#{c_rec.full_name})"
@@ -850,7 +926,8 @@ module Citrine
           fname = node.name.ends_with?("=") ? node.name[0...-1] : node.name
           if fld = c_rec.field_map[fname]?
             if fld.is_inline_array
-              return "Pointer(#{fld.array_elem_type})"
+              qual_elem = resolve_c_type_name_str(fld.array_elem_type, c_rec.lib_name, @program)
+              return "Pointer(#{qual_elem})"
             elsif fld.is_nested_record
               return fld.nested_record_name
             else
@@ -893,9 +970,9 @@ module Citrine
         return @classes.has_key?("Citrine::Font") ? "Citrine::Font" : "Font"
       elsif obj_s == "Texture" || obj_s == "Citrine::Texture"
         case node.name
-        when "load", "create_rgba32"                              then return "Texture"
+        when "load", "create_rgba32", "create_psmt8"              then return "Texture"
         when "vram_free_blocks", "tbp0", "cbp", "width", "height" then return "Int32"
-        when "valid?"                                             then return "Bool"
+        when "valid?", "update_raw"                               then return "Bool"
         end
       elsif (obj_s.empty? || obj_s == "Citrine") && ["rtc_seed", "cpu_cycles", "cdvd_seek_entropy"].includes?(node.name)
         return "UInt32"
@@ -914,7 +991,7 @@ module Citrine
       elsif node.name == "bounds" && node.args.empty? && (@classes.has_key?("BoundingBox") || @classes.has_key?("Citrine::BoundingBox"))
         return @classes.has_key?("Citrine::BoundingBox") ? "Citrine::BoundingBox" : "BoundingBox"
       elsif (node.name == "scale_uvs!" || node.name == "translate!") && node.obj
-        return infer_expr_type(node.obj, depth)
+        return cached_obj_t
       elsif (obj_s == "Sound" || obj_s == "Citrine::Sound" || obj_s == "Audio::Sound" || obj_s == "Citrine::Audio::Sound") && node.name == "load"
         return @classes.has_key?("Citrine::Audio::Sound") ? "Citrine::Audio::Sound" : "Sound"
       elsif obj_s == "Assets" || obj_s == "Citrine::Assets"
@@ -995,10 +1072,10 @@ module Citrine
       end
 
       if node.obj
-        sock_t = infer_expr_type(node.obj, depth)
+        sock_t = cached_obj_t
         if sock_t == "Random" || sock_t == "Citrine::Random"
           if node.name == "rand"
-            return node.args.size == 1 && !is_float_type?(infer_expr_type(node.args[0], depth)) ? "Int32" : "Float32"
+            return node.args.size == 1 && !is_float_type?(infer_expr_type(node.args[0], depth + 1)) ? "Int32" : "Float32"
           end
         end
         if sock_t == "UDPSocket" || sock_t == "UdpSocket" || sock_t == "Net::UdpSocket" || sock_t == "Citrine::Net::UdpSocket"
@@ -1020,14 +1097,22 @@ module Citrine
         if obj_s == "String" || obj_s == "::String"
           return "String"
         end
+      when "not_nil!"
+        if node.obj && !user_type_name_defines_method?(eff_recv_t, node.name)
+          return strip_nilable_type(cached_obj_t)
+        end
+      when "itself", "tap"
+        if node.obj && !user_type_name_defines_method?(eff_recv_t, node.name)
+          return cached_obj_t
+        end
       when "dup", "clone"
-        if node.obj && !user_type_defines_method?(node.obj, node.name, depth)
-          return infer_expr_type(node.obj, depth)
+        if node.obj && !user_type_name_defines_method?(eff_recv_t, node.name)
+          return cached_obj_t
         end
       when "to_s", "strip", "downcase", "upcase", "chomp", "replace", "gsub", "sub", "join", "sprintf", "read_string"
         return "String"
       when "inspect"
-        if infer_expr_type(node.obj, depth + 1).try(&.starts_with?("Array")) == true
+        if cached_obj_t.try(&.starts_with?("Array")) == true
           return "String"
         end
       when "chr"
@@ -1035,58 +1120,68 @@ module Citrine
       when "split"
         return "Array(String)"
       when "read_f32"
-        return "Float32" unless user_type_defines_method?(node.obj, node.name, depth)
+        return "Float32" unless user_type_name_defines_method?(eff_recv_t, node.name)
       when "read_u8", "read_byte", "read_u16", "read_i16", "read_i32", "read_u32", "read_u16_be", "read_i32_be", "read_slice", "tell", "seek"
-        return "Int32" unless user_type_defines_method?(node.obj, node.name, depth)
+        return "Int32" unless user_type_name_defines_method?(eff_recv_t, node.name)
       when "eof?", "closed?"
-        return "Bool" unless user_type_defines_method?(node.obj, node.name, depth)
+        return "Bool" unless user_type_name_defines_method?(eff_recv_t, node.name)
       when "keys"
-        unless user_type_defines_method?(node.obj, node.name, depth)
-          if kv = hash_key_val_types(infer_expr_type(node.obj, depth))
+        unless user_type_name_defines_method?(eff_recv_t, node.name)
+          if kv = hash_key_val_types(cached_obj_t)
             return "Array(#{kv[0]})"
           end
           return "Array(String)"
         end
       when "values"
-        unless user_type_defines_method?(node.obj, node.name, depth)
-          if kv = hash_key_val_types(infer_expr_type(node.obj, depth))
+        unless user_type_name_defines_method?(eff_recv_t, node.name)
+          if kv = hash_key_val_types(cached_obj_t)
             return "Array(#{kv[1]})"
           end
           return "Array"
         end
       when "to_a", "compact", "reverse!"
-        unless user_type_defines_method?(node.obj, node.name, depth)
-          rt = infer_expr_type(node.obj, depth)
+        unless user_type_name_defines_method?(eff_recv_t, node.name)
+          rt = cached_obj_t
           if rt && rt.starts_with?("Range")
             return "Array(#{unwrap_element_type(rt) || "Int32"})"
           end
           return rt || "Array"
         end
       when "sort!"
-        return infer_expr_type(node.obj, depth) || "Array" unless user_type_defines_method?(node.obj, node.name, depth)
+        return cached_obj_t || "Array" unless user_type_name_defines_method?(eff_recv_t, node.name)
       when "round", "floor", "ceil", "trunc"
-        unless user_type_defines_method?(node.obj, node.name, depth)
-          rt = infer_expr_type(node.obj, depth)
+        unless user_type_name_defines_method?(eff_recv_t, node.name)
+          rt = cached_obj_t
           return is_float_type?(rt) ? "Float32" : "Int32"
         end
       when "to_f", "to_f32", "to_f64", "get_delta_time", "get_analog", "analog_x", "analog_y", "left_stick_x", "left_stick_y", "right_stick_x", "right_stick_y"
-        return "Float32" unless user_type_defines_method?(node.obj, node.name, depth)
+        return "Float32" unless user_type_name_defines_method?(eff_recv_t, node.name)
       when "player", "pad"
-        return "Controller" unless user_type_defines_method?(node.obj, node.name, depth)
+        return "Controller" unless user_type_name_defines_method?(eff_recv_t, node.name)
       when "index", "=~"
-        return "Int32?" unless user_type_defines_method?(node.obj, node.name, depth)
+        return "Int32?" unless user_type_name_defines_method?(eff_recv_t, node.name)
       when "length"
-        return "Float32" if infer_expr_type(node.obj, depth) == "Vector2"
-        return "Int32" unless user_type_defines_method?(node.obj, node.name, depth)
-      when "to_i", "to_i!", "to_i8", "to_i8!", "to_i16", "to_i16!", "to_i32", "to_i32!", "to_i64", "to_i64!", "to_u8", "to_u8!", "to_u16", "to_u16!", "to_u32", "to_u32!", "to_u64", "to_u64!", "ord", "byte_at", "bytesize", "size", "count", "capacity", "arity", "pos", "address", "heap_size", "free_bytes", "unmapped_bytes", "total_bytes", "<=>", "sign",
+        return "Float32" if cached_obj_t == "Vector2"
+        return "Int32" unless user_type_name_defines_method?(eff_recv_t, node.name)
+      when "to_slice"
+        return "Slice(UInt8)" unless user_type_name_defines_method?(eff_recv_t, node.name)
+      when "memcmp"
+        return "Int32" unless user_type_name_defines_method?(eff_recv_t, node.name)
+      when "to_u32", "to_u32!", "to_u64", "to_u64!", "address"
+        return "UInt32" unless user_type_name_defines_method?(eff_recv_t, node.name)
+      when "tdiv", "remainder"
+        unless user_type_name_defines_method?(eff_recv_t, node.name)
+          return is_unsigned_int_type?(cached_obj_t) ? "UInt32" : "Int32"
+        end
+      when "to_i", "to_i!", "to_i8", "to_i8!", "to_i16", "to_i16!", "to_i32", "to_i32!", "to_i64", "to_i64!", "to_u8", "to_u8!", "to_u16", "to_u16!", "ord", "byte_at", "bytesize", "size", "count", "capacity", "arity", "pos", "heap_size", "free_bytes", "unmapped_bytes", "total_bytes", "<=>", "sign",
            "texture_width", "texture_height", "vram_free_blocks", "vram_free_kb"
-        return "Int32" unless user_type_defines_method?(node.obj, node.name, depth)
+        return "Int32" unless user_type_name_defines_method?(eff_recv_t, node.name)
       when "arena", "make_vm_context", "vm_context"
         if (obj_s.empty? || obj_s == "Citrine") && (blk = node.block)
           return infer_expr_type(blk.body, depth + 1)
         end
       when "call"
-        rt = infer_expr_type(node.obj, depth)
+        rt = cached_obj_t
         if rt && (md = rt.match(/\AProc\((.+)\)\z/))
           parts = split_top_level_type_args(md[1])
           return normalize_type_name(parts.last) unless parts.empty?
@@ -1097,11 +1192,11 @@ module Citrine
         return nil
       when "stats"
         return "GC::Stats" if obj_s == "GC" || obj_s.ends_with?("::GC")
-        return "Int32" unless user_type_defines_method?(node.obj, node.name, depth)
+        return "Int32" unless user_type_name_defines_method?(eff_recv_t, node.name)
       when "==", "!=", "<", "<=", ">", ">=", "==="
-        return "Bool" unless user_type_defines_method?(node.obj, node.name, depth)
+        return "Bool" unless user_type_name_defines_method?(eff_recv_t, node.name)
       when "!", "nil?", "empty?", "includes?", "has_key?", "any?", "all?", "none?", "excludes_end?", "even?", "odd?", "zero?", "positive?", "negative?", "ascii_number?", "ascii_letter?", "ascii_whitespace?", "starts_with?", "ends_with?", "matches?", "button_down?", "button_pressed?", "button_released?", "is_pressed?", "is_down?", "is_released?", "window_open?", "window_should_close?", "texture_valid?", "overlay_loaded?"
-        return "Bool" unless user_type_defines_method?(node.obj, node.name, depth)
+        return "Bool" unless user_type_name_defines_method?(eff_recv_t, node.name)
       when "sin", "cos", "tan", "sqrt", "atan2", "hypot",
            "get_frame_time", "delta_time", "sound_duration"
         return "Float32"
@@ -1117,31 +1212,31 @@ module Citrine
         if obj_s == "Color" || obj_s == "Citrine::Color"
           return "Color"
         end
-        rt_c = infer_expr_type(node.obj, depth)
+        rt_c = cached_obj_t
         return "Color" if rt_c == "Color" || rt_c == "Citrine::Color"
       when "zero", "one"
         if obj_s == "Vector2" || obj_s == "Citrine::Vector2"
           return "Vector2"
         end
       when "**"
-        lt = infer_expr_type(node.obj, depth)
-        rt = infer_expr_type(node.args.first?, depth)
+        lt = cached_obj_t
+        rt = infer_expr_type(node.args.first?, depth + 1)
         return (is_float_type?(lt) || is_float_type?(rt)) ? "Float32" : "Int32"
       when "abs", "clamp"
-        return infer_expr_type(node.obj, depth)
+        return cached_obj_t
       when "min", "max"
         if obj_s == "Math" || obj_s.ends_with?("::Math")
-          lt = infer_expr_type(node.args[0]?, depth)
-          rt = infer_expr_type(node.args[1]?, depth)
+          lt = infer_expr_type(node.args[0]?, depth + 1)
+          rt = infer_expr_type(node.args[1]?, depth + 1)
           return (is_float_type?(lt) || is_float_type?(rt)) ? "Float32" : (lt || rt || "Int32")
         end
-        ot = infer_expr_type(node.obj, depth)
+        ot = cached_obj_t
         if ot == "BoundingBox" || ot == "Citrine::BoundingBox"
           return @classes.has_key?("Citrine::Vector3") ? "Citrine::Vector3" : "Vector3"
         end
         return unwrap_element_type(ot) || "Int32"
       when "sum"
-        return unwrap_element_type(infer_expr_type(node.obj, depth)) || "Int32"
+        return unwrap_element_type(cached_obj_t) || "Int32"
       when "new"
         if obj_s == "Bytes" || obj_s == "Slice(UInt8)"
           return "Slice(UInt8)"
@@ -1197,9 +1292,9 @@ module Citrine
         end
         return nil
       when "[]", "[]?", "first", "last", "sample", "pop", "delete", "delete_at", "find", "begin", "end", "fetch", "receive", "try_receive", "value"
-        recv_t = infer_expr_type(node.obj, depth)
+        recv_t = cached_obj_t
         if recv_t == "String" && (node.name == "[]" || node.name == "[]?")
-          if node.args.size == 2 || node.args.first?.is_a?(Crystal::RangeLiteral) || infer_expr_type(node.args.first?, depth).try(&.starts_with?("Range"))
+          if node.args.size == 2 || node.args.first?.is_a?(Crystal::RangeLiteral) || infer_expr_type(node.args.first?, depth + 1).try(&.starts_with?("Range"))
             return "String"
           end
           return node.name == "[]?" ? "Char?" : "Char"
@@ -1224,6 +1319,12 @@ module Citrine
             end
           end
         end
+        if raw_elem = raw_container_elem_type(recv_t)
+          if recv_t && recv_t.starts_with?("Pointer(") && raw_elem.starts_with?("StaticArray(") && raw_elem.ends_with?(")")
+            targs = split_top_level_type_args(raw_elem[12...-1])
+            return "Pointer(#{targs[0]? || "UInt8"})"
+          end
+        end
         if elem_t = unwrap_element_type(recv_t)
           if (node.name == "[]?" && recv_t && (recv_t.starts_with?("Array") || recv_t.starts_with?("Hash") || recv_t.starts_with?("Slice"))) ||
              (node.name == "try_receive" && recv_t && recv_t.starts_with?("Channel"))
@@ -1232,15 +1333,18 @@ module Citrine
           return elem_t
         end
       when "to_unsafe"
-        unless user_type_defines_method?(node.obj, node.name, depth)
-          recv_t = infer_expr_type(node.obj, depth)
+        unless user_type_name_defines_method?(eff_recv_t, node.name)
+          recv_t = cached_obj_t
+          if is_bool_type?(recv_t) || (recv_t && is_enum_type_name?(recv_t))
+            return "Int32"
+          end
           if raw_e = raw_container_elem_type(recv_t)
             return "Pointer(#{raw_e})"
           end
           return "Pointer(UInt8)"
         end
       when "map"
-        unless user_type_defines_method?(node.obj, node.name)
+        unless user_type_name_defines_method?(eff_recv_t, node.name)
           if blk = node.block
             if mapped_t = infer_expr_type(blk.body, depth + 1)
               return "Array(#{mapped_t})"
@@ -1252,72 +1356,86 @@ module Citrine
               return "Array(#{normalize_type_name(parts.last)})" unless parts.empty?
             end
           end
-          rt = infer_expr_type(node.obj, depth)
+          rt = cached_obj_t
           if rt && rt.starts_with?("Range")
             return "Array(#{unwrap_element_type(rt) || "Int32"})"
           end
           return rt || "Array"
         end
       when "select", "find_all", "reject", "select!", "reject!"
-        unless user_type_defines_method?(node.obj, node.name)
-          rt = infer_expr_type(node.obj, depth)
+        unless user_type_name_defines_method?(eff_recv_t, node.name)
+          rt = cached_obj_t
           if rt && rt.starts_with?("Range")
             return "Array(#{unwrap_element_type(rt) || "Int32"})"
           end
           return rt || "Array"
         end
       when "+", "-", "*", "/"
-        unless user_type_defines_method?(node.obj, node.name, depth)
+        unless user_type_name_defines_method?(eff_recv_t, node.name)
           if node.args.empty?
-            return infer_expr_type(node.obj, depth)
+            ut = cached_obj_t
+            if node.name == "-"
+              return (is_float_type?(ut) || ut == "Vector2") ? ut : "Int32"
+            end
+            return ut
           end
-          lt = infer_expr_type(node.obj, depth)
-          rt = infer_expr_type(node.args.first?, depth)
+          lt = cached_obj_t
+          rt = infer_expr_type(node.args.first?, depth + 1)
           if lt == "Vector2"
             return "Vector2"
           end
           if node.name == "+" && (is_string_type?(lt) || is_string_type?(rt))
             return "String"
           end
+          if node.name == "-" && lt.try(&.starts_with?("Pointer")) == true && rt.try(&.starts_with?("Pointer")) == true
+            return "Int32"
+          end
           if is_float_type?(lt) || is_float_type?(rt)
             return "Float32"
+          end
+          if is_unsigned_int_type?(lt)
+            return "UInt32"
           end
           return lt || rt || "Int32"
         end
       when "~"
-        unless user_type_defines_method?(node.obj, node.name, depth)
-          lt = infer_expr_type(node.obj, depth)
-          return lt if lt && @enums.has_key?(lt)
+        unless user_type_name_defines_method?(eff_recv_t, node.name)
+          lt = cached_obj_t
+          return lt if lt && (@enums.has_key?(lt) || is_unsigned_int_type?(lt))
           return "Int32"
         end
       when "//", "%"
-        unless user_type_defines_method?(node.obj, node.name)
-          lt = infer_expr_type(node.obj, depth)
-          rt = infer_expr_type(node.args.first?, depth)
+        unless user_type_name_defines_method?(eff_recv_t, node.name)
+          lt = cached_obj_t
+          rt = infer_expr_type(node.args.first?, depth + 1)
           if is_float_type?(lt) || is_float_type?(rt)
             return "Float32"
           end
-          return "Int32"
+          return is_unsigned_int_type?(lt) ? "UInt32" : "Int32"
         end
       when "&", "|", "^", "<<", ">>", "&+", "&-", "&*"
-        unless user_type_defines_method?(node.obj, node.name)
+        unless user_type_name_defines_method?(eff_recv_t, node.name)
+          lt = cached_obj_t
           if node.name == "<<"
-            lt = infer_expr_type(node.obj, depth)
             return lt if lt && (lt.starts_with?("Array") || lt.includes?("IO"))
+            return is_unsigned_int_type?(lt) ? "UInt32" : "Int32"
+          elsif node.name == ">>"
+            return is_unsigned_int_type?(lt) ? "UInt32" : "Int32"
           elsif node.name == "&" || node.name == "|" || node.name == "^"
-            lt = infer_expr_type(node.obj, depth)
-            rt = infer_expr_type(node.args.first?, depth)
+            rt = infer_expr_type(node.args.first?, depth + 1)
             return lt if lt && lt == rt && @enums.has_key?(lt)
+            return (is_unsigned_int_type?(lt) || is_unsigned_int_type?(rt)) ? "UInt32" : "Int32"
           end
-          return "Int32"
+          rt = infer_expr_type(node.args.first?, depth + 1)
+          return (is_unsigned_int_type?(lt) || is_unsigned_int_type?(rt)) ? "UInt32" : "Int32"
         end
       end
 
       # User class / module method lookup (explicit receiver, implicit `self`, OR `super` inside a subclass!)
       is_super_call = node.obj.nil? && node.name == "super" && !@current_class.nil? && !@current_method_name.nil?
       lookup_method_name = is_super_call ? @current_method_name.not_nil! : node.name
-      recv_t = if recv = node.obj
-                 infer_expr_type(recv, depth)
+      recv_t = if node.obj
+                 cached_obj_t
                elsif is_super_call
                  @current_class.not_nil!.superclass_name
                elsif cls = @current_class
@@ -1359,7 +1477,7 @@ module Citrine
                 rt_fas = normalize_type_name(rt_fa.to_s)
                 return resolve_class_info(rt_fas).try(&.name) || rt_fas
               end
-              return infer_expr_type(fa_def.body, depth + 1)
+              return infer_expr_type(fa_def.body, depth + 6)
             end
             if mrt = cls_info.method_return_types[lookup_method_name]?
               return normalize_type_name(mrt)
@@ -1372,13 +1490,13 @@ module Citrine
                 rt_s = normalize_type_name(rt.to_s)
                 return resolve_class_info(rt_s).try(&.name) || rt_s
               end
-              return infer_expr_type(m_def.body, depth + 1)
+              return infer_expr_type(m_def.body, depth + 6)
             end
             if mm_inf = cls_info.method_missing_macro
               old_c_inf = @current_class
               @current_class = cls_info
               exp_mm_inf = MacroExpander.expand_method_missing_ast(mm_inf, node, @filename)
-              mm_rt = infer_expr_type(exp_mm_inf, depth + 1)
+              mm_rt = infer_expr_type(exp_mm_inf, depth + 6)
               @current_class = old_c_inf
               return mm_rt if mm_rt
             end
@@ -1397,7 +1515,7 @@ module Citrine
               ert_s = normalize_type_name(ert.to_s)
               return resolve_class_info(ert_s).try(&.name) || ert_s
             end
-            return infer_expr_type(edef_m.body, depth + 1)
+            return infer_expr_type(edef_m.body, depth + 6)
           end
         end
       end
@@ -1409,7 +1527,7 @@ module Citrine
           rt_fs = normalize_type_name(rt_f.to_s)
           return resolve_class_info(rt_fs).try(&.name) || rt_fs
         end
-        return infer_expr_type(fa_fdef.body, depth + 1)
+        return infer_expr_type(fa_fdef.body, depth + 6)
       end
       def_node = @program_defs[cand_fn]?
       if def_node.nil? && !obj_s.empty?
@@ -1446,10 +1564,17 @@ module Citrine
           rt_s = normalize_type_name(rt.to_s)
           return resolve_class_info(rt_s).try(&.name) || rt_s
         end
-        return infer_expr_type(def_node.body, depth)
+        if !obj_s.empty? && @modules.has_key?(obj_s)
+          old_ns_inf = @current_namespace
+          @current_namespace = obj_s
+          inf_mod_ret = infer_expr_type(def_node.body, depth + 6)
+          @current_namespace = old_ns_inf
+          return inf_mod_ret
+        end
+        return infer_expr_type(def_node.body, depth + 6)
       elsif !obj_s.empty? && (mm_mod_inf = @modules[obj_s]?.try(&.method_missing_macro))
         exp_m_inf = MacroExpander.expand_method_missing_ast(mm_mod_inf, node, @filename)
-        return infer_expr_type(exp_m_inf, depth + 1)
+        return infer_expr_type(exp_m_inf, depth + 6)
       end
 
       nil

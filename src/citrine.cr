@@ -22,6 +22,7 @@ require "./citrine/cli/mem_dump_command"
 require "./citrine/cli/profile_command"
 require "./citrine/cli/inspect_command"
 require "./citrine/cli/editor_command"
+require "./citrine/cli/docs_command"
 require "./citrine/docs"
 
 # The `Citrine` module is the primary namespace and entry point for the Citrine PlayStation 2 toolkit.
@@ -103,7 +104,8 @@ module Citrine
       citrine <command> [options] [arguments]
 
     Commands:
-      editor [dir] [--port 7900]        Launch Citrine Web Studio & Docs Viewer locally in browser
+      editor [dir] [--port 7900]        Launch Citrine Web Studio & Docs Viewer locally in browser (--clibs)
+      docs [dir] [-o docs] [--clibs]    Generate HTML/JSON/Markdown project docs (--clibs includes project lib/fun)
       ui, tui                           Launch interactive Opal Terminal Dashboard
       compile <file.cr> [-o <out.cbc>]  Compile Crystal game code to Citrine Bytecode
       iso <file.cr | file.cbc> [-o iso] Package bytecode into bootable PS2 ISO9660 disc (--map, --loose)
@@ -144,6 +146,8 @@ module Citrine
     case cmd
     when "editor", "studio", "web"
       CLI::EditorCommand.run(args[1..])
+    when "docs", "doc"
+      CLI::DocsCommand.run(args[1..])
     when "ui", "tui"
       CLI::TuiDashboard.run
     when "compile"

@@ -1056,8 +1056,21 @@ const emulatorCtrl = new EmulatorStudioController(el.panelPlay, {
 
 const docsCtrl = new DocsViewerController(el.panelDocs, {
   getFocusIconClass: () => getRightFocusIconClass(),
-  extractGameDocs: async () => {
+  extractGameDocs: async (opts) => {
     if (!state.studioReady || !state.project) return null;
+    const includeClibs = Boolean(opts && opts.includeClibs);
+    if (state.project.localDiskMounted) {
+      try {
+        const resp = await fetch(`./api/local-project/docs?clibs=${includeClibs ? '1' : '0'}`, {
+          cache: 'no-store',
+          credentials: 'same-origin',
+        });
+        if (resp.ok) {
+          const localBundle = await resp.json();
+          if (localBundle && localBundle.ok) return localBundle;
+        }
+      } catch (_) {}
+    }
     const codeOnlyMap = {};
     for (const k of listSourceCodeFiles()) {
       codeOnlyMap[k] = state.project.textFiles[k];
@@ -1067,6 +1080,7 @@ const docsCtrl = new DocsViewerController(el.panelDocs, {
       clean: true,
       projectName: state.project.name,
       entry: state.project.entry || 'main.cr',
+      includeClibs,
     });
   },
   jumpToSource: async (relFile, lineNumber) => {
@@ -3587,6 +3601,9 @@ async function bootStudioUi() {
               size: b.size,
               url: `./api/local-project/file?path=${encodeURIComponent(b.path)}`,
             };
+          }
+          if (lp.includeClibs) {
+            docsCtrl.setIncludeClibs(true, false);
           }
           await activateProject({
             id: lp.id || 'local_project',

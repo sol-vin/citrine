@@ -258,7 +258,7 @@ module Citrine
     private def compile_scalar_literal_node(node : Crystal::ASTNode, allocator : RegisterAllocator, instructions : Array(Instruction)) : UInt8
       case node
       when Crystal::NumberLiteral
-        if node.kind == :i32 || node.kind == :i64 || node.kind == :u32 || node.kind == :u64 || !node.value.includes?(".")
+        if !(node.kind.f32? || node.kind.f64? || node.value.includes?("."))
           clean_str = node.value.gsub("_", "")
           is_unsigned_overflow = false
           v64 = if clean_str.starts_with?("0x") || clean_str.starts_with?("0X")

@@ -126,7 +126,7 @@ module Citrine
                      (obj.is_a?(Crystal::Call) && (obj.name == "malloc" || obj.name == "malloc_atomic")) ||
                      obj.is_a?(Crystal::PointerOf)
         if !is_pointer
-          if recv_t && @enums.has_key?(recv_t)
+          if recv_t && (@enums.has_key?(recv_t) || @enums.has_key?(normalize_type_name(recv_t)) || is_enum_type_name?(recv_t))
             obj_reg = compile_node(obj, allocator, instructions, fn)
             instructions << Instruction.encode_abc(Opcode::Move, dest, obj_reg, 0_u8)
             allocator.free_temp(obj_reg)
@@ -138,6 +138,13 @@ module Citrine
         if c_rec = resolve_c_record(raw_container_elem_type(recv_t))
           ptr_reg = compile_node(obj, allocator, instructions, fn)
           emit_c_record_copy(c_rec, ptr_reg, allocator, instructions, dest)
+          allocator.free_temp(ptr_reg)
+          return dest
+        end
+
+        if (raw_elem = raw_container_elem_type(recv_t)) && raw_elem.starts_with?("StaticArray(") && raw_elem.ends_with?(")")
+          ptr_reg = compile_node(obj, allocator, instructions, fn)
+          instructions << Instruction.encode_abc(Opcode::Move, dest, ptr_reg, 0_u8)
           allocator.free_temp(ptr_reg)
           return dest
         end
@@ -165,6 +172,15 @@ module Citrine
           ptr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
           val_reg = compile_node(node.args[0], allocator, instructions, fn)
           emit_c_bytes_memcpy(ptr_reg, val_reg, c_rec.byte_size, allocator, instructions)
+          instructions << Instruction.encode_abc(Opcode::Move, dest, val_reg, 0_u8)
+          allocator.free_temp(ptr_reg)
+          allocator.free_temp(val_reg)
+          return dest
+        end
+        if (raw_elem = raw_container_elem_type(recv_t)) && raw_elem.starts_with?("StaticArray(") && raw_elem.ends_with?(")")
+          ptr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+          val_reg = compile_node(node.args[0], allocator, instructions, fn)
+          emit_c_bytes_memcpy(ptr_reg, val_reg, pointer_element_stride(recv_t), allocator, instructions)
           instructions << Instruction.encode_abc(Opcode::Move, dest, val_reg, 0_u8)
           allocator.free_temp(ptr_reg)
           allocator.free_temp(val_reg)
@@ -542,7 +558,7 @@ module Citrine
             instructions << Instruction.encode_load_int(r, 16_u16)
             r
           end : compile_node(node.args[0], allocator, instructions, fn)
-          instructions << Instruction.new(Instruction.call_native_raw(dest, sz_reg, NativeId::PointerMallocBytes))
+          instructions << Instruction.new(Instruction.call_native_raw(dest, sz_reg, NativeId::UserPointerMallocBytes))
           allocator.free_temp(sz_reg)
           return dest
         when "malloc_atomic"
@@ -551,7 +567,7 @@ module Citrine
             instructions << Instruction.encode_load_int(r, 16_u16)
             r
           end : compile_node(node.args[0], allocator, instructions, fn)
-          instructions << Instruction.new(Instruction.call_native_raw(dest, sz_reg, NativeId::PointerMallocAtomic))
+          instructions << Instruction.new(Instruction.call_native_raw(dest, sz_reg, NativeId::UserPointerMallocAtomic))
           allocator.free_temp(sz_reg)
           return dest
         when "free"

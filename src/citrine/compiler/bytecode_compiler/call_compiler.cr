@@ -627,7 +627,7 @@ module Citrine
         return dest
       end
 
-      if ["+", "-", "*", "/", "//", "%", "==", "!=", "<", "<=", ">", ">=", "&", "|", "^", "<<", ">>", "&*", "&+", "&-"].includes?(node.name) && node.obj && node.args.size == 1 && !is_collection_push && !user_type_defines_method?(node.obj, node.name)
+      if ["+", "-", "*", "/", "//", "%", "tdiv", "remainder", "==", "!=", "<", "<=", ">", ">=", "&", "|", "^", "<<", ">>", "&*", "&+", "&-"].includes?(node.name) && node.obj && node.args.size == 1 && !is_collection_push && !user_type_defines_method?(node.obj, node.name)
         left_type = recv_inferred
         right_type = infer_expr_type(node.args[0])
         is_string_add = (node.name == "+") && (is_string_type?(left_type) || is_string_type?(right_type))
@@ -725,7 +725,7 @@ module Citrine
           return dest
         end
 
-        if (node.name == "/" || node.name == "//" || node.name == "%") && node.args[0].is_a?(Crystal::NumberLiteral)
+        if (node.name == "/" || node.name == "//" || node.name == "%" || node.name == "tdiv" || node.name == "remainder") && node.args[0].is_a?(Crystal::NumberLiteral)
           num_str = node.args[0].as(Crystal::NumberLiteral).value
           if num_str == "0" || num_str == "0.0" || num_str == "0.0_f32"
             compile_error("Division by zero is undefined", node)
@@ -814,24 +814,49 @@ module Citrine
           return dest
         end
 
+        lhs_unsigned = is_unsigned_int_type?(left_type)
+        cmp_unsigned = lhs_unsigned || is_unsigned_int_type?(right_type) ||
+                       left_type.try(&.starts_with?("Pointer")) == true ||
+                       right_type.try(&.starts_with?("Pointer")) == true
+
+        if cmp_unsigned && ["<", "<=", ">", ">="].includes?(node.name)
+          bias_r = allocator.alloc_temp
+          ul_r = allocator.alloc_temp
+          ur_r = allocator.alloc_temp
+          instructions << Instruction.encode_r_imm(Opcode::LoadImm, LoadImmSubOp::Upper16.value, bias_r, 0x8000_u16)
+          instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::Xor.value, ul_r, left_reg, bias_r)
+          instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::Xor.value, ur_r, right_reg, bias_r)
+          cmp_op = case node.name
+                   when "<"  then CompareSubOp::Lt.value
+                   when "<=" then CompareSubOp::Le.value
+                   when ">"  then CompareSubOp::Gt.value
+                   else           CompareSubOp::Ge.value
+                   end
+          instructions << Instruction.encode_rrr(Opcode::Compare, cmp_op, dest, ul_r, ur_r)
+          [bias_r, ul_r, ur_r, left_reg, right_reg].each { |r| allocator.free_temp(r) }
+          return dest
+        end
+
         op, subop = case node.name
-                    when "+", "&+" then {Opcode::Add, AddSubOp::AddI32.value}
-                    when "-", "&-" then {Opcode::Sub, SubSubOp::SubI32.value}
-                    when "*", "&*" then {Opcode::Mul, MulSubOp::MulLo.value}
-                    when "/", "//" then {Opcode::DivMod, DivModSubOp::DivS32.value}
-                    when "%"       then {Opcode::DivMod, DivModSubOp::ModS32.value}
-                    when "&"       then {Opcode::Bitwise, BitwiseSubOp::And.value}
-                    when "|"       then {Opcode::Bitwise, BitwiseSubOp::Or.value}
-                    when "^"       then {Opcode::Bitwise, BitwiseSubOp::Xor.value}
-                    when "<<"      then {Opcode::Shift, ShiftSubOp::Sll.value}
-                    when ">>"      then {Opcode::Shift, ShiftSubOp::Sra.value}
-                    when "=="      then {Opcode::Compare, CompareSubOp::Eq.value}
-                    when "!="      then {Opcode::Compare, CompareSubOp::Ne.value}
-                    when "<"       then {Opcode::Compare, CompareSubOp::Lt.value}
-                    when "<="      then {Opcode::Compare, CompareSubOp::Le.value}
-                    when ">"       then {Opcode::Compare, CompareSubOp::Gt.value}
-                    when ">="      then {Opcode::Compare, CompareSubOp::Ge.value}
-                    else                {Opcode::Add, AddSubOp::AddI32.value}
+                    when "+", "&+"   then {Opcode::Add, AddSubOp::AddI32.value}
+                    when "-", "&-"   then {Opcode::Sub, SubSubOp::SubI32.value}
+                    when "*", "&*"   then {Opcode::Mul, MulSubOp::MulLo.value}
+                    when "/", "//"   then {Opcode::DivMod, lhs_unsigned ? DivModSubOp::DivU32.value : DivModSubOp::DivS32.value}
+                    when "%"         then {Opcode::DivMod, lhs_unsigned ? DivModSubOp::ModU32.value : DivModSubOp::ModS32.value}
+                    when "tdiv"      then {Opcode::DivMod, lhs_unsigned ? DivModSubOp::DivU32.value : DivModSubOp::TdivS32.value}
+                    when "remainder" then {Opcode::DivMod, lhs_unsigned ? DivModSubOp::ModU32.value : DivModSubOp::TremS32.value}
+                    when "&"         then {Opcode::Bitwise, BitwiseSubOp::And.value}
+                    when "|"         then {Opcode::Bitwise, BitwiseSubOp::Or.value}
+                    when "^"         then {Opcode::Bitwise, BitwiseSubOp::Xor.value}
+                    when "<<"        then {Opcode::Shift, ShiftSubOp::Sll.value}
+                    when ">>"        then {Opcode::Shift, lhs_unsigned ? ShiftSubOp::Srl.value : ShiftSubOp::Sra.value}
+                    when "=="        then {Opcode::Compare, CompareSubOp::Eq.value}
+                    when "!="        then {Opcode::Compare, CompareSubOp::Ne.value}
+                    when "<"         then {Opcode::Compare, CompareSubOp::Lt.value}
+                    when "<="        then {Opcode::Compare, CompareSubOp::Le.value}
+                    when ">"         then {Opcode::Compare, CompareSubOp::Gt.value}
+                    when ">="        then {Opcode::Compare, CompareSubOp::Ge.value}
+                    else                  {Opcode::Add, AddSubOp::AddI32.value}
                     end
         instructions << Instruction.encode_rrr(op, subop, dest, left_reg, right_reg)
         allocator.free_temp(left_reg)
@@ -1274,6 +1299,26 @@ module Citrine
             emit_number_to_int32(dest, obj_reg, allocator, instructions)
           else
             instructions << Instruction.encode_abc(Opcode::Move, dest, obj_reg, 0_u8)
+          end
+          case node.name
+          when "to_u8", "to_u8!"
+            m_r = emit_int32_const_reg(0xFF, allocator, instructions)
+            instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::And.value, dest, dest, m_r)
+            allocator.free_temp(m_r)
+          when "to_u16", "to_u16!"
+            m_r = emit_int32_const_reg(0xFFFF, allocator, instructions)
+            instructions << Instruction.encode_rrr(Opcode::Bitwise, BitwiseSubOp::And.value, dest, dest, m_r)
+            allocator.free_temp(m_r)
+          when "to_i8", "to_i8!"
+            sh_r = emit_int32_const_reg(24, allocator, instructions)
+            instructions << Instruction.encode_rrr(Opcode::Shift, ShiftSubOp::Sll.value, dest, dest, sh_r)
+            instructions << Instruction.encode_rrr(Opcode::Shift, ShiftSubOp::Sra.value, dest, dest, sh_r)
+            allocator.free_temp(sh_r)
+          when "to_i16", "to_i16!"
+            sh_r = emit_int32_const_reg(16, allocator, instructions)
+            instructions << Instruction.encode_rrr(Opcode::Shift, ShiftSubOp::Sll.value, dest, dest, sh_r)
+            instructions << Instruction.encode_rrr(Opcode::Shift, ShiftSubOp::Sra.value, dest, dest, sh_r)
+            allocator.free_temp(sh_r)
           end
         end
         allocator.free_temp(obj_reg)
@@ -2494,7 +2539,7 @@ module Citrine
     ) : UInt8
       if arg.is_a?(Crystal::NumberLiteral)
         clean = arg.value.gsub("_", "")
-        if clean.includes?(".") || arg.kind == :f32 || arg.kind == :f64
+        if clean.includes?(".") || arg.kind.f32? || arg.kind.f64?
           iv = clean.to_f32.to_i32
           return emit_int32_const_reg(iv, allocator, instructions)
         end

@@ -248,9 +248,14 @@ module Citrine
         return dest
       end
 
-      # --- 3. Slice#to_unsafe / Array#to_unsafe ---
+      # --- 3. String#to_unsafe / Slice#to_unsafe / Array#to_unsafe / Pointer#to_unsafe / Bool#to_unsafe / Enum#to_unsafe ---
       if node.name == "to_unsafe" && node.obj && node.args.empty?
         s_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+        if is_string_type?(recv_type) || is_bool_type?(recv_type) || (recv_type && is_enum_type_name?(recv_type)) || recv_type.try(&.starts_with?("Pointer")) == true
+          instructions << Instruction.encode_abc(Opcode::Move, dest, s_reg, 0_u8)
+          allocator.free_temp(s_reg)
+          return dest
+        end
         seq_b = allocator.alloc_contiguous(2)
         instructions << Instruction.encode_abc(Opcode::Move, seq_b, s_reg, 0_u8)
         fld_idx = (recv_type == "Bytes" || recv_type.try(&.starts_with?("Slice")) == true) ? 0_u16 : 2_u16 # 0(slice)=ptr, 8(arr)=data_ptr
@@ -260,6 +265,104 @@ module Citrine
         allocator.free_temp(seq_b)
         allocator.free_temp((seq_b + 1).to_u8)
         return dest
+      end
+
+      # --- 3b. Bulk Pointer & Slice Memory Operations: copy_from, copy_to, fill, clear, memcmp ---
+      if node.obj && (recv_type.try(&.starts_with?("Pointer")) == true || recv_type == "Bytes" || recv_type.try(&.starts_with?("Slice")) == true)
+        is_ptr_recv = recv_type.try(&.starts_with?("Pointer")) == true
+        if (node.name == "copy_from" || node.name == "copy_to") && (node.args.size == 1 || node.args.size == 2)
+          stride = pointer_element_stride(recv_type)
+          self_ptr = compile_sector_buffer_ptr(node.obj.not_nil!, allocator, instructions, fn)
+          other_ptr = compile_sector_buffer_ptr(node.args[0], allocator, instructions, fn)
+          cnt_r = if node.args.size == 2
+                    compile_node(node.args[1], allocator, instructions, fn)
+                  else
+                    # 1-arg Slice#copy_to(slice_or_ptr) / Slice#copy_from(slice): use receiver Slice size
+                    sl_obj = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+                    sz_f = emit_int32_const_reg(1, allocator, instructions)
+                    sr = emit_native_call(NativeId::ObjectGetField, [sl_obj, sz_f], allocator, instructions)
+                    allocator.free_temp(sl_obj)
+                    allocator.free_temp(sz_f)
+                    sr
+                  end
+          bytes_r = if stride == 1
+                      cnt_r
+                    else
+                      br = allocator.alloc_temp
+                      st_r = emit_int32_const_reg(stride, allocator, instructions)
+                      instructions << Instruction.encode_rrr(Opcode::Mul, MulSubOp::MulLo.value, br, cnt_r, st_r)
+                      allocator.free_temp(st_r)
+                      br
+                    end
+          dst_p = node.name == "copy_to" ? other_ptr : self_ptr
+          src_p = node.name == "copy_to" ? self_ptr : other_ptr
+          emit_c_abi_dispatch(CAbiDispatchOp::C_MEM_COPY, [dst_p, src_p, bytes_r], allocator, instructions, dest)
+          allocator.free_temp(bytes_r) if bytes_r != cnt_r
+          [self_ptr, other_ptr, cnt_r].each { |r| allocator.free_temp(r) }
+          return dest
+        elsif node.name == "memcmp" && is_ptr_recv && node.args.size == 2
+          stride = pointer_element_stride(recv_type)
+          pa_r = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+          pb_r = compile_sector_buffer_ptr(node.args[0], allocator, instructions, fn)
+          cnt_r = compile_node(node.args[1], allocator, instructions, fn)
+          bytes_r = if stride == 1
+                      cnt_r
+                    else
+                      br = allocator.alloc_temp
+                      st_r = emit_int32_const_reg(stride, allocator, instructions)
+                      instructions << Instruction.encode_rrr(Opcode::Mul, MulSubOp::MulLo.value, br, cnt_r, st_r)
+                      allocator.free_temp(st_r)
+                      br
+                    end
+          emit_c_abi_dispatch(CAbiDispatchOp::C_MEM_CMP, [pa_r, pb_r, bytes_r], allocator, instructions, dest)
+          allocator.free_temp(bytes_r) if bytes_r != cnt_r
+          [pa_r, pb_r, cnt_r].each { |r| allocator.free_temp(r) }
+          return dest
+        elsif node.name == "clear" && is_ptr_recv && node.args.size <= 1
+          stride = pointer_element_stride(recv_type)
+          ptr_r = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+          cnt_r = node.args.size == 1 ? compile_node(node.args[0], allocator, instructions, fn) : emit_int32_const_reg(1, allocator, instructions)
+          bytes_r = if stride == 1
+                      cnt_r
+                    else
+                      br = allocator.alloc_temp
+                      st_r = emit_int32_const_reg(stride, allocator, instructions)
+                      instructions << Instruction.encode_rrr(Opcode::Mul, MulSubOp::MulLo.value, br, cnt_r, st_r)
+                      allocator.free_temp(st_r)
+                      br
+                    end
+          z_r = emit_int32_const_reg(0, allocator, instructions)
+          emit_c_abi_dispatch(CAbiDispatchOp::C_MEM_SET, [ptr_r, z_r, bytes_r], allocator, instructions, dest)
+          allocator.free_temp(bytes_r) if bytes_r != cnt_r
+          [ptr_r, cnt_r, z_r].each { |r| allocator.free_temp(r) }
+          return dest
+        elsif node.name == "fill" && is_ptr_recv && node.args.size == 2
+          stride = pointer_element_stride(recv_type)
+          ptr_r = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+          cnt_r = compile_node(node.args[0], allocator, instructions, fn)
+          val_r = compile_node(node.args[1], allocator, instructions, fn)
+          if stride == 1
+            emit_c_abi_dispatch(CAbiDispatchOp::C_MEM_SET, [ptr_r, val_r, cnt_r], allocator, instructions, dest)
+          else
+            set_op = stride == 2 ? NativeId::PointerSetU16 : NativeId::PointerSet
+            iter_r = emit_int32_const_reg(0, allocator, instructions)
+            one_r = emit_int32_const_reg(1, allocator, instructions)
+            cond_r = allocator.alloc_temp
+            l_top = instructions.size
+            instructions << Instruction.encode_cmp(CompareSubOp::Lt, cond_r, iter_r, cnt_r)
+            j_done = instructions.size
+            instructions << Instruction.encode_jump_if_false(cond_r, 0_i16)
+            dummy = emit_native_call(set_op, [ptr_r, iter_r, val_r], allocator, instructions)
+            allocator.free_temp(dummy)
+            instructions << Instruction.encode_rrr(Opcode::Add, AddSubOp::AddI32.value, iter_r, iter_r, one_r)
+            instructions << Instruction.encode_branch(Opcode::Jump, 0_u8, (l_top - instructions.size - 1).to_i16)
+            instructions[j_done] = Instruction.encode_jump_if_false(cond_r, (instructions.size - j_done - 1).to_i16)
+            instructions << Instruction.encode_abc(Opcode::Move, dest, ptr_r, 0_u8)
+            [iter_r, one_r, cond_r].each { |r| allocator.free_temp(r) }
+          end
+          [ptr_r, cnt_r, val_r].each { |r| allocator.free_temp(r) }
+          return dest
+        end
       end
 
       # --- 4. Indexing: [], []?, []= across String, Pointer, Slice, Hash, NamedTuple, Array ---
@@ -444,7 +547,26 @@ module Citrine
           clean_vtype = clean_vtype[2..-1] if clean_vtype.starts_with?("::")
 
           if clean_vtype.starts_with?("Pointer")
-            if c_rec = resolve_c_record(raw_container_elem_type(bracket_recv_type))
+            raw_ptr_elem = raw_container_elem_type(bracket_recv_type)
+            if raw_ptr_elem && raw_ptr_elem.starts_with?("StaticArray(") && raw_ptr_elem.ends_with?(")")
+              row_stride = pointer_element_stride(bracket_recv_type)
+              ptr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+              idx_reg = compile_node(node.args[0], allocator, instructions, fn)
+              if row_stride == 1
+                instructions << Instruction.encode_rrr(Opcode::Add, AddSubOp::AddI32.value, dest, ptr_reg, idx_reg)
+              else
+                st_r = emit_int32_const_reg(row_stride, allocator, instructions)
+                off_r = allocator.alloc_temp
+                instructions << Instruction.encode_rrr(Opcode::Mul, MulSubOp::MulLo.value, off_r, idx_reg, st_r)
+                instructions << Instruction.encode_rrr(Opcode::Add, AddSubOp::AddI32.value, dest, ptr_reg, off_r)
+                allocator.free_temp(st_r)
+                allocator.free_temp(off_r)
+              end
+              allocator.free_temp(ptr_reg)
+              allocator.free_temp(idx_reg)
+              return dest
+            end
+            if c_rec = resolve_c_record(raw_ptr_elem)
               ptr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
               idx_reg = compile_node(node.args[0], allocator, instructions, fn)
               addr_r = allocator.alloc_temp
@@ -607,7 +729,26 @@ module Citrine
           clean_vtype = clean_vtype[2..-1] if clean_vtype.starts_with?("::")
 
           if clean_vtype.starts_with?("Pointer")
-            if c_rec = resolve_c_record(raw_container_elem_type(bracket_recv_type))
+            raw_ptr_elem = raw_container_elem_type(bracket_recv_type)
+            if raw_ptr_elem && raw_ptr_elem.starts_with?("StaticArray(") && raw_ptr_elem.ends_with?(")")
+              row_stride = pointer_element_stride(bracket_recv_type)
+              ptr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+              idx_reg = compile_node(node.args[0], allocator, instructions, fn)
+              if row_stride == 1
+                instructions << Instruction.encode_rrr(Opcode::Add, AddSubOp::AddI32.value, dest, ptr_reg, idx_reg)
+              else
+                st_r = emit_int32_const_reg(row_stride, allocator, instructions)
+                off_r = allocator.alloc_temp
+                instructions << Instruction.encode_rrr(Opcode::Mul, MulSubOp::MulLo.value, off_r, idx_reg, st_r)
+                instructions << Instruction.encode_rrr(Opcode::Add, AddSubOp::AddI32.value, dest, ptr_reg, off_r)
+                allocator.free_temp(st_r)
+                allocator.free_temp(off_r)
+              end
+              allocator.free_temp(ptr_reg)
+              allocator.free_temp(idx_reg)
+              return dest
+            end
+            if c_rec = resolve_c_record(raw_ptr_elem)
               ptr_reg = compile_node(node.obj.not_nil!, allocator, instructions, fn)
               idx_reg = compile_node(node.args[0], allocator, instructions, fn)
               val_reg = compile_node(node.args[1], allocator, instructions, fn)

@@ -56,6 +56,7 @@ module Citrine
 
     getter classes : Hash(String, ClassInfo) = Hash(String, ClassInfo).new
     getter modules : Hash(String, ModuleInfo) = Hash(String, ModuleInfo).new
+    getter canonical_def_indices : Hash(Tuple(Bool, String, String, UInt64), Int32) = Hash(Tuple(Bool, String, String, UInt64), Int32).new
     getter class_prop_offsets : Hash(String, Int32) = Hash(String, Int32).new
     getter class_var_types : Hash(String, String) = Hash(String, String).new
     property current_class : ClassInfo? = nil
@@ -129,6 +130,7 @@ module Citrine
       @diagnostics.clear
       @functions.clear
       @function_indices.clear
+      @canonical_def_indices.clear
       @instance_method_names.clear
       @classes.clear
       @modules.clear
@@ -171,6 +173,13 @@ module Citrine
                            else
                              clean_str.to_i64? || curr_val
                            end
+              else
+                old_ns = @current_namespace
+                @current_namespace = ename.includes?("::") ? ename.split("::")[0...-1].join("::") : nil
+                if cv = eval_constant_ast(def_val)
+                  curr_val = cv.int_val.to_i64
+                end
+                @current_namespace = old_ns
               end
             end
             member_map[m.name] = curr_val
@@ -186,14 +195,25 @@ module Citrine
         @enums[ename] = member_map
       end
 
+      # Propagate `alias Foo = Ns::Bar` enum aliases (including inside `lib` blocks) into `@enums`
+      2.times do
+        program.type_aliases.each do |aname, aval|
+          next if @enums.has_key?(aname)
+          t_str = aval.to_s.strip.gsub(/^::/, "")
+          if emap = (@enums[t_str]? || @enums[t_str.split("::").last]?)
+            @enums[aname] = emap
+          end
+        end
+      end
+
       # 0b. Prepare C-ABI libraries, compile @[Link] C/C++ sources, and compute MIPS O32 struct/union layouts
       prepare_c_abi!(program)
 
       # 1. Process modules & transitive module inclusions
       program.modules.each_with_index do |(mod_name, mod_node), idx|
         mod_info = ModuleInfo.new((idx + 500).to_u32, mod_name)
-        extract_module_members(mod_node, mod_name, mod_info)
         @modules[mod_name] = mod_info
+        extract_module_members(mod_node, mod_name, mod_info)
       end
 
       program.modules.each do |(mod_name, mod_node)|
@@ -268,22 +288,31 @@ module Citrine
       # 3b. Infer @ivar field types and method return types across the program AST
       infer_program_types(program)
 
-      # 4. Pre-register all function signatures in @functions so recursive and forward calls resolve
+      # 4. Pre-register all function signatures in @functions so recursive and forward calls resolve,
+      # deduplicating alias keys (e.g. `Mod.fn` vs `Mod::fn` or overload aliases) that target the exact
+      # same AST `Crystal::Def` in the exact same class/module scope.
       @compiling_functions = true
+      primary_defs = [] of Tuple(String, Crystal::Def)
       @program_defs.each do |name, def_node|
         next if (fvs = def_node.free_vars) && !fvs.empty?
+        cid = canonical_def_identity(name, def_node)
+        if existing_idx = @canonical_def_indices[cid]?
+          @function_indices[name] = existing_idx
+          next
+        end
         raw_args = def_node.args.map(&.name)
         argc = if name.includes?("#") && (raw_args.empty? || raw_args.first != "self")
                  (raw_args.size + 1).to_u8
                else
                  raw_args.size.to_u8
                end
-        register_compiled_function(CompiledFunction.new(name, argc))
+        idx = register_compiled_function(CompiledFunction.new(name, argc))
+        @canonical_def_indices[cid] = idx
+        primary_defs << {name, def_node}
       end
 
-      # 5. Compile helper functions / methods
-      @program_defs.to_a.each do |(name, def_node)|
-        next if (fvs = def_node.free_vars) && !fvs.empty?
+      # 5. Compile unique canonical helper functions / methods
+      primary_defs.each do |(name, def_node)|
         compile_function(def_node, name)
       end
 
@@ -300,7 +329,8 @@ module Citrine
       compile_static_cvar_initializers(program, allocator, fn_instructions, main_fn)
 
       program.top_level_nodes.each do |node|
-        compile_node(node, allocator, fn_instructions, main_fn)
+        top_reg = compile_node(node, allocator, fn_instructions, main_fn)
+        allocator.free_temp(top_reg)
       end
 
       ret_reg = allocator.alloc_temp
@@ -350,9 +380,27 @@ module Citrine
             child = child.exp
           end
           if child.is_a?(Crystal::Assign) && child.target.is_a?(Crystal::ClassVar)
-            compile_node(child, allocator, fn_instructions, main_fn)
+            cv_reg = compile_node(child, allocator, fn_instructions, main_fn)
+            allocator.free_temp(cv_reg)
           elsif child.is_a?(Crystal::TypeDeclaration) && child.var.is_a?(Crystal::ClassVar) && child.value
-            compile_node(Crystal::Assign.new(child.var, child.value.not_nil!), allocator, fn_instructions, main_fn)
+            cv_reg = compile_node(Crystal::Assign.new(child.var, child.value.not_nil!), allocator, fn_instructions, main_fn)
+            allocator.free_temp(cv_reg)
+          elsif child.is_a?(Crystal::Call) && child.obj.nil? &&
+                ["class_property", "class_getter", "class_setter", "class_property?", "class_getter?", "class_property!", "class_getter!"].includes?(child.name)
+            child.args.each do |prop_arg|
+              case prop_arg
+              when Crystal::TypeDeclaration
+                if dv = prop_arg.value
+                  cvar_n = "@@#{prop_arg.var.to_s.gsub(/^@@?/, "")}"
+                  cv_reg = compile_node(Crystal::Assign.new(Crystal::ClassVar.new(cvar_n), dv), allocator, fn_instructions, main_fn)
+                  allocator.free_temp(cv_reg)
+                end
+              when Crystal::Assign
+                cvar_n = "@@#{prop_arg.target.to_s.gsub(/^@@?/, "")}"
+                cv_reg = compile_node(Crystal::Assign.new(Crystal::ClassVar.new(cvar_n), prop_arg.value), allocator, fn_instructions, main_fn)
+                allocator.free_temp(cv_reg)
+              end
+            end
           end
         end
         @current_class = old_class
@@ -361,6 +409,21 @@ module Citrine
 
       program.structs.each { |cls_name, cls_node| emit_body_cvars.call(cls_name, @classes[cls_name]?, cls_node.body) }
       program.modules.each { |mod_name, mod_node| emit_body_cvars.call(mod_name, nil, mod_node.body) }
+    end
+
+    def canonical_def_identity(registered_name : String, def_node : Crystal::Def) : Tuple(Bool, String, String, UInt64)
+      if registered_name.includes?("#")
+        parts = registered_name.split("#")
+        {true, parts[0], parts[1].split("$").first, def_node.object_id}
+      elsif registered_name.includes?(".")
+        parts = registered_name.split(".")
+        {false, parts[0], parts[1].split("$").first, def_node.object_id}
+      elsif registered_name.includes?("::")
+        parts = registered_name.split("::")
+        {false, parts[0...-1].join("::"), parts.last.split("$").first, def_node.object_id}
+      else
+        {false, "", registered_name.split("$").first, def_node.object_id}
+      end
     end
 
     def register_compiled_function(fn : CompiledFunction) : Int32

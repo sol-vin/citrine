@@ -89,7 +89,8 @@ module Citrine
       when "st"  then CStructVal
       when "s"   then CString
       when "fp"  then ProcPtr
-      else            Int32
+      else
+        s.starts_with?("fp:") ? ProcPtr : Int32
       end
     end
 
@@ -312,6 +313,8 @@ module Citrine
     property param_kinds : Array(CAbiPrimKind)
     property return_type : String
     property return_kind : CAbiPrimKind
+    property param_sig_idxs : Array(Int32)
+    property return_sig_idx : Int32
 
     def initialize(
       @c_symbol : String,
@@ -321,6 +324,8 @@ module Citrine
       @param_kinds : Array(CAbiPrimKind),
       @return_type : String,
       @return_kind : CAbiPrimKind,
+      @param_sig_idxs : Array(Int32) = [] of Int32,
+      @return_sig_idx : Int32 = -1,
     )
     end
   end
@@ -342,15 +347,19 @@ module Citrine
   # Sub-operation selector constants passed in `seq_base[0]` for `NativeId::CAbiDispatch` (69).
   # Non-negative values (`0..32767`) invoke imported C function `#import_idx` directly!
   module CAbiDispatchOp
-    PROC_TO_C_PTR       = -1 # [op, proc_reg, sig_idx] -> 32-bit MIPS O32 trampoline address
-    CALL_C_FN_PTR       = -2 # [op, fn_ptr_reg, sig_idx, arg0, ...] -> result
-    FIXED_MUL16         = -3 # [op, a_q16, b_q16] -> (a * b) >> 16 via R5900 HI:LO
-    FIXED_DIV16         = -4 # [op, a_q16, b_q16] -> (a << 16) / b via 64/32 divider
-    ENCODE_ADPCM_BLOCKS = -5 # [op, pcm_ptr, num_blocks, stride, loop_flag, out_ptr, hist_ptr] -> blocks
-    C_MEM_LOAD          = -6 # [op, base_ptr, byte_offset, load_mode] -> value
-    C_MEM_STORE         = -7 # [op, base_ptr, byte_offset, val, store_mode] -> val
-    EXTERN_VAR_ADDR     = -8 # [op, ext_idx] -> 32-bit address of linked C global
-    C_MEM_COPY          = -9 # [op, dst_ptr, src_ptr, byte_count] -> dst_ptr via cshim_memcpy
+    PROC_TO_C_PTR       =  -1 # [op, proc_reg, sig_idx] -> 32-bit MIPS O32 trampoline address
+    CALL_C_FN_PTR       =  -2 # [op, fn_ptr_reg, sig_idx, arg0, ...] -> result
+    FIXED_MUL16         =  -3 # [op, a_q16, b_q16] -> (a * b) >> 16 via R5900 HI:LO
+    FIXED_DIV16         =  -4 # [op, a_q16, b_q16] -> (a << 16) / b via 64/32 divider
+    ENCODE_ADPCM_BLOCKS =  -5 # [op, pcm_ptr, num_blocks, stride, loop_flag, out_ptr, hist_ptr] -> blocks
+    C_MEM_LOAD          =  -6 # [op, base_ptr, byte_offset, load_mode] -> value
+    C_MEM_STORE         =  -7 # [op, base_ptr, byte_offset, val, store_mode] -> val
+    EXTERN_VAR_ADDR     =  -8 # [op, ext_idx] -> 32-bit address of linked C global
+    C_MEM_COPY          =  -9 # [op, dst_ptr, src_ptr, byte_count] -> dst_ptr via cshim_memcpy
+    IMPORT_FN_ADDR      = -10 # [op, import_idx] -> 32-bit canonical MIPS O32 function address
+    C_MEM_SET           = -11 # [op, dst_ptr, byte_val, byte_count] -> dst_ptr via cshim_memset
+    C_MEM_CMP           = -12 # [op, ptr_a, ptr_b, byte_count] -> Int32 via cshim_memcmp
+    C_STRLEN            = -13 # [op, cstr_ptr] -> Int32 byte length via cshim_strlen
 
     # `C_MEM_LOAD` modes (`byte_offset` + alignment/sign semantics)
     LOAD_U8          = 0

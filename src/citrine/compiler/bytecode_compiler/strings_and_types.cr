@@ -592,7 +592,7 @@ module Citrine
       case ast_node
       when Crystal::NumberLiteral
         clean_str = ast_node.value.gsub("_", "")
-        if clean_str.includes?(".") || ast_node.kind == :f32 || ast_node.kind == :f64
+        if clean_str.includes?(".") || ast_node.kind.f32? || ast_node.kind.f64?
           ConstValue.new(ConstType::Float32, float_val: clean_str.to_f32)
         elsif clean_str.starts_with?("0x") || clean_str.starts_with?("0X")
           val_u64 = clean_str[2..-1].to_u64?(16) || 0_u64
@@ -605,9 +605,11 @@ module Citrine
           ConstValue.new(ConstType::Int32, int_val: val_u64.to_i32!, uint_val: val_u64.to_u32!)
         end
       when Crystal::StringLiteral
-        ConstValue.new(ConstType::String, str_val: ast_node.value)
+        ConstValue.new(ConstType::String, int_val: add_string(ast_node.value), str_val: ast_node.value)
       when Crystal::BoolLiteral
         ConstValue.new(ConstType::Bool, int_val: ast_node.value ? 1 : 0)
+      when Crystal::CharLiteral
+        ConstValue.new(ConstType::Int32, int_val: ast_node.value.ord)
       when Crystal::Path
         begin
           resolve_constant_path(ast_node)
@@ -660,14 +662,14 @@ module Citrine
           return nil
         end
 
-        return nil unless ["-", "+", "~", "to_f32", "to_f", "to_i32", "to_i", "*", "/", "//", "%", "<<", ">>", "&", "|", "^"].includes?(ast_node.name)
+        return nil unless ["-", "+", "~", "ord", "value", "to_f32", "to_f", "to_i32", "to_i32!", "to_i", "to_u32", "to_u32!", "to_i16", "to_i16!", "to_u16", "to_u16!", "to_i8", "to_i8!", "to_u8", "to_u8!", "*", "/", "//", "%", "<<", ">>", "&", "|", "^"].includes?(ast_node.name)
 
         obj = ast_node.obj
         return nil unless obj
         lhs = eval_constant_ast(obj, depth + 1)
         return nil unless lhs
 
-        # Unary operators: -x, +x, ~x
+        # Unary operators & constant scalar conversions
         if ast_node.args.empty?
           case ast_node.name
           when "-"
@@ -677,7 +679,7 @@ module Citrine
               nv = -lhs.int_val
               return ConstValue.new(ConstType::Int32, int_val: nv, uint_val: nv.to_u32!)
             end
-          when "+"
+          when "+", "ord", "value"
             return lhs
           when "~"
             if lhs.type == ConstType::Int32
@@ -687,8 +689,20 @@ module Citrine
           when "to_f32", "to_f"
             fv = lhs.type == ConstType::Float32 ? lhs.float_val : lhs.int_val.to_f32
             return ConstValue.new(ConstType::Float32, float_val: fv)
-          when "to_i32", "to_i"
+          when "to_i32", "to_i32!", "to_i", "to_u32", "to_u32!"
             iv = lhs.type == ConstType::Float32 ? lhs.float_val.to_i32 : lhs.int_val
+            return ConstValue.new(ConstType::Int32, int_val: iv, uint_val: iv.to_u32!)
+          when "to_i16", "to_i16!"
+            iv = (lhs.type == ConstType::Float32 ? lhs.float_val.to_i32 : lhs.int_val).to_i16!.to_i32
+            return ConstValue.new(ConstType::Int32, int_val: iv, uint_val: iv.to_u32!)
+          when "to_u16", "to_u16!"
+            iv = (lhs.type == ConstType::Float32 ? lhs.float_val.to_i32 : lhs.int_val) & 0xFFFF
+            return ConstValue.new(ConstType::Int32, int_val: iv, uint_val: iv.to_u32!)
+          when "to_i8", "to_i8!"
+            iv = (lhs.type == ConstType::Float32 ? lhs.float_val.to_i32 : lhs.int_val).to_i8!.to_i32
+            return ConstValue.new(ConstType::Int32, int_val: iv, uint_val: iv.to_u32!)
+          when "to_u8", "to_u8!"
+            iv = (lhs.type == ConstType::Float32 ? lhs.float_val.to_i32 : lhs.int_val) & 0xFF
             return ConstValue.new(ConstType::Int32, int_val: iv, uint_val: iv.to_u32!)
           end
           return nil
@@ -714,19 +728,22 @@ module Citrine
         elsif lhs.type == ConstType::Int32 && rhs.type == ConstType::Int32
           li = lhs.int_val
           ri = rhs.int_val
+          lhs_u = is_unsigned_int_type?(infer_expr_type(ast_node.obj))
           res_i = case ast_node.name
-                  when "+"  then li &+ ri
-                  when "-"  then li &- ri
-                  when "*"  then li &* ri
-                  when "//" then ri != 0 ? (li // ri) : 0
-                  when "/"  then return ConstValue.new(ConstType::Float32, float_val: ri != 0 ? (li.to_f32 / ri.to_f32) : 0.0_f32)
-                  when "%"  then ri != 0 ? (li % ri) : 0
-                  when "<<" then li << ri
-                  when ">>" then li >> ri
-                  when "&"  then li & ri
-                  when "|"  then li | ri
-                  when "^"  then li ^ ri
-                  else           return nil
+                  when "+", "&+"   then li &+ ri
+                  when "-", "&-"   then li &- ri
+                  when "*", "&*"   then li &* ri
+                  when "//"        then ri != 0 ? (lhs_u ? (li.to_u32! // ri.to_u32!).to_i32! : (li // ri)) : 0
+                  when "tdiv"      then ri != 0 ? (lhs_u ? (li.to_u32! // ri.to_u32!).to_i32! : li.tdiv(ri)) : 0
+                  when "remainder" then ri != 0 ? (lhs_u ? (li.to_u32! % ri.to_u32!).to_i32! : li.remainder(ri)) : 0
+                  when "/"         then return ConstValue.new(ConstType::Float32, float_val: ri != 0 ? (li.to_f32 / ri.to_f32) : 0.0_f32)
+                  when "%"         then ri != 0 ? (lhs_u ? (li.to_u32! % ri.to_u32!).to_i32! : (li % ri)) : 0
+                  when "<<"        then li << ri
+                  when ">>"        then lhs_u ? (li.to_u32! >> ri).to_i32! : (li >> ri)
+                  when "&"         then li & ri
+                  when "|"         then li | ri
+                  when "^"         then li ^ ri
+                  else                  return nil
                   end
           return ConstValue.new(ConstType::Int32, int_val: res_i, uint_val: res_i.to_u32!)
         end
@@ -770,17 +787,31 @@ module Citrine
       str = node.names.join("::")
 
       # Prioritize user-defined program constants (including namespace-scoped)
-      lookup_candidates = [str]
-      if node.names.size == 1
-        if ns = @current_namespace
-          lookup_candidates.unshift("#{ns}::#{str}")
+      lookup_candidates = [] of String
+      if ns = @current_namespace
+        unless ns.empty?
+          parts_ns = ns.split("::")
+          parts_ns.size.downto(1) do |plen|
+            prefix_ns = parts_ns[0...plen].join("::")
+            lookup_candidates << "#{prefix_ns}::#{str}"
+          end
         end
-        lookup_candidates << node.names.last
       end
+      lookup_candidates << str
+      lookup_candidates << node.names.last if node.names.size == 1
 
       lookup_candidates.each do |cand|
         if ast_node = @program_constants[cand]?
-          if evaluated = eval_constant_ast(ast_node)
+          prev_ns = @current_namespace
+          if rsep = cand.rindex("::")
+            @current_namespace = cand[0...rsep]
+          end
+          evaluated = begin
+            eval_constant_ast(ast_node)
+          ensure
+            @current_namespace = prev_ns
+          end
+          if evaluated
             return evaluated
           end
         end
@@ -842,35 +873,39 @@ module Citrine
            "MemoryCard::Port::Slot1", "Citrine::MemoryCard::Port::Slot1", "MemoryCard::SLOT1", "Citrine::MemoryCard::SLOT1" then ConstValue.new(ConstType::Int32, int_val: 0)
       when "Port::Port2", "Port::Player2", "Citrine::Port::Port2", "Citrine::Port::Player2",
            "MemoryCard::Port::Slot2", "Citrine::MemoryCard::Port::Slot2", "MemoryCard::SLOT2", "Citrine::MemoryCard::SLOT2" then ConstValue.new(ConstType::Int32, int_val: 1)
-      when "Mouse::MOUSE_BUTTON_LEFT", "Input::Mouse::MOUSE_BUTTON_LEFT", "Citrine::Input::Mouse::MOUSE_BUTTON_LEFT"       then ConstValue.new(ConstType::Int32, int_val: 0)
-      when "Mouse::MOUSE_BUTTON_RIGHT", "Input::Mouse::MOUSE_BUTTON_RIGHT", "Citrine::Input::Mouse::MOUSE_BUTTON_RIGHT"    then ConstValue.new(ConstType::Int32, int_val: 1)
-      when "Mouse::MOUSE_BUTTON_MIDDLE", "Input::Mouse::MOUSE_BUTTON_MIDDLE", "Citrine::Input::Mouse::MOUSE_BUTTON_MIDDLE" then ConstValue.new(ConstType::Int32, int_val: 2)
-      when "Keyboard::MOD_LCTRL", "Input::Keyboard::MOD_LCTRL", "Citrine::Input::Keyboard::MOD_LCTRL"                      then ConstValue.new(ConstType::Int32, int_val: 0xE0)
-      when "Keyboard::MOD_LSHIFT", "Input::Keyboard::MOD_LSHIFT", "Citrine::Input::Keyboard::MOD_LSHIFT"                   then ConstValue.new(ConstType::Int32, int_val: 0xE1)
-      when "Keyboard::MOD_LALT", "Input::Keyboard::MOD_LALT", "Citrine::Input::Keyboard::MOD_LALT"                         then ConstValue.new(ConstType::Int32, int_val: 0xE2)
-      when "Keyboard::MOD_RCTRL", "Input::Keyboard::MOD_RCTRL", "Citrine::Input::Keyboard::MOD_RCTRL"                      then ConstValue.new(ConstType::Int32, int_val: 0xE4)
-      when "Keyboard::MOD_RSHIFT", "Input::Keyboard::MOD_RSHIFT", "Citrine::Input::Keyboard::MOD_RSHIFT"                   then ConstValue.new(ConstType::Int32, int_val: 0xE5)
-      when "Keyboard::MOD_RALT", "Input::Keyboard::MOD_RALT", "Citrine::Input::Keyboard::MOD_RALT"                         then ConstValue.new(ConstType::Int32, int_val: 0xE6)
-      when "PI", "Math::PI", "Citrine::Math::PI"                                                                           then ConstValue.new(ConstType::Float32, float_val: 3.14159265_f32)
-      when "TAU", "Math::TAU", "Citrine::Math::TAU"                                                                        then ConstValue.new(ConstType::Float32, float_val: 6.28318531_f32)
-      when "E", "Math::E", "Citrine::Math::E"                                                                              then ConstValue.new(ConstType::Float32, float_val: 2.71828183_f32)
-      when "Float32::MAX", "Float64::MAX"                                                                                  then ConstValue.new(ConstType::Float32, float_val: Float32::MAX)
-      when "Float32::MIN", "Float64::MIN"                                                                                  then ConstValue.new(ConstType::Float32, float_val: Float32::MIN)
-      when "Float32::INFINITY", "Float64::INFINITY"                                                                        then ConstValue.new(ConstType::Float32, float_val: Float32::INFINITY)
-      when "Int32::MAX"                                                                                                    then ConstValue.new(ConstType::Int32, int_val: Int32::MAX, uint_val: Int32::MAX.to_u32!)
-      when "Int32::MIN"                                                                                                    then ConstValue.new(ConstType::Int32, int_val: Int32::MIN, uint_val: Int32::MIN.to_u32!)
-      when "UInt32::MAX"                                                                                                   then ConstValue.new(ConstType::Int32, int_val: -1_i32, uint_val: UInt32::MAX)
-      when "UInt32::MIN", "UInt16::MIN", "UInt8::MIN"                                                                      then ConstValue.new(ConstType::Int32, int_val: 0)
-      when "UInt16::MAX"                                                                                                   then ConstValue.new(ConstType::Int32, int_val: 65535)
-      when "UInt8::MAX"                                                                                                    then ConstValue.new(ConstType::Int32, int_val: 255)
-      when "Port::PORT1", "Port::PLAYER1", "Citrine::Port::PORT1", "Citrine::Port::PLAYER1"                                then ConstValue.new(ConstType::Int32, int_val: 0)
-      when "Port::PORT2", "Port::PLAYER2", "Citrine::Port::PORT2", "Citrine::Port::PLAYER2"                                then ConstValue.new(ConstType::Int32, int_val: 1)
-      when "TextAlign::Left", "Citrine::TextAlign::Left", "TextAlign::LEFT", "Citrine::TextAlign::LEFT"                    then ConstValue.new(ConstType::Int32, int_val: 0)
-      when "TextAlign::Center", "Citrine::TextAlign::Center", "TextAlign::CENTER", "Citrine::TextAlign::CENTER"            then ConstValue.new(ConstType::Int32, int_val: 1)
-      when "TextAlign::Right", "Citrine::TextAlign::Right", "TextAlign::RIGHT", "Citrine::TextAlign::RIGHT"                then ConstValue.new(ConstType::Int32, int_val: 2)
-      when "VideoMode::EDTV_480P", "Citrine::VideoMode::EDTV_480P"                                                         then ConstValue.new(ConstType::Int32, int_val: 0)
-      when "VideoMode::NTSC_480I", "Citrine::VideoMode::NTSC_480I"                                                         then ConstValue.new(ConstType::Int32, int_val: 1)
-      when "VideoMode::PAL_576I", "Citrine::VideoMode::PAL_576I"                                                           then ConstValue.new(ConstType::Int32, int_val: 2)
+      when "Mouse::MOUSE_BUTTON_LEFT", "Input::Mouse::MOUSE_BUTTON_LEFT", "Citrine::Input::Mouse::MOUSE_BUTTON_LEFT"                 then ConstValue.new(ConstType::Int32, int_val: 0)
+      when "Mouse::MOUSE_BUTTON_RIGHT", "Input::Mouse::MOUSE_BUTTON_RIGHT", "Citrine::Input::Mouse::MOUSE_BUTTON_RIGHT"              then ConstValue.new(ConstType::Int32, int_val: 1)
+      when "Mouse::MOUSE_BUTTON_MIDDLE", "Input::Mouse::MOUSE_BUTTON_MIDDLE", "Citrine::Input::Mouse::MOUSE_BUTTON_MIDDLE"           then ConstValue.new(ConstType::Int32, int_val: 2)
+      when "Keyboard::MOD_LCTRL", "Input::Keyboard::MOD_LCTRL", "Citrine::Input::Keyboard::MOD_LCTRL"                                then ConstValue.new(ConstType::Int32, int_val: 0xE0)
+      when "Keyboard::MOD_LSHIFT", "Input::Keyboard::MOD_LSHIFT", "Citrine::Input::Keyboard::MOD_LSHIFT"                             then ConstValue.new(ConstType::Int32, int_val: 0xE1)
+      when "Keyboard::MOD_LALT", "Input::Keyboard::MOD_LALT", "Citrine::Input::Keyboard::MOD_LALT"                                   then ConstValue.new(ConstType::Int32, int_val: 0xE2)
+      when "Keyboard::MOD_RCTRL", "Input::Keyboard::MOD_RCTRL", "Citrine::Input::Keyboard::MOD_RCTRL"                                then ConstValue.new(ConstType::Int32, int_val: 0xE4)
+      when "Keyboard::MOD_RSHIFT", "Input::Keyboard::MOD_RSHIFT", "Citrine::Input::Keyboard::MOD_RSHIFT"                             then ConstValue.new(ConstType::Int32, int_val: 0xE5)
+      when "Keyboard::MOD_RALT", "Input::Keyboard::MOD_RALT", "Citrine::Input::Keyboard::MOD_RALT"                                   then ConstValue.new(ConstType::Int32, int_val: 0xE6)
+      when "PI", "Math::PI", "Citrine::Math::PI"                                                                                     then ConstValue.new(ConstType::Float32, float_val: 3.14159265_f32)
+      when "TAU", "Math::TAU", "Citrine::Math::TAU"                                                                                  then ConstValue.new(ConstType::Float32, float_val: 6.28318531_f32)
+      when "E", "Math::E", "Citrine::Math::E"                                                                                        then ConstValue.new(ConstType::Float32, float_val: 2.71828183_f32)
+      when "Float32::MAX", "Float64::MAX"                                                                                            then ConstValue.new(ConstType::Float32, float_val: Float32::MAX)
+      when "Float32::MIN", "Float64::MIN"                                                                                            then ConstValue.new(ConstType::Float32, float_val: Float32::MIN)
+      when "Float32::INFINITY", "Float64::INFINITY"                                                                                  then ConstValue.new(ConstType::Float32, float_val: Float32::INFINITY)
+      when "Int32::MAX", "LibC::Int::MAX", "LibC::Long::MAX"                                                                         then ConstValue.new(ConstType::Int32, int_val: Int32::MAX, uint_val: Int32::MAX.to_u32!)
+      when "Int32::MIN", "LibC::Int::MIN", "LibC::Long::MIN"                                                                         then ConstValue.new(ConstType::Int32, int_val: Int32::MIN, uint_val: Int32::MIN.to_u32!)
+      when "UInt32::MAX", "LibC::UInt::MAX", "LibC::ULong::MAX", "LibC::SizeT::MAX"                                                  then ConstValue.new(ConstType::Int32, int_val: -1_i32, uint_val: UInt32::MAX)
+      when "UInt32::MIN", "UInt16::MIN", "UInt8::MIN", "LibC::UInt::MIN", "LibC::UShort::MIN", "LibC::UChar::MIN", "LibC::Char::MIN" then ConstValue.new(ConstType::Int32, int_val: 0)
+      when "UInt16::MAX", "LibC::UShort::MAX"                                                                                        then ConstValue.new(ConstType::Int32, int_val: 65535)
+      when "UInt8::MAX", "LibC::UChar::MAX", "LibC::Char::MAX"                                                                       then ConstValue.new(ConstType::Int32, int_val: 255)
+      when "Int16::MAX", "LibC::Short::MAX"                                                                                          then ConstValue.new(ConstType::Int32, int_val: 32767)
+      when "Int16::MIN", "LibC::Short::MIN"                                                                                          then ConstValue.new(ConstType::Int32, int_val: -32768, uint_val: (-32768_i32).to_u32!)
+      when "Int8::MAX", "LibC::SChar::MAX"                                                                                           then ConstValue.new(ConstType::Int32, int_val: 127)
+      when "Int8::MIN", "LibC::SChar::MIN"                                                                                           then ConstValue.new(ConstType::Int32, int_val: -128, uint_val: (-128_i32).to_u32!)
+      when "Port::PORT1", "Port::PLAYER1", "Citrine::Port::PORT1", "Citrine::Port::PLAYER1"                                          then ConstValue.new(ConstType::Int32, int_val: 0)
+      when "Port::PORT2", "Port::PLAYER2", "Citrine::Port::PORT2", "Citrine::Port::PLAYER2"                                          then ConstValue.new(ConstType::Int32, int_val: 1)
+      when "TextAlign::Left", "Citrine::TextAlign::Left", "TextAlign::LEFT", "Citrine::TextAlign::LEFT"                              then ConstValue.new(ConstType::Int32, int_val: 0)
+      when "TextAlign::Center", "Citrine::TextAlign::Center", "TextAlign::CENTER", "Citrine::TextAlign::CENTER"                      then ConstValue.new(ConstType::Int32, int_val: 1)
+      when "TextAlign::Right", "Citrine::TextAlign::Right", "TextAlign::RIGHT", "Citrine::TextAlign::RIGHT"                          then ConstValue.new(ConstType::Int32, int_val: 2)
+      when "VideoMode::EDTV_480P", "Citrine::VideoMode::EDTV_480P"                                                                   then ConstValue.new(ConstType::Int32, int_val: 0)
+      when "VideoMode::NTSC_480I", "Citrine::VideoMode::NTSC_480I"                                                                   then ConstValue.new(ConstType::Int32, int_val: 1)
+      when "VideoMode::PAL_576I", "Citrine::VideoMode::PAL_576I"                                                                     then ConstValue.new(ConstType::Int32, int_val: 2)
       else
         if t_id = resolve_type_id(str)
           return ConstValue.new(ConstType::Int32, int_val: t_id.to_i32)
@@ -973,6 +1008,19 @@ module Citrine
 
     private def compute_static_sizeof(type_node : Crystal::ASTNode, instance_mode : Bool = false) : Int32
       if !instance_mode
+        if type_node.is_a?(Crystal::TypeOf) && type_node.expressions.size == 1
+          inner_exp = type_node.expressions[0]
+          if inner_exp.is_a?(Crystal::Call) && inner_exp.args.empty? && (i_obj = inner_exp.obj)
+            i_recv_t = infer_expr_type(i_obj)
+            i_rec = resolve_c_record(i_recv_t)
+            if i_rec.nil? && i_recv_t && i_recv_t.starts_with?("Pointer(")
+              i_rec = resolve_c_record(raw_container_elem_type(i_recv_t))
+            end
+            if i_rec && (i_fld = i_rec.field_map[inner_exp.name]?) && i_fld.is_inline_array
+              return i_fld.byte_size
+            end
+          end
+        end
         c_type_s = type_node.is_a?(Crystal::TypeOf) ? resolve_c_type_name_str(infer_typeof_string(type_node)) : resolve_c_type_string(type_node, @current_namespace || "", @program)
         if rec = resolve_c_record(c_type_s)
           return rec.byte_size

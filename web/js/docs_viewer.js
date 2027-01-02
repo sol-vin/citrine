@@ -37,12 +37,20 @@ function kindBadgeLabel(kind) {
     case 'enum': return 'ENM';
     case 'alias': return 'ALS';
     case 'annotation': return 'ANN';
+    case 'lib': return 'LIB';
+    case 'cstruct': return 'CST';
+    case 'cunion': return 'CUN';
+    case 'type': return 'TYP';
     default: return String(kind || 'TYP').slice(0, 3).toUpperCase();
   }
 }
 
 function kindFullBadge(kind) {
   if (kind === 'toplevel' || kind === 'script') return 'TOP LEVEL';
+  if (kind === 'lib') return 'C LIB';
+  if (kind === 'cstruct') return 'C STRUCT';
+  if (kind === 'cunion') return 'C UNION';
+  if (kind === 'type') return 'C TYPEDEF';
   return String(kind || 'type').toUpperCase();
 }
 
@@ -234,6 +242,7 @@ export class DocsViewerController {
     this.scope = 'game'; // 'game' | 'guides' | 'api'
     this.query = '';
     this.gameDocs = null;
+    this.includeClibs = false;
     this.navCollapsed = false;
     this.selectedId = '__game_overview__';
     this.collapsedZones = new Set();
@@ -274,6 +283,11 @@ export class DocsViewerController {
             </button>
           </div>
           <div class="subtab-bar-group">
+            <button type="button" id="docs-btn-toggle-clibs" class="export-btn mini-btn icon-btn" title="Include project-defined C lib blocks, C structs/unions, and fun bindings/exports (--clibs)">
+              <i class="fa-solid fa-plug"></i>
+              <span>C Libs</span>
+              <span id="docs-cnt-clibs" class="docs-pill-cnt" style="display:none">0</span>
+            </button>
             <input id="docs-search-input" type="text" class="compact-search" placeholder="Search docs…" title="Search game classes/methods, SDK guides, or PS2 APIs" autocomplete="off" spellcheck="false" />
             <button type="button" id="docs-btn-refresh" class="export-btn mini-btn icon-btn" title="Refresh live Crystal AST docs from workspace">
               <i class="fa-solid fa-arrows-rotate"></i>
@@ -297,6 +311,14 @@ export class DocsViewerController {
     this.cntGameEl = this.mountEl.querySelector('#docs-cnt-game');
     this.cntGuidesEl = this.mountEl.querySelector('#docs-cnt-guides');
     this.cntApiEl = this.mountEl.querySelector('#docs-cnt-api');
+    this.btnClibsEl = this.mountEl.querySelector('#docs-btn-toggle-clibs');
+    this.cntClibsEl = this.mountEl.querySelector('#docs-cnt-clibs');
+
+    if (this.btnClibsEl) {
+      this.btnClibsEl.addEventListener('click', () => {
+        this.setIncludeClibs(!this.includeClibs, true);
+      });
+    }
 
     const btnToggleNav = this.mountEl.querySelector('#docs-btn-toggle-nav');
     btnToggleNav.addEventListener('click', () => {
@@ -342,11 +364,34 @@ export class DocsViewerController {
     this.renderNavigationAndArticle(true);
   }
 
+  setIncludeClibs(enabled, refreshNow = true) {
+    this.includeClibs = Boolean(enabled);
+    this.syncClibsToggleButton();
+    if (refreshNow) {
+      this.refreshGameDocs(true);
+    }
+  }
+
+  syncClibsToggleButton() {
+    if (!this.btnClibsEl) return;
+    this.btnClibsEl.style.display = this.scope === 'game' ? '' : 'none';
+    this.btnClibsEl.classList.toggle('active', this.includeClibs);
+    if (this.cntClibsEl) {
+      const hiddenCnt = (!this.includeClibs && this.gameDocs && this.gameDocs.hidden_clib_count) || 0;
+      if (hiddenCnt > 0) {
+        this.cntClibsEl.style.display = '';
+        this.cntClibsEl.textContent = `+${hiddenCnt}`;
+      } else {
+        this.cntClibsEl.style.display = 'none';
+      }
+    }
+  }
+
   async refreshGameDocs(preserveSelection = false) {
     if (!this.cb.extractGameDocs) return;
     const prevSel = this.selectedId;
     try {
-      const res = await this.cb.extractGameDocs();
+      const res = await this.cb.extractGameDocs({ includeClibs: this.includeClibs });
       if (res && res.ok) {
         this.gameDocs = res;
         if (!preserveSelection && this.scope === 'game') {
@@ -370,12 +415,14 @@ export class DocsViewerController {
     const methods = [
       ...(t.constructors || []),
       ...(t.class_methods || []),
+      ...(t.functions || []),
       ...(t.instance_methods || []),
       ...(t.macros || []),
     ];
     if (methods.some((m) => m.name.toLowerCase().includes(qLow) || m.signature.toLowerCase().includes(qLow))) {
       return true;
     }
+    if ((t.annotations || []).some((a) => a.toLowerCase().includes(qLow))) return true;
     if ((t.properties || []).some((p) => p.name.toLowerCase().includes(qLow))) return true;
     if ((t.constants || []).some((c) => c.name.toLowerCase().includes(qLow))) return true;
     return false;
@@ -455,6 +502,7 @@ export class DocsViewerController {
     this.cntGameEl.textContent = String(1 + filteredGamePages.length + filteredGameTypes.length);
     this.cntGuidesEl.textContent = String(filteredGuides.length);
     this.cntApiEl.textContent = String(filteredApi.length);
+    this.syncClibsToggleButton();
 
     if (this.scope === 'game') {
       this.renderGameSidebarAndArticle(filteredGamePages, filteredGameTypes, qLow);
@@ -584,6 +632,7 @@ export class DocsViewerController {
         const mCount =
           (t.constructors || []).length +
           (t.class_methods || []).length +
+          (t.functions || []).length +
           (t.instance_methods || []).length +
           (t.macros || []).length;
         const summary = t.summary || `${(t.properties || []).length} props • ${mCount} methods • ${(t.constants || []).length} consts`;
@@ -853,14 +902,19 @@ export class DocsViewerController {
     if (propRows) activeZones.push('properties');
     if ((t.constructors || []).length > 0) activeZones.push('constructors');
     if ((t.class_methods || []).length > 0) activeZones.push('class_methods');
+    if ((t.functions || []).length > 0) activeZones.push('c_functions');
     if ((t.macros || []).length > 0) activeZones.push('macros');
     if ((t.instance_methods || []).length > 0) {
       activeZones.push(isTopLevel ? 'toplevel_methods' : 'instance_methods');
     }
 
     const inh = [];
+    if (t.annotations && t.annotations.length > 0) {
+      inh.push(...t.annotations.map((a) => `<code>${escHtml(a)}</code>`));
+    }
     if (t.superclass) {
-      inh.push(`<span>${t.kind === 'alias' ? 'Aliases' : 'Inherits'}: ${this.linkifyTypeSig(t.superclass)}</span>`);
+      const supLabel = t.kind === 'alias' || t.kind === 'type' ? 'Aliases' : 'Inherits';
+      inh.push(`<span>${supLabel}: ${this.linkifyTypeSig(t.superclass)}</span>`);
     }
     if (t.includes && t.includes.length > 0) {
       inh.push(`<span>Includes: ${t.includes.map((x) => this.linkifyTypeSig(x)).join(', ')}</span>`);
@@ -913,6 +967,7 @@ export class DocsViewerController {
 
       ${renderMethodZone('constructors', 'Constructors', 'fa-solid fa-wand-magic-sparkles', t.constructors, '')}
       ${renderMethodZone('class_methods', 'Class Methods', 'fa-solid fa-bolt', t.class_methods, '')}
+      ${renderMethodZone('c_functions', t.kind === 'lib' ? 'C Functions (fun)' : 'C-ABI Exports (fun)', 'fa-solid fa-plug', t.functions, '')}
       ${renderMethodZone('macros', isTopLevel ? 'Top-Level Macros' : 'Macros', 'fa-solid fa-code', t.macros, '')}
       ${
         isTopLevel

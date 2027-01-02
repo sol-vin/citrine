@@ -1460,7 +1460,8 @@ fun citrine_studio_wasm_extract_docs(req_json_ptr : LibC::Char*) : LibC::Char*
   proj_dir = doc["project_dir"]?.try(&.as_s?) || "/work/project"
   proj_name = doc["project_name"]?.try(&.as_s?) || "Game Project"
   entry_rel = doc["entry"]?.try(&.as_s?) || "main.cr"
-  res = Citrine::DocExtractor.extract_project_json(proj_dir, proj_name, entry_rel)
+  inc_clibs = doc["include_clibs"]?.try(&.as_bool?) || false
+  res = Citrine::DocExtractor.extract_project_json(proj_dir, proj_name, entry_rel, include_clibs: inc_clibs)
   GC.collect rescue nil
   Citrine::WebStudio.alloc_c_string(res)
 end

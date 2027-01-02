@@ -892,6 +892,7 @@ async function handleMessage(data) {
         project_dir: '/work/project',
         project_name: data.projectName || 'Game Project',
         entry: data.entry || 'main.cr',
+        include_clibs: Boolean(data.includeClibs),
       })
     );
     self.postMessage({ type: 'rpc-result', requestId, result: res });

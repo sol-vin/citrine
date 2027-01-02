@@ -59,6 +59,35 @@ module Citrine
         return dest
       end
 
+      # String#to_slice -> zero-copy Slice(UInt8) backed by this String's NUL-terminated buffer
+      if node.name == "to_slice" && node.obj && node.args.empty? &&
+         !user_type_defines_method?(node.obj, "to_slice") && is_string_type?(infer_expr_type(node.obj))
+        str_r = compile_node(node.obj.not_nil!, allocator, instructions, fn)
+        len_r = allocator.alloc_temp
+        instructions << Instruction.new(Instruction.call_native_raw(len_r, str_r, NativeId::StringSize))
+        one_r = emit_int32_const_reg(1, allocator, instructions)
+
+        seq_new = allocator.alloc_contiguous(3)
+        instructions << Instruction.encode_load_int(seq_new, TypeKind::Slice.value)
+        instructions << Instruction.encode_load_int((seq_new + 1).to_u8, 4_u16)
+        instructions << Instruction.encode_load_int((seq_new + 2).to_u8, 0_u16)
+        instructions << Instruction.new(Instruction.call_native_raw(dest, seq_new, NativeId::ObjectNew))
+        3.times { |i| allocator.free_temp((seq_new + i).to_u8) }
+
+        [{0_u16, str_r}, {1_u16, len_r}, {2_u16, one_r}, {3_u16, str_r}].each do |(f_idx, f_reg)|
+          seq_s = allocator.alloc_contiguous(3)
+          instructions << Instruction.encode_abc(Opcode::Move, seq_s, dest, 0_u8)
+          instructions << Instruction.encode_load_int((seq_s + 1).to_u8, f_idx)
+          instructions << Instruction.encode_abc(Opcode::Move, (seq_s + 2).to_u8, f_reg, 0_u8)
+          dummy = allocator.alloc_temp
+          instructions << Instruction.new(Instruction.call_native_raw(dummy, seq_s, NativeId::ObjectSetField))
+          allocator.free_temp(dummy)
+          3.times { |i| allocator.free_temp((seq_s + i).to_u8) }
+        end
+        [str_r, len_r, one_r].each { |r| allocator.free_temp(r) }
+        return dest
+      end
+
       # String#dup / String#clone -> allocates a fresh heap-backed String copy
       if (node.name == "dup" || node.name == "clone") && node.obj && node.args.empty? &&
          !user_type_defines_method?(node.obj, node.name) && is_string_type?(infer_expr_type(node.obj))
@@ -96,7 +125,13 @@ module Citrine
             ptr_reg = compile_sector_buffer_ptr(node.args[0], allocator, instructions, fn)
             len_reg = compile_node(node.args[1], allocator, instructions, fn)
           else
-            ptr_reg, len_reg = compile_raw_buffer_ptr_and_len(node.args[0], allocator, instructions, fn)
+            arg0_t = infer_expr_type(node.args[0])
+            if arg0_t.try(&.starts_with?("Pointer")) == true
+              ptr_reg = compile_node(node.args[0], allocator, instructions, fn)
+              len_reg = emit_c_abi_dispatch(CAbiDispatchOp::C_STRLEN, [ptr_reg], allocator, instructions)
+            else
+              ptr_reg, len_reg = compile_raw_buffer_ptr_and_len(node.args[0], allocator, instructions, fn)
+            end
           end
           cap_r = allocator.alloc_temp
           one_r = emit_int32_const_reg(1, allocator, instructions)
@@ -154,7 +189,8 @@ module Citrine
       end
 
       # Enum.new(val) / Enum.from_value(val) / Enum.from_value?(val) constructor
-      if (node.name == "new" || node.name == "from_value" || node.name == "from_value?") && @enums.has_key?(obj_str) && node.args.size > 0
+      if (node.name == "new" || node.name == "from_value" || node.name == "from_value?") &&
+         (@enums.has_key?(obj_str) || @enums.has_key?(normalize_type_name(obj_str))) && node.args.size > 0
         arg_reg = compile_node(node.args.first, allocator, instructions, fn)
         instructions << Instruction.encode_abc(Opcode::Move, dest, arg_reg, 0_u8)
         allocator.free_temp(arg_reg)

@@ -218,7 +218,105 @@ module Citrine
       end
     end
 
+    private def register_class_or_module_prop_def(
+      scope_name : String,
+      mname : String,
+      args : Array(Crystal::Arg),
+      dnode : Crystal::Def,
+      cls_info : ClassInfo?,
+      mod_info : ModuleInfo?,
+    )
+      if ci = cls_info
+        ci.class_methods[mname] = dnode
+      end
+      if mi = mod_info
+        mi.methods[mname] = dnode
+      end
+      register_overloaded_def("#{scope_name}.#{mname}", args, dnode)
+      register_overloaded_def("#{scope_name}::#{mname}", args, dnode)
+    end
+
+    private def extract_class_property_macro(
+      child : Crystal::Call,
+      scope_name : String,
+      cls_info : ClassInfo? = nil,
+      mod_info : ModuleInfo? = nil,
+    )
+      kind = child.name
+      short_scope = scope_name.split("::").last
+      child.args.each do |prop_arg|
+        prop_name : String
+        type_ast : Crystal::ASTNode? = nil
+        type_s : String? = nil
+        def_val : Crystal::ASTNode? = nil
+
+        case prop_arg
+        when Crystal::TypeDeclaration
+          prop_name = prop_arg.var.to_s.gsub(/^@@?/, "")
+          type_ast = prop_arg.declared_type
+          type_s = normalize_type_name(prop_arg.declared_type.to_s)
+          def_val = prop_arg.value
+        when Crystal::Assign
+          prop_name = prop_arg.target.to_s.gsub(/^@@?/, "")
+          def_val = prop_arg.value
+          type_s = infer_expr_type(def_val)
+        when Crystal::SymbolLiteral
+          prop_name = prop_arg.value
+        else
+          prop_name = prop_arg.to_s.gsub(/^@@?/, "")
+        end
+
+        cvar_name = "@@#{prop_name}"
+        if ci_top = cls_info
+          ci_top.class_fields[prop_name] = ci_top.class_fields.size
+        end
+        prop_key = "#{short_scope}::#{cvar_name}"
+        @class_prop_offsets[prop_key] ||= @class_prop_offsets.size
+
+        if kind == "class_getter?" || kind == "class_property?"
+          eff_t = type_s || "Bool"
+          @class_var_types[prop_key] = eff_t
+          @class_var_types["#{scope_name}::#{cvar_name}"] = eff_t
+          q_mname = "#{prop_name}?"
+          q_def = Crystal::Def.new("#{scope_name}.#{q_mname}", [] of Crystal::Arg, Crystal::ClassVar.new(cvar_name), return_type: Crystal::Path.new(["Bool"]))
+          register_class_or_module_prop_def(scope_name, q_mname, [] of Crystal::Arg, q_def, cls_info, mod_info)
+        elsif kind == "class_getter!" || kind == "class_property!"
+          non_nil_t = type_s ? type_s.rstrip('?') : nil
+          if non_nil_t
+            @class_var_types[prop_key] = "#{non_nil_t}?"
+            @class_var_types["#{scope_name}::#{cvar_name}"] = "#{non_nil_t}?"
+          end
+          q_mname = "#{prop_name}?"
+          q_def = Crystal::Def.new("#{scope_name}.#{q_mname}", [] of Crystal::Arg, Crystal::ClassVar.new(cvar_name), return_type: type_ast)
+          register_class_or_module_prop_def(scope_name, q_mname, [] of Crystal::Arg, q_def, cls_info, mod_info)
+
+          g_body = Crystal::Call.new(Crystal::ClassVar.new(cvar_name), "not_nil!")
+          g_def = Crystal::Def.new("#{scope_name}.#{prop_name}", [] of Crystal::Arg, g_body)
+          register_class_or_module_prop_def(scope_name, prop_name, [] of Crystal::Arg, g_def, cls_info, mod_info)
+        else
+          if type_s
+            @class_var_types[prop_key] = type_s
+            @class_var_types["#{scope_name}::#{cvar_name}"] = type_s
+          end
+          if kind == "class_property" || kind == "class_getter"
+            g_def = Crystal::Def.new("#{scope_name}.#{prop_name}", [] of Crystal::Arg, Crystal::ClassVar.new(cvar_name), return_type: type_ast)
+            register_class_or_module_prop_def(scope_name, prop_name, [] of Crystal::Arg, g_def, cls_info, mod_info)
+          end
+        end
+
+        if ["class_property", "class_setter", "class_property?", "class_property!"].includes?(kind)
+          s_mname = "#{prop_name}="
+          s_args = [Crystal::Arg.new("val", restriction: type_ast)]
+          s_body = Crystal::Assign.new(Crystal::ClassVar.new(cvar_name), Crystal::Var.new("val"))
+          s_def = Crystal::Def.new("#{scope_name}.#{s_mname}", s_args, s_body, return_type: type_ast)
+          register_class_or_module_prop_def(scope_name, s_mname, s_args, s_def, cls_info, mod_info)
+        end
+      end
+    end
+
     private def extract_class_members(cls_node : Crystal::ClassDef, cls_info : ClassInfo)
+      old_ns = @current_namespace
+      @current_namespace = cls_info.name.includes?("::") ? cls_info.name.split("::")[0...-1].join("::") : cls_info.name
       cls_info.is_abstract = cls_node.abstract?
       cls_info.is_struct = cls_node.struct?
       if sc = cls_node.superclass
@@ -445,18 +543,8 @@ module Citrine
                 cls_info.methods["#{prop_name}="] = setter_def
               end
             end
-          elsif ["class_property", "class_getter", "class_setter"].includes?(child.name) && child.args.size > 0
-            child.args.each do |prop_arg|
-              prop_name = case prop_arg
-                          when Crystal::TypeDeclaration then prop_arg.var.to_s
-                          when Crystal::Assign          then prop_arg.target.to_s
-                          when Crystal::SymbolLiteral   then prop_arg.value
-                          else                               prop_arg.to_s
-                          end
-              cls_info.class_fields[prop_name] = cls_info.class_fields.size
-              prop_key = "#{cls_info.name}::#{prop_name}"
-              @class_prop_offsets[prop_key] ||= @class_prop_offsets.size
-            end
+          elsif ["class_property", "class_getter", "class_setter", "class_property?", "class_getter?", "class_property!", "class_getter!"].includes?(child.name) && child.args.size > 0
+            extract_class_property_macro(child, cls_info.name, cls_info: cls_info)
           end
         when Crystal::TypeDeclaration
           if child.var.is_a?(Crystal::InstanceVar)
@@ -489,9 +577,13 @@ module Citrine
           end
         end
       end
+    ensure
+      @current_namespace = old_ns
     end
 
     private def extract_module_members(mod_node : Crystal::ModuleDef, mod_name : String, mod_info : ModuleInfo? = nil)
+      old_ns = @current_namespace
+      @current_namespace = mod_name
       body = mod_node.body
       nodes = body.is_a?(Crystal::Expressions) ? body.expressions : [body]
       nodes.each do |raw_child|
@@ -556,6 +648,8 @@ module Citrine
             @program_constants["#{mod_name}::#{c_name}"] = child.value
             @program_constants[c_name] = child.value
           end
+        elsif child.is_a?(Crystal::Call) && ["class_property", "class_getter", "class_setter", "class_property?", "class_getter?", "class_property!", "class_getter!"].includes?(child.name) && child.args.size > 0
+          extract_class_property_macro(child, mod_name, mod_info: mod_info)
         elsif child.is_a?(Crystal::Call) && (child.name == "include" || child.name == "extend") && child.args.size > 0
           inc_name = resolve_included_module_name(child.args[0])
           if inc_mod = @modules[inc_name]?
@@ -573,6 +667,8 @@ module Citrine
           end
         end
       end
+    ensure
+      @current_namespace = old_ns
     end
 
     # Pre-populates instance variable indices and inferred types (`@h = {} of String => String`)

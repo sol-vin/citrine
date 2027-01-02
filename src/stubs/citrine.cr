@@ -889,6 +889,18 @@ struct Texture
     Texture.new(h, width, height)
   end
 
+  # Creates an 8-bit indexed (`PSMT8`, `0x13`) texture + 256-entry CSM1-swizzled RGBA32 CLUT directly in GS VRAM.
+  def self.create_psmt8(width : Int32, height : Int32, pixels : Pointer(UInt8), swizzled_clut : Pointer(UInt32), bilinear : Bool = false) : Texture
+    h = Citrine.upload_texture_raw(width, height, 0x13, pixels.as(Pointer(UInt32)), swizzled_clut, bilinear ? 1 : 2)
+    Texture.new(h, width, height)
+  end
+
+  # Streams updated pixel and/or CSM1-swizzled CLUT buffers into this texture's existing GS VRAM blocks via DMA2.
+  def update_raw(pixels : Pointer(Void), swizzled_clut : Pointer(UInt32) = Pointer(UInt32).null) : Bool
+    return false if @handle == 0_u32
+    Citrine.update_texture_raw(@handle, pixels.as(Pointer(UInt32)), swizzled_clut) != 0
+  end
+
   # Returns the number of free 256-byte GS VRAM blocks remaining in the texture pool (`0..7424`).
   def self.vram_free_blocks : Int32
     Citrine.texture_query(0_u32, 7)

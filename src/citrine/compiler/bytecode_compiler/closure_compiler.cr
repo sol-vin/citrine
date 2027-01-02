@@ -373,6 +373,39 @@ module Citrine
     ) : UInt8
       arity = node.args.size
       if recv = node.obj
+        recv_s = recv.to_s.strip.gsub(/^::/, "")
+        if imp = (@c_import_map["#{recv_s}.#{node.name}"]? || (@current_namespace ? @c_import_map["#{@current_namespace}::#{recv_s}.#{node.name}"]? : nil))
+          dest = allocator.alloc_temp
+          raw_addr_r = emit_c_abi_dispatch(CAbiDispatchOp::IMPORT_FN_ADDR, [imp.import_idx] of (UInt8 | Int32), allocator, instructions)
+          proc_t_str = "Proc(#{(imp.param_types + [imp.return_type]).join(", ")})"
+          wrap_raw_c_fn_ptr_as_proc(raw_addr_r, proc_t_str, allocator, instructions, dest)
+          allocator.free_temp(raw_addr_r)
+          return dest
+        end
+
+        # Direct stateless module/class function ProcPointer (`->Mod.fn` with or without explicit arg types)
+        if recv.is_a?(Crystal::Path)
+          cand_keys = ["#{recv_s}.#{node.name}", "#{recv_s}::#{node.name}"]
+          if ns = @current_namespace
+            cand_keys << "#{ns}::#{recv_s}.#{node.name}"
+            cand_keys << "#{ns}::#{recv_s}::#{node.name}"
+          end
+          cand_keys.each do |ck|
+            f_idx = (arity > 0 ? @function_indices["#{ck}$#{arity}"]? : nil) || @function_indices[ck]?
+            if f_idx
+              dest = allocator.alloc_temp
+              eff_arity = arity > 0 ? arity : (@functions[f_idx]?.try(&.argc.to_i32) || 0)
+              seq_new = allocator.alloc_contiguous(3)
+              instructions << Instruction.encode_load_int(seq_new, f_idx)
+              instructions << Instruction.encode_load_int((seq_new + 1).to_u8, 0_u16)
+              instructions << Instruction.encode_load_int((seq_new + 2).to_u8, eff_arity)
+              instructions << Instruction.new(Instruction.call_native_raw(dest, seq_new, NativeId::ProcNew))
+              3.times { |i| allocator.free_temp((seq_new + i).to_u8) }
+              return dest
+            end
+          end
+        end
+
         synth_args = node.args.map_with_index do |t_node, idx|
           Crystal::Arg.new("__parg_#{idx}", restriction: t_node)
         end
@@ -383,7 +416,27 @@ module Citrine
       end
 
       dest = allocator.alloc_temp
-      func_idx = @function_indices["#{node.name}$#{arity}"]? || @function_indices[node.name]?
+      func_idx = (arity > 0 ? @function_indices["#{node.name}$#{arity}"]? : nil) ||
+                 @function_indices["#{node.name}$0"]?.try { |idx| arity == 0 ? idx : nil } ||
+                 @function_indices[node.name]?
+
+      if func_idx.nil? && (ns = @current_namespace)
+        parts = ns.split("::")
+        parts.size.times do |i|
+          cand_prefix = parts[0..(parts.size - 1 - i)].join("::")
+          [".", "::"].each do |sep|
+            ck = "#{cand_prefix}#{sep}#{node.name}"
+            f_idx = (arity > 0 ? @function_indices["#{ck}$#{arity}"]? : @function_indices["#{ck}$0"]?) ||
+                    @function_indices[ck]?
+            if f_idx
+              func_idx = f_idx
+              break
+            end
+          end
+          break if func_idx
+        end
+      end
+
       if func_idx.nil? && @current_class
         synth_args = node.args.map_with_index do |t_node, idx|
           Crystal::Arg.new("__parg_#{idx}", restriction: t_node)
@@ -398,10 +451,11 @@ module Citrine
         compile_error("Undefined function '#{node.name}' for ProcPointer", node)
       end
 
+      eff_arity = arity > 0 ? arity : (@functions[func_idx]?.try(&.argc.to_i32) || 0)
       seq_new = allocator.alloc_contiguous(3)
       instructions << Instruction.encode_load_int(seq_new, func_idx)
       instructions << Instruction.encode_load_int((seq_new + 1).to_u8, 0_u16)
-      instructions << Instruction.encode_load_int((seq_new + 2).to_u8, arity)
+      instructions << Instruction.encode_load_int((seq_new + 2).to_u8, eff_arity)
       instructions << Instruction.new(Instruction.call_native_raw(dest, seq_new, NativeId::ProcNew))
       3.times { |i| allocator.free_temp((seq_new + i).to_u8) }
       dest
@@ -492,6 +546,22 @@ module Citrine
         raw_scope = @current_class.try(&.name) || @current_namespace || fn.name.split("#").first.split(".").first
         scope = raw_scope.split("::").last
         prop_key = "#{scope}::#{exp.name}"
+        cvar_t = @class_var_types[prop_key]? || @class_var_types["#{raw_scope}::#{exp.name}"]?
+        if is_c_record_type?(cvar_t)
+          allocator.free_temp(dest)
+          return emit_bss_slot_read(prop_key, allocator, instructions)
+        end
+        prop_offset = @class_prop_offsets[prop_key] ||= @class_prop_offsets.size
+        addr_val = @class_prop_base + (prop_offset.to_u32 * 4)
+        c_idx = add_constant(ConstValue.new(ConstType::Int32, int_val: addr_val.to_i32))
+        instructions << Instruction.encode_ab_imm(Opcode::LoadConst, dest, c_idx.to_u16)
+        dest
+      when Crystal::Global
+        prop_key = "$global::#{exp.name}"
+        if is_c_record_type?(@var_types[exp.name]?)
+          allocator.free_temp(dest)
+          return emit_bss_slot_read(prop_key, allocator, instructions)
+        end
         prop_offset = @class_prop_offsets[prop_key] ||= @class_prop_offsets.size
         addr_val = @class_prop_base + (prop_offset.to_u32 * 4)
         c_idx = add_constant(ConstValue.new(ConstType::Int32, int_val: addr_val.to_i32))

@@ -132,6 +132,58 @@ module Citrine
           invalidate_vreg_cache!
           emitter.call("cshim_memcpy")
           store_vreg(dst.to_u8, V0, emitter)
+        when CAbiDispatchOp::IMPORT_FN_ADDR
+          imp_idx = @bb_known_ints[(base + 1).to_u8]? || 0
+          prof = @profile
+          if prof && (imp = prof.c_imports[imp_idx]?)
+            lbl = if plan = @c_link_plan
+                    plan.call_label_for(imp.c_symbol)
+                  elsif RuntimeSubroutines.provides_c_shim?(imp.c_symbol)
+                    RuntimeSubroutines.c_shim_label(imp.c_symbol)
+                  else
+                    "clnk_#{imp.c_symbol}"
+                  end
+            emitter.la(V0, lbl)
+            store_vreg(dst.to_u8, V0, emitter)
+          else
+            store_vreg_zero(dst.to_u8, emitter)
+          end
+        when CAbiDispatchOp::C_MEM_SET
+          load_vreg((base + 1).to_u8, A0, emitter)
+          load_vreg((base + 2).to_u8, A1, emitter)
+          if known_len = @bb_known_ints[(base + 3).to_u8]?
+            emitter.li(A2, known_len)
+          else
+            load_vreg((base + 3).to_u8, A2, emitter)
+          end
+          invalidate_vreg_cache!
+          emitter.call("cshim_memset")
+          store_vreg(dst.to_u8, V0, emitter)
+        when CAbiDispatchOp::C_MEM_CMP
+          load_vreg((base + 1).to_u8, A0, emitter)
+          load_vreg((base + 2).to_u8, A1, emitter)
+          if known_len = @bb_known_ints[(base + 3).to_u8]?
+            emitter.li(A2, known_len)
+          else
+            load_vreg((base + 3).to_u8, A2, emitter)
+          end
+          invalidate_vreg_cache!
+          emitter.call("cshim_memcmp")
+          store_vreg(dst.to_u8, V0, emitter)
+        when CAbiDispatchOp::C_STRLEN
+          load_vreg((base + 1).to_u8, A0, emitter)
+          lbl_null = "cstrlen_z_#{fn_idx}_#{pc}"
+          lbl_done = "cstrlen_d_#{fn_idx}_#{pc}"
+          emitter.beqz(A0, lbl_null)
+          emitter.nop
+          invalidate_vreg_cache!
+          emitter.call("cshim_strlen")
+          emitter.j(lbl_done)
+          emitter.nop
+          emitter.label(lbl_null)
+          emitter.move(V0, ZERO)
+          emitter.label(lbl_done)
+          store_vreg(dst.to_u8, V0, emitter)
         else
           store_vreg_zero(dst.to_u8, emitter)
         end
@@ -141,77 +193,94 @@ module Citrine
         known_off = @bb_known_ints[(arg_base + 1).to_u8]?
         mode = @bb_known_ints[(arg_base + 2).to_u8]? || CAbiDispatchOp::LOAD_U32_ALIGNED
 
-        load_vreg(arg_base.to_u8, T0, emitter)
         imm_off = 0
+        r_base = T0
         if known_off && known_off >= -32768 && known_off <= 32760
           imm_off = known_off
+          r_base = load_vreg_src(arg_base.to_u8, emitter)
         else
-          load_vreg((arg_base + 1).to_u8, T1, emitter)
-          emitter.addu(T0, T0, T1)
+          r_ptr0 = load_vreg_src(arg_base.to_u8, emitter)
+          r_off = load_vreg_src((arg_base + 1).to_u8, emitter, pin: r_ptr0)
+          emitter.addu(T0, r_ptr0, r_off)
         end
 
         case mode
         when CAbiDispatchOp::LOAD_U8
-          emitter.lbu(V0, imm_off, T0)
+          c_dst = prepare_vreg_write_reg(dst.to_u8)
+          emitter.lbu(c_dst, imm_off, r_base)
+          emitter.sw(c_dst, (dst * 4), FP)
+          return
         when CAbiDispatchOp::LOAD_I8
-          emitter.lb(V0, imm_off, T0)
+          c_dst = prepare_vreg_write_reg(dst.to_u8)
+          emitter.lb(c_dst, imm_off, r_base)
+          emitter.sw(c_dst, (dst * 4), FP)
+          return
         when CAbiDispatchOp::LOAD_U16_ALIGNED
-          emitter.lhu(V0, imm_off, T0)
+          c_dst = prepare_vreg_write_reg(dst.to_u8)
+          emitter.lhu(c_dst, imm_off, r_base)
+          emitter.sw(c_dst, (dst * 4), FP)
+          return
         when CAbiDispatchOp::LOAD_I16_ALIGNED
-          emitter.lh(V0, imm_off, T0)
+          c_dst = prepare_vreg_write_reg(dst.to_u8)
+          emitter.lh(c_dst, imm_off, r_base)
+          emitter.sw(c_dst, (dst * 4), FP)
+          return
         when CAbiDispatchOp::LOAD_U16_PACKED
-          emitter.lbu(T2, imm_off, T0)
-          emitter.lbu(T3, imm_off + 1, T0)
+          emitter.lbu(T2, imm_off, r_base)
+          emitter.lbu(T3, imm_off + 1, r_base)
           emitter.sll(T3, T3, 8)
           emitter.or_(V0, T2, T3)
         when CAbiDispatchOp::LOAD_I16_PACKED
-          emitter.lbu(T2, imm_off, T0)
-          emitter.lb(T3, imm_off + 1, T0) # hardware sign-extends MSB!
+          emitter.lbu(T2, imm_off, r_base)
+          emitter.lb(T3, imm_off + 1, r_base) # hardware sign-extends MSB!
           emitter.sll(T3, T3, 8)
           emitter.or_(V0, T2, T3)
         when CAbiDispatchOp::LOAD_U32_PACKED
-          emitter.lbu(V0, imm_off, T0)
-          emitter.lbu(T2, imm_off + 1, T0)
+          emitter.lbu(V0, imm_off, r_base)
+          emitter.lbu(T2, imm_off + 1, r_base)
           emitter.sll(T2, T2, 8)
           emitter.or_(V0, V0, T2)
-          emitter.lbu(T2, imm_off + 2, T0)
+          emitter.lbu(T2, imm_off + 2, r_base)
           emitter.sll(T2, T2, 16)
           emitter.or_(V0, V0, T2)
-          emitter.lbu(T2, imm_off + 3, T0)
+          emitter.lbu(T2, imm_off + 3, r_base)
           emitter.sll(T2, T2, 24)
           emitter.or_(V0, V0, T2)
         when CAbiDispatchOp::LOAD_F64_ALIGNED
-          emitter.lw(A0, imm_off, T0)
-          emitter.lw(A1, imm_off + 4, T0)
+          emitter.lw(A0, imm_off, r_base)
+          emitter.lw(A1, imm_off + 4, r_base)
           invalidate_vreg_cache!
           emitter.call("cshim___truncdfsf2")
           emitter.mfc1(V0, F0)
         when CAbiDispatchOp::LOAD_F64_PACKED
-          emitter.lbu(A0, imm_off, T0)
-          emitter.lbu(T2, imm_off + 1, T0)
+          emitter.lbu(A0, imm_off, r_base)
+          emitter.lbu(T2, imm_off + 1, r_base)
           emitter.sll(T2, T2, 8)
           emitter.or_(A0, A0, T2)
-          emitter.lbu(T2, imm_off + 2, T0)
+          emitter.lbu(T2, imm_off + 2, r_base)
           emitter.sll(T2, T2, 16)
           emitter.or_(A0, A0, T2)
-          emitter.lbu(T2, imm_off + 3, T0)
+          emitter.lbu(T2, imm_off + 3, r_base)
           emitter.sll(T2, T2, 24)
           emitter.or_(A0, A0, T2)
-          emitter.lbu(A1, imm_off + 4, T0)
-          emitter.lbu(T2, imm_off + 5, T0)
+          emitter.lbu(A1, imm_off + 4, r_base)
+          emitter.lbu(T2, imm_off + 5, r_base)
           emitter.sll(T2, T2, 8)
           emitter.or_(A1, A1, T2)
-          emitter.lbu(T2, imm_off + 6, T0)
+          emitter.lbu(T2, imm_off + 6, r_base)
           emitter.sll(T2, T2, 16)
           emitter.or_(A1, A1, T2)
-          emitter.lbu(T2, imm_off + 7, T0)
+          emitter.lbu(T2, imm_off + 7, r_base)
           emitter.sll(T2, T2, 24)
           emitter.or_(A1, A1, T2)
           invalidate_vreg_cache!
           emitter.call("cshim___truncdfsf2")
           emitter.mfc1(V0, F0)
         else # LOAD_U32_ALIGNED
-          emitter.lw(V0, imm_off, T0)
+          c_dst = prepare_vreg_write_reg(dst.to_u8)
+          emitter.lw(c_dst, imm_off, r_base)
+          emitter.sw(c_dst, (dst * 4), FP)
+          return
         end
 
         store_vreg(dst.to_u8, V0, emitter)
@@ -221,39 +290,41 @@ module Citrine
         known_off = @bb_known_ints[(arg_base + 1).to_u8]?
         mode = @bb_known_ints[(arg_base + 3).to_u8]? || CAbiDispatchOp::STORE_U32_ALIGNED
 
-        load_vreg(arg_base.to_u8, T0, emitter)
         imm_off = 0
+        r_base = T0
         if known_off && known_off >= -32768 && known_off <= 32756
           imm_off = known_off
+          r_base = load_vreg_src(arg_base.to_u8, emitter)
         else
-          load_vreg((arg_base + 1).to_u8, T1, emitter)
-          emitter.addu(T0, T0, T1)
+          r_ptr0 = load_vreg_src(arg_base.to_u8, emitter)
+          r_off = load_vreg_src((arg_base + 1).to_u8, emitter, pin: r_ptr0)
+          emitter.addu(T0, r_ptr0, r_off)
         end
-        load_vreg((arg_base + 2).to_u8, T2, emitter)
+        r_val = load_vreg_src((arg_base + 2).to_u8, emitter, pin: r_base)
 
         case mode
         when CAbiDispatchOp::STORE_U8
-          emitter.sb(T2, imm_off, T0)
+          emitter.sb(r_val, imm_off, r_base)
         when CAbiDispatchOp::STORE_U16_ALIGNED
-          emitter.sh(T2, imm_off, T0)
+          emitter.sh(r_val, imm_off, r_base)
         when CAbiDispatchOp::STORE_U16_PACKED
-          emitter.sb(T2, imm_off, T0)
-          emitter.srl(T3, T2, 8)
-          emitter.sb(T3, imm_off + 1, T0)
+          emitter.sb(r_val, imm_off, r_base)
+          emitter.srl(T3, r_val, 8)
+          emitter.sb(T3, imm_off + 1, r_base)
         when CAbiDispatchOp::STORE_U32_PACKED
-          emitter.sb(T2, imm_off, T0)
-          emitter.srl(T3, T2, 8)
-          emitter.sb(T3, imm_off + 1, T0)
-          emitter.srl(T3, T2, 16)
-          emitter.sb(T3, imm_off + 2, T0)
-          emitter.srl(T3, T2, 24)
-          emitter.sb(T3, imm_off + 3, T0)
+          emitter.sb(r_val, imm_off, r_base)
+          emitter.srl(T3, r_val, 8)
+          emitter.sb(T3, imm_off + 1, r_base)
+          emitter.srl(T3, r_val, 16)
+          emitter.sb(T3, imm_off + 2, r_base)
+          emitter.srl(T3, r_val, 24)
+          emitter.sb(T3, imm_off + 3, r_base)
         when CAbiDispatchOp::STORE_F64_ALIGNED
           emitter.addiu(SP, SP, -16)
-          emitter.addiu(T3, T0, imm_off)
+          emitter.addiu(T3, r_base, imm_off)
           emitter.sw(T3, 0, SP)
-          emitter.sw(T2, 4, SP)
-          emitter.mtc1(T2, F12)
+          emitter.sw(r_val, 4, SP)
+          emitter.mtc1(r_val, F12)
           invalidate_vreg_cache!
           emitter.call("cshim___extendsfdf2")
           emitter.lw(T3, 0, SP)
@@ -261,12 +332,14 @@ module Citrine
           emitter.addiu(SP, SP, 16)
           emitter.sw(V0, 0, T3)
           emitter.sw(V1, 4, T3)
+          store_vreg(dst.to_u8, T2, emitter)
+          return
         when CAbiDispatchOp::STORE_F64_PACKED
           emitter.addiu(SP, SP, -16)
-          emitter.addiu(T3, T0, imm_off)
+          emitter.addiu(T3, r_base, imm_off)
           emitter.sw(T3, 0, SP)
-          emitter.sw(T2, 4, SP)
-          emitter.mtc1(T2, F12)
+          emitter.sw(r_val, 4, SP)
+          emitter.mtc1(r_val, F12)
           invalidate_vreg_cache!
           emitter.call("cshim___extendsfdf2")
           emitter.lw(T3, 0, SP)
@@ -286,20 +359,41 @@ module Citrine
           emitter.sb(T1, 6, T3)
           emitter.srl(T1, V1, 24)
           emitter.sb(T1, 7, T3)
+          store_vreg(dst.to_u8, T2, emitter)
+          return
         else # STORE_U32_ALIGNED
-          emitter.sw(T2, imm_off, T0)
+          emitter.sw(r_val, imm_off, r_base)
         end
 
-        store_vreg(dst.to_u8, T2, emitter)
+        if r_val == ZERO
+          store_vreg_zero(dst.to_u8, emitter)
+        else
+          emitter.sw(r_val, (dst * 4), FP)
+          @zero_vregs.delete(dst.to_u8)
+          @bb_known_ints.delete(dst.to_u8)
+          3.times { |j| @cached_vregs[j] = -1 if @cached_vregs[j] == dst }
+        end
       end
 
-      # Emits a full MIPS O32 call into compiled C/C++ or freestanding runtime shim code.
+      # Emits a compact call to a shared per-import MIPS O32 marshaling stub (`cimp_stub_<import_idx>`).
       private def emit_c_import_o32_call(import_idx : Int32, dst : Int32, arg_vreg_base : Int32, emitter : MipsEmitter)
         prof = @profile
-        unless prof && (imp = prof.c_imports[import_idx]?)
+        unless prof && prof.c_imports.has_key?(import_idx)
           store_vreg_zero(dst.to_u8, emitter)
           return
         end
+
+        @needed_c_import_stubs << import_idx
+        invalidate_vreg_cache!
+        emitter.addiu(A0, FP, arg_vreg_base * 4)
+        emitter.call("cimp_stub_#{import_idx}")
+        store_vreg(dst.to_u8, V0, emitter)
+      end
+
+      # Emits the shared MIPS O32 marshaling body for `cimp_stub_<import_idx>` (`A0 = &FP[arg_vreg_base]`).
+      private def emit_c_import_o32_stub(import_idx : Int32, imp : ProfileCImport, emitter : MipsEmitter)
+        stub_lbl = "cimp_stub_#{import_idx}"
+        return if emitter.labels.has_key?(stub_lbl)
 
         target_lbl = if plan = @c_link_plan
                        plan.call_label_for(imp.c_symbol)
@@ -312,42 +406,43 @@ module Citrine
         plans, total_words = compute_o32_arg_plans(imp.param_kinds, imp.variadic)
         arg_area_bytes = ((Math.max(total_words, 4) * 4) + 15) & ~15
         save_base = arg_area_bytes
-        frame_bytes = arg_area_bytes + 16 # 16B-aligned frame: [0..arg_area_bytes-1] O32 args, [save_base..+12] FP/GP/prev_c_fp
+        frame_bytes = arg_area_bytes + 32 # 16B-aligned: [0..arg_area_bytes-1] O32 args, [save_base..+16] FP/GP/prev_c_fp/RA/S0
 
-        invalidate_vreg_cache!
+        emitter.label(stub_lbl)
         emitter.addiu(SP, SP, -frame_bytes)
         emitter.sw(FP, save_base + 0, SP)
         emitter.sw(GP, save_base + 4, SP)
+        emitter.sw(RA, save_base + 12, SP)
+        emitter.sw(S0, save_base + 16, SP)
         emitter.lui(T0, MemoryMap::SPRAM_UPPER16)
         emitter.lw(T1, MemoryMap::SPRAM_C_SAVED_FP, T0)
         emitter.sw(T1, save_base + 8, SP)
         emitter.sw(FP, MemoryMap::SPRAM_C_SAVED_FP, T0)
+        emitter.move(S0, A0)
 
-        # Stage all O32 argument word slots into [0..total_words*4)($sp) while $fp still points to Citrine's frame
         plans.each_with_index do |ap, idx|
-          v_off = (arg_vreg_base + idx) * 4
+          v_off = idx * 4
           if ap.kind == CAbiPrimKind::Float64
-            emitter.lwc1(F12, v_off, FP)
+            emitter.lwc1(F12, v_off, S0)
             emitter.call("cshim___extendsfdf2")
             emitter.sw(V0, ap.word_slot * 4, SP)
             emitter.sw(V1, (ap.word_slot + 1) * 4, SP)
           elsif ap.kind == CAbiPrimKind::Int64
-            emitter.lw(T0, v_off, FP)
+            emitter.lw(T0, v_off, S0)
             emitter.sra(T1, T0, 31)
             emitter.sw(T0, ap.word_slot * 4, SP)
             emitter.sw(T1, (ap.word_slot + 1) * 4, SP)
           elsif ap.kind == CAbiPrimKind::UInt64
-            emitter.lw(T0, v_off, FP)
+            emitter.lw(T0, v_off, S0)
             emitter.sw(T0, ap.word_slot * 4, SP)
             emitter.sw(ZERO, (ap.word_slot + 1) * 4, SP)
           else
-            emitter.lw(T0, v_off, FP)
+            emitter.lw(T0, v_off, S0)
             emit_narrow_c_normalize(T0, ap.kind, emitter)
             emitter.sw(T0, ap.word_slot * 4, SP)
           end
         end
 
-        # Populate MIPS O32 argument registers ($a0..$a3 and leading $f12/$f14) from staged slots
         Math.min(total_words, 4).times do |slot|
           emitter.lw(ARG_REGS[slot], slot * 4, SP)
         end
@@ -364,7 +459,6 @@ module Citrine
         emitter.jal(target_lbl)
         emitter.nop
 
-        # Convert return value before restoring $sp
         case imp.ret_kind
         when CAbiPrimKind::Void
           emitter.move(V0, ZERO)
@@ -379,15 +473,21 @@ module Citrine
           emit_narrow_c_normalize(V0, imp.ret_kind, emitter)
         end
 
-        # Restore Citrine's $fp, $gp, and nested SPRAM_C_SAVED_FP
-        emitter.lw(FP, save_base + 0, SP)
-        emitter.lw(GP, save_base + 4, SP)
-        emitter.lw(T1, save_base + 8, SP)
-        emitter.lui(T0, MemoryMap::SPRAM_UPPER16)
-        emitter.sw(T1, MemoryMap::SPRAM_C_SAVED_FP, T0)
-        emitter.addiu(SP, SP, frame_bytes)
-
-        store_vreg(dst.to_u8, V0, emitter)
+        if frame_bytes == 48 && save_base == 16
+          emitter.j("citrine_cimp_epilogue_48")
+          emitter.nop
+        else
+          emitter.lw(FP, save_base + 0, SP)
+          emitter.lw(GP, save_base + 4, SP)
+          emitter.lw(T1, save_base + 8, SP)
+          emitter.lui(T0, MemoryMap::SPRAM_UPPER16)
+          emitter.sw(T1, MemoryMap::SPRAM_C_SAVED_FP, T0)
+          emitter.lw(S0, save_base + 16, SP)
+          emitter.lw(RA, save_base + 12, SP)
+          emitter.addiu(SP, SP, frame_bytes)
+          emitter.jr(RA)
+          emitter.nop
+        end
       end
 
       # Emits all reverse C->Crystal exported `fun` trampolines, `Proc#pointer` 16-slot callback pools,
@@ -396,12 +496,53 @@ module Citrine
         prof = @profile
         return unless prof
 
+        @needed_c_import_stubs.to_a.sort!.each do |imp_idx|
+          if imp = prof.c_imports[imp_idx]?
+            emit_c_import_o32_stub(imp_idx, imp, emitter)
+          end
+        end
+
+        if !@needed_c_import_stubs.empty? && !emitter.labels.has_key?("citrine_cimp_epilogue_48")
+          emitter.label("citrine_cimp_epilogue_48")
+          emitter.lw(FP, 16, SP)
+          emitter.lw(GP, 20, SP)
+          emitter.lw(T1, 24, SP)
+          emitter.lui(T0, MemoryMap::SPRAM_UPPER16)
+          emitter.sw(T1, MemoryMap::SPRAM_C_SAVED_FP, T0)
+          emitter.lw(S0, 32, SP)
+          emitter.lw(RA, 28, SP)
+          emitter.jr(RA)
+          emitter.addiu(SP, SP, 48)
+        end
+
+        emitted_any_cexp = false
+        plan = @c_link_plan
         prof.c_exports.each do |exp|
+          next if plan && plan.active? && !plan.referenced_exports.includes?(exp.c_symbol)
+          emitted_any_cexp = true
           emit_c_export_trampoline(exp, emitter)
+        end
+
+        if emitted_any_cexp && !emitter.labels.has_key?("citrine_cexp_epilogue_64")
+          emitter.label("citrine_cexp_epilogue_64")
+          emitter.lw(S4, 32, SP)
+          emitter.lw(S3, 36, SP)
+          emitter.lw(S2, 40, SP)
+          emitter.lw(S1, 44, SP)
+          emitter.lw(S0, 48, SP)
+          emitter.lw(GP, 52, SP)
+          emitter.lw(FP, 56, SP)
+          emitter.lw(RA, 60, SP)
+          emitter.jr(RA)
+          emitter.addiu(SP, SP, 64)
         end
 
         prof.c_callback_sigs.keys.sort!.each do |sig_idx|
           emit_c_callback_pool(prof.c_callback_sigs[sig_idx], emitter)
+        end
+
+        if (emitted_any_cexp || !prof.c_callback_sigs.empty?) && !emitter.labels.has_key?("citrine_cabi_load_fp")
+          emit_shared_cabi_load_fp_helper(emitter)
         end
 
         unless prof.c_callback_sigs.empty?
@@ -409,9 +550,12 @@ module Citrine
         end
       end
 
-      # Emits helper calculating active Citrine `$fp` (in `S0`), saved `SPRAM_ACTIVE_REG_END` (`S1`),
-      # saved `SPRAM_OVERFLOW_PTR` (`S2`), and safe `caller_bytes` (`S3`) when C calls back into Crystal.
-      private def emit_load_citrine_fp_and_caller_bytes(tag : String, emitter : MipsEmitter)
+      # Emits shared leaf helper `citrine_cabi_load_fp` calculating active Citrine `$fp` (in `S0` & `FP`),
+      # saved `SPRAM_ACTIVE_REG_END` (`S1`), saved `SPRAM_OVERFLOW_PTR` (`S2`), and safe `caller_bytes` (`S3`)
+      # when C calls back into Crystal.
+      private def emit_shared_cabi_load_fp_helper(emitter : MipsEmitter)
+        tag = "cabi_lfp"
+        emitter.label("citrine_cabi_load_fp")
         emitter.lui(T0, MemoryMap::SPRAM_UPPER16)
         emitter.lw(S0, MemoryMap::SPRAM_C_SAVED_FP, T0)
         emitter.bnez(S0, "#{tag}_fp_ok")
@@ -455,6 +599,8 @@ module Citrine
         emitter.label("#{tag}_fiber")
         emitter.li(S3, 1024)
         emitter.label("#{tag}_ready")
+        emitter.jr(RA)
+        emitter.move(FP, S0)
       end
 
       # Emits MIPS O32 -> Citrine trampoline `cexp_<c_symbol>` for an exported top-level Crystal `fun`.
@@ -488,8 +634,7 @@ module Citrine
         emitter.sw(S3, 36, SP)
         emitter.sw(S4, 32, SP)
 
-        emit_load_citrine_fp_and_caller_bytes("cexp_#{exp.fn_idx}", emitter)
-        emitter.move(FP, S0)
+        emitter.call("citrine_cabi_load_fp")
 
         fn_meta = (exp.fn_idx >= 0 && exp.fn_idx < @fns.size) ? @fns[exp.fn_idx] : nil
         callee_regs = fn_meta ? Math.max(fn_meta.num_regs.to_i32, exp.param_kinds.size + 4) : (exp.param_kinds.size + 8)
@@ -501,6 +646,7 @@ module Citrine
         emitter.move(S4, V1) # new callee $fp
 
         # Marshal O32 arguments from [frame_bytes + word_slot*4](SP) into Citrine virtual registers $r0..$r_{N-1}
+        prof = @profile
         plans.each_with_index do |ap, idx|
           src_off = frame_bytes + (ap.word_slot * 4)
           if ap.kind == CAbiPrimKind::Float64
@@ -508,6 +654,19 @@ module Citrine
             emitter.lw(A1, src_off + 4, SP)
             emitter.call("cshim___truncdfsf2")
             emitter.swc1(F0, idx * 4, S4)
+          elsif ap.kind == CAbiPrimKind::ProcPtr
+            sig_idx = (exp.param_sig_idxs[idx]? || -1)
+            eff_sig = sig_idx >= 0 ? sig_idx : 0
+            arity = (prof && (csig = prof.c_callback_sigs[eff_sig]?)) ? csig.param_kinds.size : 0
+            skip_lbl = "cexp_#{exp.c_symbol}_fpz_#{idx}"
+            emitter.lw(A1, src_off, SP)
+            emitter.beqz(A1, skip_lbl)
+            emitter.sw(ZERO, idx * 4, S4)
+            emitter.li(A0, -1 - eff_sig)
+            emitter.li(A2, arity)
+            emitter.call("Citrine_ProcNew")
+            emitter.sw(V0, idx * 4, S4)
+            emitter.label(skip_lbl)
           else
             emitter.lw(T0, src_off, SP)
             emit_narrow_c_normalize(T0, ap.kind, emitter)
@@ -536,20 +695,17 @@ module Citrine
         when CAbiPrimKind::Float64
           emitter.mtc1(V0, F12)
           emitter.call("cshim___extendsfdf2")
+        when CAbiPrimKind::ProcPtr
+          if exp.ret_sig_idx >= 0
+            emitter.move(A0, V0)
+            emitter.call("ccballoc_#{exp.ret_sig_idx}")
+          end
         else
           emit_narrow_c_normalize(V0, exp.ret_kind, emitter)
         end
 
-        emitter.lw(S4, 32, SP)
-        emitter.lw(S3, 36, SP)
-        emitter.lw(S2, 40, SP)
-        emitter.lw(S1, 44, SP)
-        emitter.lw(S0, 48, SP)
-        emitter.lw(GP, 52, SP)
-        emitter.lw(FP, 56, SP)
-        emitter.lw(RA, 60, SP)
-        emitter.jr(RA)
-        emitter.addiu(SP, SP, frame_bytes)
+        emitter.j("citrine_cexp_epilogue_64")
+        emitter.nop
       end
 
       # Emits 16-slot GC-rooted callback trampoline pool (`ccballoc_<sig_idx>`, `ccbslot_<sig_idx>_0..15`, `ccbinv_<sig_idx>`)
@@ -680,8 +836,7 @@ module Citrine
         emitter.addu(T1, T1, T2)
         emitter.lw(S4, 0, T1)
 
-        emit_load_citrine_fp_and_caller_bytes("ccbinv_#{sig.sig_idx}", emitter)
-        emitter.move(FP, S0)
+        emitter.call("citrine_cabi_load_fp")
 
         plans.each_with_index do |ap, idx|
           src_off = frame_bytes + (ap.word_slot * 4)

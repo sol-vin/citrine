@@ -25,7 +25,9 @@ module Citrine
       c_symbol : String,
       fn_idx : Int32,
       ret_kind : CAbiPrimKind,
-      param_kinds : Array(CAbiPrimKind)
+      param_kinds : Array(CAbiPrimKind),
+      ret_sig_idx : Int32 = -1,
+      param_sig_idxs : Array(Int32) = [] of Int32
 
     record ProfileCCallbackSig,
       sig_idx : Int32,
@@ -83,6 +85,15 @@ module Citrine
       )
       end
 
+      private def self.parse_prim_token(tok : String) : Tuple(CAbiPrimKind, Int32)
+        t = tok.strip
+        if t.starts_with?("fp:")
+          {CAbiPrimKind::ProcPtr, t[3..-1].to_i32? || -1}
+        else
+          {CAbiPrimKind.from_code(t), -1}
+        end
+      end
+
       private def self.parse_prim_csv(csv : String) : Array(CAbiPrimKind)
         return [] of CAbiPrimKind if csv.empty?
         csv.split(",").map { |c| CAbiPrimKind.from_code(c.strip) }
@@ -120,9 +131,18 @@ module Citrine
             if parts.size >= 4
               c_sym = parts[1]
               if fn_i = parts[2].to_i32?
-                ret_k = CAbiPrimKind.from_code(parts[3])
-                p_kinds = parse_prim_csv(parts[4]? || "")
-                profile.c_exports << ProfileCExport.new(c_sym, fn_i, ret_k, p_kinds)
+                ret_k, ret_sig = parse_prim_token(parts[3])
+                raw_csv = parts[4]? || ""
+                p_kinds = [] of CAbiPrimKind
+                p_sigs = [] of Int32
+                unless raw_csv.empty?
+                  raw_csv.split(",").each do |tok|
+                    pk, psig = parse_prim_token(tok)
+                    p_kinds << pk
+                    p_sigs << psig
+                  end
+                end
+                profile.c_exports << ProfileCExport.new(c_sym, fn_i, ret_k, p_kinds, ret_sig, p_sigs)
               end
             end
           elsif s.starts_with?("citrine:c_sig\t")

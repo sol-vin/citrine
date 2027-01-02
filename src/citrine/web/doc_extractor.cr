@@ -86,13 +86,14 @@ module Citrine
 
       property full_name : String
       property short_name : String
-      property kind : String # "module" | "class" | "struct" | "enum" | "record" | "alias" | "annotation" | "script"
+      property kind : String # "module" | "class" | "struct" | "enum" | "record" | "alias" | "annotation" | "script" | "lib" | "cstruct" | "cunion" | "type"
       property superclass : String = ""
       property require_path : String = ""
       property doc : String = ""
       property summary : String = ""
       property file : String = ""
       property line : Int32 = 1
+      property annotations : Array(String) = [] of String
       property includes : Array(String) = [] of String
       property extends : Array(String) = [] of String
       property constants : Array(ConstantDoc) = [] of ConstantDoc
@@ -100,6 +101,7 @@ module Citrine
       property constructors : Array(MethodDoc) = [] of MethodDoc
       property class_methods : Array(MethodDoc) = [] of MethodDoc
       property instance_methods : Array(MethodDoc) = [] of MethodDoc
+      property functions : Array(MethodDoc) = [] of MethodDoc
       property macros : Array(MethodDoc) = [] of MethodDoc
 
       def initialize(@full_name : String, @short_name : String, @kind : String)
@@ -154,6 +156,8 @@ module Citrine
       property ok : Bool = true
       property project_name : String
       property overview_markdown : String
+      property include_clibs : Bool = false
+      property hidden_clib_count : Int32 = 0
       property game_meta : GameMetadataSummary
       property pages : Array(MarkdownPageDoc)
       property types : Array(TypeDoc)
@@ -166,6 +170,8 @@ module Citrine
         @pages : Array(MarkdownPageDoc),
         @types : Array(TypeDoc),
         @warnings : Array(ParseWarningDoc),
+        @include_clibs : Bool = false,
+        @hidden_clib_count : Int32 = 0,
       )
       end
     end
@@ -225,11 +231,14 @@ module Citrine
     private class AstExtractor
       getter types : Hash(String, TypeDoc)
       getter meta : GameMetadataSummary
+      property hidden_clib_count : Int32 = 0
 
-      def initialize(@rel_file : String, @require_hint : String = "")
+      def initialize(@rel_file : String, @require_hint : String = "", @include_clibs : Bool = false)
         @types = Hash(String, TypeDoc).new
         @meta = GameMetadataSummary.new
         @ns_stack = [] of String
+        @lib_showdoc_depth = 0
+        @pending_annotations = [] of Crystal::Annotation
       end
 
       def ingest_existing!(shared_types : Hash(String, TypeDoc), shared_meta : GameMetadataSummary)
@@ -240,22 +249,112 @@ module Citrine
       def process(node : Crystal::ASTNode) : Nil
         case node
         when Crystal::Expressions
-          node.expressions.each { |e| process(e) }
+          @pending_annotations.clear
+          node.expressions.each do |e|
+            if e.is_a?(Crystal::Annotation)
+              @pending_annotations << e
+            elsif e.is_a?(Crystal::Nop)
+              # preserve pending annotations across blank lines
+            else
+              process(e)
+              @pending_annotations.clear
+            end
+          end
+        when Crystal::Annotation
+          @pending_annotations << node
         when Crystal::Require
           req_str = node.string
           @meta.requires << req_str unless @meta.requires.includes?(req_str)
         when Crystal::ModuleDef
-          enter_type(node.name, "module", "", node.doc, node.location) do |td|
+          anns, merged_doc = consume_annotations_and_doc(node.doc)
+          enter_type(node.name, "module", "", merged_doc, node.location, anns) do |td|
             process_body(td, node.body)
           end
         when Crystal::ClassDef
+          anns, merged_doc = consume_annotations_and_doc(node.doc)
           kind = node.struct? ? "struct" : "class"
           sup = node.superclass.try(&.to_s) || ""
-          enter_type(node.name, kind, sup, node.doc, node.location) do |td|
+          enter_type(node.name, kind, sup, merged_doc, node.location, anns) do |td|
             process_body(td, node.body)
           end
+        when Crystal::LibDef
+          anns, merged_doc = consume_annotations_and_doc(node.doc)
+          return if nodoc?(merged_doc)
+          has_showdoc = showdoc?(merged_doc)
+          unless @include_clibs || has_showdoc || @lib_showdoc_depth > 0
+            @hidden_clib_count += 1
+            return
+          end
+          @lib_showdoc_depth += 1 if has_showdoc
+          begin
+            enter_type(node.name, "lib", "", strip_doc_directives(merged_doc), node.location, anns) do |td|
+              process_body(td, node.body)
+            end
+          ensure
+            @lib_showdoc_depth -= 1 if has_showdoc
+          end
+        when Crystal::CStructOrUnionDef
+          anns, merged_doc = consume_annotations_and_doc(node.doc)
+          return if nodoc?(merged_doc)
+          unless @include_clibs || showdoc?(merged_doc) || @lib_showdoc_depth > 0
+            @hidden_clib_count += 1
+            return
+          end
+          c_kind = node.union? ? "cunion" : "cstruct"
+          enter_type(Crystal::Path.new([node.name]), c_kind, "", strip_doc_directives(merged_doc), node.location, anns) do |td|
+            extract_c_record_fields(td, node.body)
+          end
+        when Crystal::TypeDef
+          _, merged_doc = consume_annotations_and_doc(node.doc)
+          return if nodoc?(merged_doc)
+          unless @include_clibs || showdoc?(merged_doc) || @lib_showdoc_depth > 0
+            @hidden_clib_count += 1
+            return
+          end
+          cleaned_d = strip_doc_directives(merged_doc)
+          target_spec = node.type_spec.to_s
+          if cur = current_type
+            cur.constants << ConstantDoc.new("type #{node.name}", target_spec, cleaned_d, @rel_file, loc_line(node.location))
+          end
+          full, short = resolve_name(node.name)
+          td = get_or_create_type(full, short, "type", node.location)
+          td.superclass = target_spec
+          apply_doc(td, cleaned_d) unless cleaned_d.empty?
+        when Crystal::ExternalVar
+          _, merged_doc = consume_annotations_and_doc(node.doc)
+          return if nodoc?(merged_doc)
+          unless @include_clibs || showdoc?(merged_doc) || @lib_showdoc_depth > 0
+            @hidden_clib_count += 1
+            return
+          end
+          if cur = current_type
+            rn = node.real_name
+            ext_default = (rn && !rn.empty? && rn != node.name) ? rn : ""
+            cur.properties << PropertyDoc.new(
+              name: "$#{node.name}",
+              access: "extern",
+              type_name: node.type_spec.to_s,
+              default_value: ext_default,
+              doc: strip_doc_directives(merged_doc),
+              file: @rel_file,
+              line: loc_line(node.location)
+            )
+          end
+        when Crystal::FunDef
+          anns, merged_doc = consume_annotations_and_doc(node.doc)
+          if b = node.body
+            scan_metadata_expr(b)
+          end
+          return if nodoc?(merged_doc)
+          unless @include_clibs || showdoc?(merged_doc) || @lib_showdoc_depth > 0
+            @hidden_clib_count += 1
+            return
+          end
+          target = current_type || top_level_script_type(node.location)
+          record_fun_def(target, node, strip_doc_directives(merged_doc), anns)
         when Crystal::EnumDef
-          enter_type(node.name, "enum", node.base_type.try(&.to_s) || "", node.doc, node.location) do |td|
+          anns, merged_doc = consume_annotations_and_doc(node.doc)
+          enter_type(node.name, "enum", node.base_type.try(&.to_s) || "", merged_doc, node.location, anns) do |td|
             node.members.each do |mem|
               case mem
               when Crystal::Arg
@@ -265,7 +364,7 @@ module Citrine
                 td.constants << ConstantDoc.new(
                   name: mem.name,
                   value: val,
-                  doc: mdoc,
+                  doc: strip_doc_directives(mdoc),
                   file: @rel_file,
                   line: loc_line(mem.location)
                 )
@@ -275,14 +374,15 @@ module Citrine
             end
           end
         when Crystal::AnnotationDef
-          enter_type(node.name, "annotation", "", node.doc, node.location) { }
+          anns, merged_doc = consume_annotations_and_doc(node.doc)
+          enter_type(node.name, "annotation", "", merged_doc, node.location, anns) { }
         when Crystal::Alias
-          mdoc = clean_doc(node.doc)
+          _, mdoc = consume_annotations_and_doc(node.doc)
           unless nodoc?(mdoc)
             full, short = resolve_name(node.name)
             td = get_or_create_type(full, short, "alias", node.location)
             td.superclass = node.value.to_s
-            apply_doc(td, mdoc)
+            apply_doc(td, strip_doc_directives(mdoc))
           end
         when Crystal::Include
           if cur = current_type
@@ -326,11 +426,129 @@ module Citrine
       end
 
       private def process_body(td : TypeDoc, body : Crystal::ASTNode) : Nil
-        if body.is_a?(Crystal::Expressions)
-          body.expressions.each { |e| process(e) }
-        else
-          process(body)
+        saved_anns = @pending_annotations.dup
+        @pending_annotations.clear
+        begin
+          if body.is_a?(Crystal::Expressions)
+            body.expressions.each do |e|
+              if e.is_a?(Crystal::Annotation)
+                @pending_annotations << e
+              elsif e.is_a?(Crystal::Nop)
+                # preserve pending annotations across blank lines
+              else
+                process(e)
+                @pending_annotations.clear
+              end
+            end
+          else
+            process(body)
+          end
+        ensure
+          @pending_annotations = saved_anns
         end
+      end
+
+      private def consume_annotations_and_doc(raw_doc : String?) : Tuple(Array(String), String)
+        ann_strs = [] of String
+        doc_parts = [] of String
+        @pending_annotations.each do |ann|
+          ann_s = ann.to_s.strip
+          ann_strs << ann_s unless ann_s.empty? || ann_strs.includes?(ann_s)
+          if ad = ann.doc
+            ad_clean = ad.strip
+            doc_parts << ad_clean unless ad_clean.empty?
+          end
+        end
+        @pending_annotations.clear
+        if rd = raw_doc
+          rd_clean = rd.strip
+          doc_parts << rd_clean unless rd_clean.empty?
+        end
+        {ann_strs, doc_parts.join("\n\n")}
+      end
+
+      private def extract_c_record_fields(td : TypeDoc, body : Crystal::ASTNode) : Nil
+        items = body.is_a?(Crystal::Expressions) ? body.expressions : [body]
+        items.each do |fi|
+          case fi
+          when Crystal::TypeDeclaration
+            fdoc = clean_doc(fi.doc)
+            next if nodoc?(fdoc)
+            fname = fi.var.to_s.lstrip('@')
+            ftype = fi.declared_type.to_s
+            td.properties << PropertyDoc.new(
+              name: fname,
+              access: "field",
+              type_name: ftype,
+              default_value: "",
+              doc: strip_doc_directives(fdoc),
+              file: @rel_file,
+              line: loc_line(fi.location)
+            )
+          when Crystal::Arg
+            if rt = fi.restriction
+              fdoc = clean_doc(fi.doc)
+              next if nodoc?(fdoc)
+              td.properties << PropertyDoc.new(
+                name: fi.name,
+                access: "field",
+                type_name: rt.to_s,
+                default_value: "",
+                doc: strip_doc_directives(fdoc),
+                file: @rel_file,
+                line: loc_line(fi.location)
+              )
+            end
+          when Crystal::CStructOrUnionDef
+            process(fi)
+          end
+        end
+      end
+
+      private def record_fun_def(
+        td : TypeDoc,
+        node : Crystal::FunDef,
+        mdoc : String,
+        anns : Array(String),
+      ) : Nil
+        args_s = String.build do |io|
+          node.args.each_with_index do |a, i|
+            io << ", " if i > 0
+            aname = a.name.empty? ? a.external_name : a.name
+            io << (aname.empty? ? "arg#{i}" : aname)
+            if rest = a.restriction
+              io << " : " << rest.to_s
+            end
+          end
+          if node.varargs?
+            io << ", " unless node.args.empty?
+            io << "..."
+          end
+        end
+
+        ret_s = node.return_type.try(&.to_s) || ""
+        head = if !node.real_name.empty? && node.real_name != node.name
+                 "fun #{node.name} = #{node.real_name}"
+               else
+                 "fun #{node.name}"
+               end
+        sig = args_s.empty? && !node.varargs? ? head : "#{head}(#{args_s})"
+        sig = "#{sig} : #{ret_s}" unless ret_s.empty?
+
+        is_export = !node.body.nil? && td.kind != "lib"
+        f_kind = is_export ? "cfun_export" : "cfun"
+        full_doc = anns.empty? ? mdoc : (mdoc.empty? ? "`#{anns.join(" ")}`" : "`#{anns.join(" ")}`\n\n#{mdoc}")
+
+        td.functions << MethodDoc.new(
+          name: node.name,
+          signature: sig,
+          return_type: ret_s,
+          kind: f_kind,
+          doc: full_doc,
+          summary: DocExtractor.first_summary_line(mdoc),
+          file: @rel_file,
+          line: loc_line(node.location)
+        )
       end
 
       private def current_type : TypeDoc?
@@ -384,10 +602,12 @@ module Citrine
         superclass : String,
         raw_doc : String?,
         loc : Crystal::Location?,
+        annotations : Array(String) = [] of String,
         &block : TypeDoc -> Nil
       ) : Nil
-        mdoc = clean_doc(raw_doc)
-        return if nodoc?(mdoc)
+        raw_clean = clean_doc(raw_doc)
+        return if nodoc?(raw_clean)
+        mdoc = strip_doc_directives(raw_clean)
 
         parts = path_node.names
         parts.each_with_index do |seg, idx|
@@ -402,6 +622,9 @@ module Citrine
         short = parts.last
         td = get_or_create_type(full, short, kind, loc)
         td.superclass = superclass unless superclass.empty?
+        annotations.each do |ann_s|
+          td.annotations << ann_s unless td.annotations.includes?(ann_s)
+        end
         if td.doc.empty? && !mdoc.empty?
           apply_doc(td, mdoc)
           td.file = @rel_file
@@ -702,7 +925,20 @@ module Citrine
       end
 
       private def nodoc?(doc : String) : Bool
-        doc.starts_with?(":nodoc:")
+        doc.lstrip.starts_with?(":nodoc:")
+      end
+
+      private def showdoc?(doc : String) : Bool
+        doc.lstrip.starts_with?(":showdoc:")
+      end
+
+      private def strip_doc_directives(doc : String) : String
+        s = doc.lstrip
+        if s.starts_with?(":showdoc:")
+          s[":showdoc:".size..].strip
+        else
+          doc.strip
+        end
       end
 
       private def loc_line(loc : Crystal::Location?) : Int32
@@ -723,11 +959,16 @@ module Citrine
     end
 
     # Extracts complete documentation for a directory on disk or MEMFS (`project_dir`).
+    # By default (`include_clibs = false`), `lib` blocks and `fun` bindings/exports are
+    # omitted unless annotated with `# :showdoc:`. Passing `include_clibs = true`
+    # includes all project-authored `lib` and `fun` declarations while still excluding
+    # `lib/` shard dependencies and Crystal stdlib `LibC`.
     def self.extract_project(
       project_dir : String,
       project_name : String = "Game Project",
       entry_rel : String = "main.cr",
       require_mapper : Proc(String, String)? = nil,
+      include_clibs : Bool = false,
     ) : ProjectDocsBundle
       cr_files = [] of String
       md_files = [] of String
@@ -754,6 +995,7 @@ module Citrine
       shared_meta = GameMetadataSummary.new
       warnings = [] of ParseWarningDoc
       overview_md = ""
+      hidden_clibs = 0
 
       cr_files.each do |rel|
         full_p = File.join(project_dir, rel)
@@ -781,9 +1023,10 @@ module Citrine
           parser.wants_doc = true
           ast = parser.parse
 
-          extractor = AstExtractor.new(rel, req_hint)
+          extractor = AstExtractor.new(rel, req_hint, include_clibs: include_clibs)
           extractor.ingest_existing!(shared_types, shared_meta)
           extractor.process(ast)
+          hidden_clibs += extractor.hidden_clib_count
         rescue ex : Crystal::SyntaxException
           warnings << ParseWarningDoc.new(
             file: rel,
@@ -817,7 +1060,7 @@ module Citrine
         )
       end
 
-      # Filter out empty `Top Level (...)` entries that have no defs, macros, or constants
+      # Filter out empty `Top Level (...)` entries that have no defs, funs, macros, or constants
       sorted_types = shared_types.values.reject do |td|
         td.kind == "script" &&
           td.constants.empty? &&
@@ -825,6 +1068,7 @@ module Citrine
           td.constructors.empty? &&
           td.class_methods.empty? &&
           td.instance_methods.empty? &&
+          td.functions.empty? &&
           td.macros.empty?
       end
       sorted_types.sort_by! { |td| {td.kind == "script" ? 0 : 1, td.full_name} }
@@ -835,7 +1079,9 @@ module Citrine
         game_meta: shared_meta,
         pages: pages,
         types: sorted_types,
-        warnings: warnings
+        warnings: warnings,
+        include_clibs: include_clibs,
+        hidden_clib_count: hidden_clibs
       )
     end
 
@@ -843,8 +1089,9 @@ module Citrine
       project_dir : String,
       project_name : String = "Game Project",
       entry_rel : String = "main.cr",
+      include_clibs : Bool = false,
     ) : String
-      extract_project(project_dir, project_name, entry_rel).to_json
+      extract_project(project_dir, project_name, entry_rel, include_clibs: include_clibs).to_json
     rescue ex : Exception
       JSON.build do |j|
         j.object do

@@ -708,6 +708,18 @@ module Citrine
             Texture.new(h, w, ht)
           end
 
+          def self.create_psmt8(width : Int32, height : Int32, pixels, swizzled_clut, bilinear : Bool = false) : Texture
+            h = Citrine.upload_texture_raw(width, height, 0x13, pixels, swizzled_clut, bilinear ? 1 : 2)
+            w = h > 0 ? Citrine.texture_query(h, 1) : 0
+            ht = h > 0 ? Citrine.texture_query(h, 2) : 0
+            Texture.new(h, w, ht)
+          end
+
+          def update_raw(pixels, swizzled_clut = Pointer(UInt8).null) : Bool
+            return false if @handle <= 0
+            Citrine.update_texture_raw(@handle, pixels, swizzled_clut) != 0
+          end
+
           def valid? : Bool
             @handle > 0 && Citrine.texture_query(@handle, 0) != 0
           end

@@ -360,7 +360,7 @@ module Citrine
         symbol_val(node.value, node)
       when Crystal::NumberLiteral
         if iv = parse_int_literal(node.value)
-          if !node.value.includes?(".") && node.kind != :f32 && node.kind != :f64
+          if !node.value.includes?(".") && !node.kind.f32? && !node.kind.f64?
             return int_val(iv, node.to_s)
           end
         end
@@ -1196,8 +1196,10 @@ module Citrine
       when Crystal::CharLiteral                                 then "Char"
       when Crystal::SymbolLiteral                               then "Symbol"
       when Crystal::NumberLiteral
-        if node.kind == :f32 || node.kind == :f64 || node.value.includes?(".")
+        if node.kind.f32? || node.kind.f64? || node.value.includes?(".")
           "Float32"
+        elsif node.kind.u32? || node.kind.u64?
+          "UInt32"
         else
           "Int32"
         end

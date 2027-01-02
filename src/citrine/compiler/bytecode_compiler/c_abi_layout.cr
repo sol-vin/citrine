@@ -16,6 +16,8 @@ module Citrine
     getter c_extern_var_map : Hash(String, Int32) = Hash(String, Int32).new
     getter c_linked_objects : Array(String) = [] of String
     getter c_libs : Set(String) = Set(String).new
+    getter used_c_imports : Set(Int32) = Set(Int32).new
+    getter used_c_extern_vars : Set(Int32) = Set(Int32).new
 
     private def reset_c_abi_state!
       @c_records.clear
@@ -28,6 +30,8 @@ module Citrine
       @c_extern_var_map.clear
       @c_linked_objects.clear
       @c_libs.clear
+      @used_c_imports.clear
+      @used_c_extern_vars.clear
     end
 
     # Initializes all C-ABI libraries, types, struct/union layouts, fun imports, extern vars,
@@ -110,34 +114,40 @@ module Citrine
       end
 
       @c_imports.each do |imp|
+        next unless @used_c_imports.includes?(imp.import_idx)
         p_csv = imp.param_kinds.map(&.code).join(",")
         var_flag = imp.variadic ? "1" : "0"
         add_string("citrine:c_import\t#{imp.import_idx}\t#{imp.c_symbol}\t#{imp.return_kind.code}\t#{var_flag}\t#{p_csv}")
       end
 
       @c_extern_vars.each_with_index do |(_, _, c_sym, v_kind), idx|
+        next unless @used_c_extern_vars.includes?(idx)
         add_string("citrine:c_extvar\t#{idx}\t#{c_sym}\t#{v_kind.code}")
       end
 
-      @c_callback_sigs.each do |sig|
-        p_csv = sig.param_kinds.map(&.code).join(",")
-        add_string("citrine:c_sig\t#{sig.sig_idx}\t#{sig.return_kind.code}\t#{p_csv}")
-      end
-
       @c_exports.clear
+      export_strings = [] of String
       program.c_raw_exports.each do |exp|
         fn_idx = @function_indices["#{exp.crystal_name}$#{exp.args.size}"]? || @function_indices[exp.crystal_name]?
         next unless fn_idx
 
         p_types = [] of String
         p_kinds = [] of CAbiPrimKind
+        p_sigs = [] of Int32
+        p_tokens = [] of String
         exp.args.each do |arg|
           t_str = arg.restriction ? resolve_c_type_string(arg.restriction.not_nil!, "", program) : "Int32"
+          pk = classify_c_abi_type(t_str, "")
+          sig_i = (pk == CAbiPrimKind::ProcPtr) ? parse_proc_type_c_sig(t_str) : -1
           p_types << t_str
-          p_kinds << classify_c_abi_type(t_str, "")
+          p_kinds << pk
+          p_sigs << sig_i
+          p_tokens << (sig_i >= 0 ? "fp:#{sig_i}" : pk.code)
         end
         ret_str = exp.return_type ? resolve_c_type_string(exp.return_type.not_nil!, "", program) : "Void"
         ret_kind = classify_c_abi_type(ret_str, "")
+        ret_sig_i = (ret_kind == CAbiPrimKind::ProcPtr) ? parse_proc_type_c_sig(ret_str) : -1
+        ret_tok = ret_sig_i >= 0 ? "fp:#{ret_sig_i}" : ret_kind.code
 
         resolved_exp = CAbiFunExport.new(
           c_symbol: exp.c_symbol,
@@ -146,12 +156,20 @@ module Citrine
           param_types: p_types,
           param_kinds: p_kinds,
           return_type: ret_str,
-          return_kind: ret_kind
+          return_kind: ret_kind,
+          param_sig_idxs: p_sigs,
+          return_sig_idx: ret_sig_i
         )
         @c_exports << resolved_exp
-        p_csv = p_kinds.map(&.code).join(",")
-        add_string("citrine:c_export\t#{exp.c_symbol}\t#{fn_idx}\t#{ret_kind.code}\t#{p_csv}")
+        export_strings << "citrine:c_export\t#{exp.c_symbol}\t#{fn_idx}\t#{ret_tok}\t#{p_tokens.join(",")}"
       end
+
+      @c_callback_sigs.each do |sig|
+        p_csv = sig.param_kinds.map(&.code).join(",")
+        add_string("citrine:c_sig\t#{sig.sig_idx}\t#{sig.return_kind.code}\t#{p_csv}")
+      end
+
+      export_strings.each { |es| add_string(es) }
     end
 
     def resolve_c_record(type_name : String?, scope_lib : String? = nil) : CAbiRecordLayout?
@@ -276,13 +294,14 @@ module Citrine
         cands << s
         cands.each do |cand|
           if aliased = prog.type_aliases[cand]?
-            return resolve_c_type_string(aliased, lib_name, prog, depth + 1)
+            eff_lib = cand.includes?("::") ? cand.split("::")[0...-1].join("::") : lib_name
+            return resolve_c_type_string(aliased, eff_lib, prog, depth + 1)
           end
           if prog.c_raw_records.has_key?(cand)
             return cand
           end
-          if prog.enums.has_key?(cand)
-            return "Int32"
+          if prog.enums.has_key?(cand) || @enums.has_key?(cand)
+            return cand
           end
         end
       end
@@ -313,15 +332,55 @@ module Citrine
         return v.clamp(1, 1_048_576)
       end
       if prog = program
+        trimmed = raw.strip.gsub(/^::/, "")
         cands = [] of String
-        cands << "#{lib_name}::#{raw.strip}" unless lib_name.empty?
-        cands << raw.strip
+        cands << "#{lib_name}::#{trimmed}" unless lib_name.empty?
+        cands << trimmed
         cands.each do |k|
           if cnode = prog.constants[k]?
-            if cv = eval_constant_ast(cnode)
+            old_ns = @current_namespace
+            @current_namespace = lib_name unless lib_name.empty?
+            cv = eval_constant_ast(cnode)
+            @current_namespace = old_ns
+            if cv
               return cv.int_val.clamp(1, 1_048_576)
             end
           end
+        end
+
+        # Resolve `EnumType::MEMBER` (including `lib` type aliases like `alias Powertype = Doocr::Powertype`)
+        if trimmed.includes?("::")
+          parts = trimmed.split("::")
+          mem_name = parts.last
+          enum_prefix = parts[0...-1].join("::")
+          enum_cands = [] of String
+          enum_cands << "#{lib_name}::#{enum_prefix}" unless lib_name.empty?
+          enum_cands << enum_prefix
+          if !lib_name.empty? && (aliased = prog.type_aliases["#{lib_name}::#{enum_prefix}"]?)
+            enum_cands << aliased.to_s.strip.gsub(/^::/, "")
+          end
+          if aliased2 = prog.type_aliases[enum_prefix]?
+            enum_cands << aliased2.to_s.strip.gsub(/^::/, "")
+          end
+          enum_cands.uniq.each do |ec|
+            emap = @enums[ec]? || @enums[ec.split("::").last]? || @enums.find { |(ek, _)| ek.ends_with?("::#{ec}") }.try(&.[1])
+            if emap && (ev = emap[mem_name]?)
+              return ev.to_i32.clamp(1, 1_048_576)
+            end
+          end
+        end
+
+        # Fallback: parse & evaluate arbitrary constant arithmetic expressions (`MAX + 1`, `1 << 8`)
+        begin
+          expr_ast = Crystal::Parser.parse(trimmed)
+          old_ns = @current_namespace
+          @current_namespace = lib_name unless lib_name.empty?
+          cv_expr = eval_constant_ast(expr_ast)
+          @current_namespace = old_ns
+          if cv_expr
+            return cv_expr.int_val.clamp(1, 1_048_576)
+          end
+        rescue
         end
       end
       1
@@ -350,7 +409,11 @@ module Citrine
           CAbiPrimKind::ProcPtr
         elsif resolve_c_record(s, scope_lib)
           CAbiPrimKind::CStructVal
-        elsif @enums.has_key?(s)
+        elsif @enums.has_key?(s) || (!scope_lib.empty? && @enums.has_key?("#{scope_lib}::#{s}"))
+          if (prog = @program) && (edef = (prog.enums[s]? || (!scope_lib.empty? ? prog.enums["#{scope_lib}::#{s}"]? : nil))) && (bt = edef.base_type)
+            bt_resolved = resolve_c_type_string(bt, scope_lib, prog)
+            return classify_c_abi_type(bt_resolved, scope_lib) if bt_resolved != s && !@enums.has_key?(bt_resolved)
+          end
           CAbiPrimKind::Int32
         else
           CAbiPrimKind::Pointer
@@ -479,6 +542,14 @@ module Citrine
       program : ParsedProgram,
       computing : Set(String),
     ) : Tuple(Int32, Int32, CAbiPrimKind)
+      if type_str.starts_with?("StaticArray(") && type_str.ends_with?(")")
+        targs = split_top_level_type_args(type_str[12...-1])
+        inner_t = targs[0]? || "UInt8"
+        inner_cnt = (targs[1]?.try(&.to_i32?) || 1).clamp(1, 1_048_576)
+        elem_sz, elem_al, elem_k = c_type_size_align_kind(inner_t, lib_name, program, computing)
+        return {elem_sz * inner_cnt, elem_al, elem_k}
+      end
+
       if program.c_raw_records.has_key?(type_str)
         rec = resolve_c_record_layout(type_str, program, computing)
         return {rec.byte_size, rec.alignment, CAbiPrimKind::CStructVal}
@@ -533,6 +604,13 @@ module Citrine
       instructions : Array(Instruction),
       dest : UInt8? = nil,
     ) : UInt8
+      if selector >= 0
+        @used_c_imports << selector
+      elsif selector == CAbiDispatchOp::IMPORT_FN_ADDR && (imp_i = args[0]?).is_a?(Int32)
+        @used_c_imports << imp_i
+      elsif selector == CAbiDispatchOp::EXTERN_VAR_ADDR && (ext_i = args[0]?).is_a?(Int32)
+        @used_c_extern_vars << ext_i
+      end
       out_reg = dest || allocator.alloc_temp
       seq_base = allocator.alloc_contiguous(args.size + 1)
       emit_inline_int32_slot(seq_base, selector, instructions)
@@ -556,6 +634,7 @@ module Citrine
       instructions : Array(Instruction),
       dest : UInt8? = nil,
     ) : UInt8
+      @used_c_imports << selector if selector >= 0
       out_reg = dest || allocator.alloc_temp
       seq_base = allocator.alloc_contiguous(arg_regs.size + 1)
       emit_inline_int32_slot(seq_base, selector, instructions)
@@ -587,7 +666,7 @@ module Citrine
     ) : UInt8
       alloc_bytes = ::Math.max(layout.byte_size, 16)
       sz_reg = emit_int32_const_reg(alloc_bytes, allocator, instructions)
-      instructions << Instruction.new(Instruction.call_native_raw(dest, sz_reg, NativeId::PointerMallocAtomic))
+      instructions << Instruction.new(Instruction.call_native_raw(dest, sz_reg, c_record_malloc_op(layout)))
       allocator.free_temp(sz_reg)
 
       # Apply positional or named field initializers (`LibFoo::Pkt.new(tag: 1, len: 32)`)
@@ -621,7 +700,7 @@ module Citrine
       out_reg = dest || allocator.alloc_temp
       alloc_bytes = ::Math.max(layout.byte_size, 16)
       sz_reg = emit_int32_const_reg(alloc_bytes, allocator, instructions)
-      instructions << Instruction.new(Instruction.call_native_raw(out_reg, sz_reg, NativeId::PointerMallocAtomic))
+      instructions << Instruction.new(Instruction.call_native_raw(out_reg, sz_reg, c_record_malloc_op(layout)))
       allocator.free_temp(sz_reg)
       emit_c_bytes_memcpy(out_reg, src_ptr_reg, layout.byte_size, allocator, instructions)
       out_reg
@@ -847,7 +926,7 @@ module Citrine
             alloc_bytes = ::Math.max(rec.byte_size, 16)
             sz_r = emit_int32_const_reg(alloc_bytes, allocator, instructions)
             buf_r = allocator.alloc_temp
-            instructions << Instruction.new(Instruction.call_native_raw(buf_r, sz_r, NativeId::PointerMallocAtomic))
+            instructions << Instruction.new(Instruction.call_native_raw(buf_r, sz_r, c_record_malloc_op(rec)))
             allocator.free_temp(sz_r)
             local_reg = allocator.allocate_local(vname)
             if @boxed_vars.includes?(vname)
@@ -949,14 +1028,18 @@ module Citrine
         end
       end
 
-      # 3. `Proc(T..., R).new(c_fn_ptr : Void*, closure_data : Void* = Pointer(Void).null)`
-      if node.name == "new" && (clean_obj == "Proc" || clean_obj.starts_with?("Proc(")) &&
+      # 3. `Proc(T..., R).new(c_fn_ptr : Void*, closure_data : Void* = Pointer(Void).null)` (including `alias Actionf = Proc(...)`)
+      resolved_proc_obj = !clean_obj.empty? ? resolve_c_type_name_str(clean_obj, @current_namespace || "", @program) : ""
+      eff_proc_obj = (clean_obj == "Proc" || clean_obj.starts_with?("Proc(")) ? clean_obj : (
+        (resolved_proc_obj == "Proc" || resolved_proc_obj.starts_with?("Proc(")) ? resolved_proc_obj : ""
+      )
+      if node.name == "new" && !eff_proc_obj.empty? &&
          (node.args.size == 1 || node.args.size == 2) && node.block.nil?
         fn_ptr_r = compile_node(node.args[0], allocator, instructions, fn)
         clos_r = node.args.size == 2 ? compile_node(node.args[1], allocator, instructions, fn) : emit_int32_const_reg(0, allocator, instructions)
-        sig_idx = parse_proc_type_c_sig(clean_obj)
+        sig_idx = parse_proc_type_c_sig(eff_proc_obj)
         # Represent raw C function pointer Proc as a 3-field Proc object with `fn_idx = -1 - sig_idx`, `env = fn_ptr`, `arity = argc`
-        arity = (clean_obj.starts_with?("Proc(") ? ::Math.max(split_top_level_type_args(clean_obj[5...-1]).size - 1, 0) : 0)
+        arity = (eff_proc_obj.starts_with?("Proc(") ? ::Math.max(split_top_level_type_args(eff_proc_obj[5...-1]).size - 1, 0) : 0)
         seq_new = allocator.alloc_contiguous(3)
         instructions << Instruction.encode_load_int(seq_new, -1 - sig_idx)
         instructions << Instruction.encode_abc(Opcode::Move, (seq_new + 1).to_u8, fn_ptr_r, 0_u8)
@@ -1014,7 +1097,7 @@ module Citrine
             alloc_sz = ::Math.max(ret_rec ? ret_rec.byte_size : 16, 16)
             sz_r = emit_int32_const_reg(alloc_sz, allocator, instructions)
             sr = allocator.alloc_temp
-            instructions << Instruction.new(Instruction.call_native_raw(sr, sz_r, NativeId::PointerMallocAtomic))
+            instructions << Instruction.new(Instruction.call_native_raw(sr, sz_r, c_record_malloc_op(ret_rec)))
             allocator.free_temp(sz_r)
             sret_reg = sr
             arg_regs << sr

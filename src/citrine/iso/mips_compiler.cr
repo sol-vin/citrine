@@ -43,6 +43,15 @@ module Citrine
       @bb_known_ints : Hash(UInt8, Int32) = Hash(UInt8, Int32).new
       @cache_slot_cursor : Int32 = 0
       @emitted_div_zero : Bool = false
+      @emitted_div_s32 : Bool = false
+      @emitted_mod_s32 : Bool = false
+      @emitted_div_u32 : Bool = false
+      @emitted_mod_u32 : Bool = false
+      @emitted_tdiv_s32 : Bool = false
+      @emitted_trem_s32 : Bool = false
+      @emitted_fast_val_eq : Bool = false
+      @needed_fcall_stubs : Set(Int32) = Set(Int32).new
+      @needed_c_import_stubs : Set(Int32) = Set(Int32).new
 
       def self.compile(
         cbc_bytes : Bytes,
@@ -103,6 +112,69 @@ module Citrine
         @cached_vregs[slot] = vi
       end
 
+      private def load_vreg_nocache(vreg : UInt8, phys_dst : Int32, emitter : MipsEmitter)
+        if @zero_vregs.includes?(vreg)
+          emitter.move(phys_dst, ZERO)
+          return
+        end
+        vi = vreg.to_i32
+        3.times do |i|
+          if @cached_vregs[i] == vi
+            c_phys = CACHE_PHYS_REGS[i]
+            emitter.move(phys_dst, c_phys) if phys_dst != c_phys
+            return
+          end
+        end
+        emitter.lw(phys_dst, (vi * 4), FP)
+      end
+
+      private def peek_vreg_or_load(vreg : UInt8, fallback_phys : Int32, emitter : MipsEmitter) : Int32
+        return ZERO if @zero_vregs.includes?(vreg)
+        vi = vreg.to_i32
+        3.times do |i|
+          return CACHE_PHYS_REGS[i] if @cached_vregs[i] == vi
+        end
+        emitter.lw(fallback_phys, (vi * 4), FP)
+        fallback_phys
+      end
+
+      private def load_vreg_src(vreg : UInt8, emitter : MipsEmitter, pin : Int32 = -1) : Int32
+        return ZERO if @zero_vregs.includes?(vreg)
+        vi = vreg.to_i32
+        3.times do |i|
+          return CACHE_PHYS_REGS[i] if @cached_vregs[i] == vi
+        end
+        slot = @cache_slot_cursor
+        if CACHE_PHYS_REGS[slot] == pin
+          slot = (slot + 1) % 3
+        end
+        @cache_slot_cursor = (slot + 1) % 3
+        c_phys = CACHE_PHYS_REGS[slot]
+        emitter.lw(c_phys, (vi * 4), FP)
+        @cached_vregs[slot] = vi
+        c_phys
+      end
+
+      private def prepare_vreg_write_reg(vreg : UInt8) : Int32
+        vi = vreg.to_i32
+        @zero_vregs.delete(vreg)
+        @bb_known_ints.delete(vreg)
+        existing_slot = -1
+        3.times do |i|
+          if @cached_vregs[i] == vi
+            existing_slot = i
+            break
+          end
+        end
+        slot = existing_slot >= 0 ? existing_slot : begin
+          s = @cache_slot_cursor
+          @cache_slot_cursor = (s + 1) % 3
+          s
+        end
+        @cached_vregs[slot] = vi
+        CACHE_PHYS_REGS[slot]
+      end
+
       private def store_vreg(vreg : UInt8, phys_src : Int32, emitter : MipsEmitter)
         vi = vreg.to_i32
         if phys_src == ZERO
@@ -147,6 +219,13 @@ module Citrine
       def compile_all(emitter : MipsEmitter, rodata : RodataResult)
         return if @fns.empty?
         @emitted_div_zero = false
+        @emitted_div_s32 = false
+        @emitted_mod_s32 = false
+        @emitted_div_u32 = false
+        @emitted_mod_u32 = false
+        @emitted_fast_val_eq = false
+        @needed_fcall_stubs.clear
+        @needed_c_import_stubs.clear
 
         fin_entries = [] of Tuple(UInt32, Int32)
         div0_cid = 0x0FFF_u32
@@ -297,6 +376,175 @@ module Citrine
           emitter.nop
         end
 
+        if @emitted_div_s32 && !emitter.labels.has_key?("citrine_div_s32")
+          emitter.label("citrine_div_s32")
+          emitter.beqz(A1, "citrine_raise_div_zero")
+          emitter.addiu(T4, A1, 1)
+          emitter.bnez(T4, "cdivs_not_m1")
+          emitter.nop
+          emitter.jr(RA)
+          emitter.subu(V0, ZERO, A0)
+          emitter.label("cdivs_not_m1")
+          emitter.div_s(A0, A1)
+          emitter.mflo(V0)
+          emitter.mfhi(T3)
+          emitter.beqz(T3, "cdivs_ok")
+          emitter.xor_(T4, A0, A1)
+          emitter.bgez(T4, "cdivs_ok")
+          emitter.nop
+          emitter.addiu(V0, V0, -1)
+          emitter.label("cdivs_ok")
+          emitter.jr(RA)
+          emitter.nop
+        end
+
+        if @emitted_mod_s32 && !emitter.labels.has_key?("citrine_mod_s32")
+          emitter.label("citrine_mod_s32")
+          emitter.beqz(A1, "citrine_raise_div_zero")
+          emitter.addiu(T4, A1, 1)
+          emitter.bnez(T4, "cmods_not_m1")
+          emitter.nop
+          emitter.jr(RA)
+          emitter.move(V0, ZERO)
+          emitter.label("cmods_not_m1")
+          emitter.div_s(A0, A1)
+          emitter.mfhi(V0)
+          emitter.beqz(V0, "cmods_ok")
+          emitter.xor_(T4, A0, A1)
+          emitter.bgez(T4, "cmods_ok")
+          emitter.nop
+          emitter.addu(V0, V0, A1)
+          emitter.label("cmods_ok")
+          emitter.jr(RA)
+          emitter.nop
+        end
+
+        if @emitted_div_u32 && !emitter.labels.has_key?("citrine_div_u32")
+          emitter.label("citrine_div_u32")
+          emitter.beqz(A1, "citrine_raise_div_zero")
+          emitter.nop
+          emitter.divu(A0, A1)
+          emitter.mflo(V0)
+          emitter.jr(RA)
+          emitter.nop
+        end
+
+        if @emitted_mod_u32 && !emitter.labels.has_key?("citrine_mod_u32")
+          emitter.label("citrine_mod_u32")
+          emitter.beqz(A1, "citrine_raise_div_zero")
+          emitter.nop
+          emitter.divu(A0, A1)
+          emitter.mfhi(V0)
+          emitter.jr(RA)
+          emitter.nop
+        end
+
+        if @emitted_tdiv_s32 && !emitter.labels.has_key?("citrine_tdiv_s32")
+          emitter.label("citrine_tdiv_s32")
+          emitter.beqz(A1, "citrine_raise_div_zero")
+          emitter.addiu(T4, A1, 1)
+          emitter.bnez(T4, "ctdivs_not_m1")
+          emitter.nop
+          emitter.jr(RA)
+          emitter.subu(V0, ZERO, A0)
+          emitter.label("ctdivs_not_m1")
+          emitter.div_s(A0, A1)
+          emitter.mflo(V0)
+          emitter.jr(RA)
+          emitter.nop
+        end
+
+        if @emitted_trem_s32 && !emitter.labels.has_key?("citrine_trem_s32")
+          emitter.label("citrine_trem_s32")
+          emitter.beqz(A1, "citrine_raise_div_zero")
+          emitter.addiu(T4, A1, 1)
+          emitter.bnez(T4, "ctrems_not_m1")
+          emitter.nop
+          emitter.jr(RA)
+          emitter.move(V0, ZERO)
+          emitter.label("ctrems_not_m1")
+          emitter.div_s(A0, A1)
+          emitter.mfhi(V0)
+          emitter.jr(RA)
+          emitter.nop
+        end
+
+        if @emitted_fast_val_eq && !emitter.labels.has_key?("citrine_fast_val_eq")
+          emitter.label("citrine_fast_val_eq")
+          emitter.beq(A0, A1, "cfve_true")
+          emitter.ori(V0, ZERO, 1)
+          emitter.lui(T2, (MemoryMap::SCRATCH_BASE >> 16).to_i32)
+          emitter.sltu(T3, A0, T2)
+          emitter.bnez(T3, "cfve_false")
+          emitter.nop
+          emitter.sltu(T3, A1, T2)
+          emitter.bnez(T3, "cfve_false")
+          emitter.nop
+          emitter.jump("Citrine_ValEq")
+          emitter.label("cfve_false")
+          emitter.move(V0, ZERO)
+          emitter.label("cfve_true")
+          emitter.jr(RA)
+          emitter.nop
+        end
+
+        unless @needed_fcall_stubs.empty?
+          needed_fcall_argcs = Set(Int32).new
+          @needed_fcall_stubs.to_a.sort!.each do |target_fn|
+            fcall_lbl = "fcall_#{target_fn}"
+            next if emitter.labels.has_key?(fcall_lbl)
+            target_meta = (target_fn >= 0 && target_fn < @fns.size) ? @fns[target_fn] : nil
+            target_argc = target_meta ? target_meta.argc.to_i32 : 0
+            callee_regs = target_meta ? Math.max(target_meta.num_regs.to_i32, target_argc + 4) : 16
+            callee_bytes = ((callee_regs * 4) + 15) & ~15
+            needed_fcall_argcs << target_argc
+
+            emitter.label(fcall_lbl)
+            emitter.la(T9, "fn_#{target_fn}")
+            if callee_bytes <= 0xFFFF
+              emitter.j("citrine_fcall_a#{target_argc}")
+              emitter.ori(A2, ZERO, callee_bytes)
+            else
+              emitter.li(A2, callee_bytes)
+              emitter.jump("citrine_fcall_a#{target_argc}")
+            end
+          end
+
+          needed_fcall_argcs.to_a.sort!.each do |target_argc|
+            disp_lbl = "citrine_fcall_a#{target_argc}"
+            next if emitter.labels.has_key?(disp_lbl)
+            emitter.label(disp_lbl)
+            emitter.addiu(SP, SP, -32)
+            emitter.sw(RA, 28, SP)
+            emitter.sw(FP, 24, SP)
+            emitter.sw(A0, 20, SP)
+            emitter.sw(T9, 12, SP)
+            emitter.sw(A1, 16, SP) if target_argc > 0
+            emitter.move(A1, A2)
+            emitter.call("Citrine_FrameAdvance")
+
+            if target_argc > 0
+              emitter.lw(T1, 16, SP)
+              target_argc.times do |i|
+                emitter.lw(T0, i * 4, T1)
+                emitter.sw(T0, i * 4, V1)
+              end
+            end
+
+            emitter.lw(T9, 12, SP)
+            emitter.move(FP, V1)
+            emitter.jalr(T9)
+            emitter.nop
+
+            emitter.lw(FP, 24, SP)
+            emitter.lw(A0, 20, SP)
+            emitter.call("Citrine_FrameRetreat")
+            emitter.lw(RA, 28, SP)
+            emitter.jr(RA)
+            emitter.addiu(SP, SP, 32)
+          end
+        end
+
         @constants.each_with_index do |cm, const_idx|
           if cm.type == ConstType::String && !rodata.const_str_addrs.has_key?(const_idx)
             emitter.label("str_const_#{const_idx}")
@@ -319,7 +567,11 @@ module Citrine
         worklist = [m_idx]
         fin_entries.each { |(_, fidx)| worklist << fidx if fidx >= 0 && fidx < @fns.size }
         if prof = @profile
-          prof.c_exports.each { |exp| worklist << exp.fn_idx if exp.fn_idx >= 0 && exp.fn_idx < @fns.size }
+          plan = @c_link_plan
+          prof.c_exports.each do |exp|
+            next if plan && plan.active? && !plan.referenced_exports.includes?(exp.c_symbol)
+            worklist << exp.fn_idx if exp.fn_idx >= 0 && exp.fn_idx < @fns.size
+          end
         end
         unless @extra_root_names.empty?
           @fns.each_with_index do |fn_m, idx|
@@ -435,14 +687,21 @@ module Citrine
           end
         end
 
-        instr_slice.each_with_index do |raw, pc|
+        pc = 0
+        while pc < max_pc
           if targets.includes?(pc)
             invalidate_vreg_cache!
             emitter.label("fn_#{fn_idx}_pc_#{pc}")
           end
 
-          instr = Instruction.new(raw)
-          emit_instruction(fn_idx, pc, instr, fn, emitter, rodata)
+          consumed = try_emit_fused_peephole(pc, instr_slice, max_pc, targets, emitter)
+          if consumed > 0
+            pc += consumed
+          else
+            instr = Instruction.new(instr_slice[pc])
+            emit_instruction(fn_idx, pc, instr, fn, emitter, rodata)
+            pc += 1
+          end
         end
 
         if targets.includes?(max_pc)
@@ -454,6 +713,278 @@ module Citrine
         emitter.addiu(SP, SP, 32)
         emitter.jr(RA)
         emitter.nop
+      end
+
+      private def decode_signed_load_imm16(ins : Instruction) : Int32?
+        return nil unless ins.opcode == Opcode::LoadImm && ins.subop == LoadImmSubOp::Int16.value
+        rv = ins.imm16.to_i32
+        rv >= 0x8000 ? rv - 0x10000 : rv
+      end
+
+      private def raw_native_id(ins : Instruction) : UInt16
+        ins.b > 0 ? ins.b.to_u16 : (ins.imm16 & 0xFF_u16)
+      end
+
+      private def vreg_dead_after?(instr_slice : Indexable(UInt32), start_pc : Int32, max_pc : Int32, vreg : UInt8) : Bool
+        limit = Math.min(start_pc + 48, max_pc)
+        k = start_pc
+        while k < limit
+          ins = Instruction.new(instr_slice[k])
+          case ins.opcode
+          when Opcode::Return
+            return ins.subop == ReturnSubOp::Nil.value || ins.subop == ReturnSubOp::Void.value || ins.dst != vreg
+          when Opcode::Jump, Opcode::BranchZ, Opcode::BranchCmp, Opcode::LoopDecBr, Opcode::Sys, Opcode::FiberOp, Opcode::InlineAsm
+            return false
+          when Opcode::LoadImm, Opcode::LoadConst
+            return true if ins.dst == vreg
+          when Opcode::Move
+            if ins.subop == MoveSubOp::Move32.value
+              return false if ins.a == vreg
+              return true if ins.dst == vreg
+            else
+              return false if ins.a == vreg || ins.b == vreg || ins.dst == vreg
+            end
+          when Opcode::Add, Opcode::Sub
+            if (ins.opcode == Opcode::Add && ins.subop == AddSubOp::AddImm8.value) ||
+               (ins.opcode == Opcode::Sub && (ins.subop == SubSubOp::NegI32.value || ins.subop == SubSubOp::SubImm8.value))
+              return false if ins.a == vreg
+            else
+              return false if ins.a == vreg || ins.b == vreg
+            end
+            return true if ins.dst == vreg
+          when Opcode::Mul, Opcode::DivMod, Opcode::Bitwise, Opcode::Shift, Opcode::Compare, Opcode::LoadMem, Opcode::SimdMmi, Opcode::Vec2Math, Opcode::ColorOp
+            return false if ins.a == vreg || ins.b == vreg
+            return true if ins.dst == vreg
+          when Opcode::Test
+            return false if ins.a == vreg || ((ins.subop == 6_u8 || ins.subop == 7_u8) && ins.b == vreg)
+            return true if ins.dst == vreg
+          when Opcode::Call
+            return false if ins.subop == CallSubOp::Indirect.value || ins.subop == CallSubOp::TailcallIndirect.value
+            tgt_fn = ins.imm16.to_i32
+            argc = (tgt_fn >= 0 && tgt_fn < @fns.size) ? @fns[tgt_fn].argc.to_i32 : 16
+            if vreg.to_i32 >= ins.dst.to_i32 + 1 && vreg.to_i32 <= ins.dst.to_i32 + argc
+              return false
+            end
+            return true if ins.dst == vreg
+          when Opcode::CallNative
+            nid_u16 = raw_native_id(ins)
+            return false if nid_u16 == NativeId::ExcPush.value
+            if vreg.to_i32 >= ins.a.to_i32 && vreg.to_i32 <= ins.a.to_i32 + 8
+              return false
+            end
+            return true if ins.dst == vreg
+          else
+            return false
+          end
+          k += 1
+        end
+        limit >= max_pc
+      end
+
+      private def try_emit_fused_peephole(
+        pc : Int32,
+        instr_slice : Indexable(UInt32),
+        max_pc : Int32,
+        targets : Set(Int32),
+        emitter : MipsEmitter,
+      ) : Int32
+        return 0 if pc + 4 >= max_pc
+        return 0 if targets.includes?(pc + 1) || targets.includes?(pc + 2) || targets.includes?(pc + 3) || targets.includes?(pc + 4)
+
+        i0 = Instruction.new(instr_slice[pc])
+        i1 = Instruction.new(instr_slice[pc + 1])
+        i2 = Instruction.new(instr_slice[pc + 2])
+        i3 = Instruction.new(instr_slice[pc + 3])
+        i4 = Instruction.new(instr_slice[pc + 4])
+
+        # 1. Static .bss global/class_property read & write (`emit_bss_slot_read` / `emit_bss_slot_write`)
+        if @release_mode && i0.opcode == Opcode::LoadConst
+          cidx = i0.imm16.to_i32
+          if cidx >= 0 && cidx < @constants.size && @constants[cidx].type == ConstType::Int32
+            addr = @constants[cidx].u32_val
+            if addr >= MemoryMap::CLASS_PROP_BASE && addr < MemoryMap::BSS_LIMIT && (addr & 3_u32) == 0_u32
+              if decode_signed_load_imm16(i1) == 0 && i1.dst != i0.dst &&
+                 i2.opcode == Opcode::Move && i2.subop == 0_u8 && i2.a == i0.dst &&
+                 i3.opcode == Opcode::Move && i3.subop == 0_u8 && i3.dst == (i2.dst &+ 1_u8) && i3.a == i1.dst
+                seq = i2.dst
+                if i4.opcode == Opcode::CallNative && i4.a == seq && raw_native_id(i4) == NativeId::PointerGet.value
+                  out_r = i4.dst
+                  if (i0.dst == out_r || vreg_dead_after?(instr_slice, pc + 5, max_pc, i0.dst)) &&
+                     (i1.dst == out_r || vreg_dead_after?(instr_slice, pc + 5, max_pc, i1.dst)) &&
+                     (seq == out_r || vreg_dead_after?(instr_slice, pc + 5, max_pc, seq)) &&
+                     ((seq &+ 1_u8) == out_r || vreg_dead_after?(instr_slice, pc + 5, max_pc, seq &+ 1_u8))
+                    hi = ((addr &+ 0x8000_u32) >> 16).to_i32 & 0xFFFF
+                    raw_lo = (addr & 0xFFFF_u32).to_i32
+                    lo = raw_lo >= 0x8000 ? raw_lo - 0x10000 : raw_lo
+                    c_dst = prepare_vreg_write_reg(out_r)
+                    emitter.lui(c_dst, hi)
+                    emitter.lw(c_dst, lo, c_dst)
+                    emitter.sw(c_dst, (out_r.to_i32 * 4), FP)
+                    return 5
+                  end
+                elsif pc + 5 < max_pc && !targets.includes?(pc + 5) &&
+                      i4.opcode == Opcode::Move && i4.subop == 0_u8 && i4.dst == (seq &+ 2_u8)
+                  val_vreg = i4.a
+                  i5 = Instruction.new(instr_slice[pc + 5])
+                  if val_vreg != i0.dst && val_vreg != i1.dst && val_vreg != seq && val_vreg != (seq &+ 1_u8) &&
+                     i5.opcode == Opcode::CallNative && i5.a == seq && raw_native_id(i5) == NativeId::PointerSet.value
+                    out_r = i5.dst
+                    if (i0.dst == out_r || vreg_dead_after?(instr_slice, pc + 6, max_pc, i0.dst)) &&
+                       (i1.dst == out_r || vreg_dead_after?(instr_slice, pc + 6, max_pc, i1.dst)) &&
+                       (seq == out_r || vreg_dead_after?(instr_slice, pc + 6, max_pc, seq)) &&
+                       ((seq &+ 1_u8) == out_r || vreg_dead_after?(instr_slice, pc + 6, max_pc, seq &+ 1_u8)) &&
+                       ((seq &+ 2_u8) == out_r || vreg_dead_after?(instr_slice, pc + 6, max_pc, seq &+ 2_u8))
+                      r_val = load_vreg_src(val_vreg, emitter)
+                      hi = ((addr &+ 0x8000_u32) >> 16).to_i32 & 0xFFFF
+                      raw_lo = (addr & 0xFFFF_u32).to_i32
+                      lo = raw_lo >= 0x8000 ? raw_lo - 0x10000 : raw_lo
+                      emitter.lui(T0, hi)
+                      emitter.sw(r_val, lo, T0)
+                      unless vreg_dead_after?(instr_slice, pc + 6, max_pc, out_r)
+                        if r_val == ZERO
+                          store_vreg_zero(out_r, emitter)
+                        else
+                          emitter.sw(r_val, (out_r.to_i32 * 4), FP)
+                          @zero_vregs.delete(out_r)
+                          @bb_known_ints.delete(out_r)
+                          3.times { |j| @cached_vregs[j] = -1 if @cached_vregs[j] == out_r.to_i32 }
+                        end
+                      end
+                      return 6
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+
+        # 2. C-ABI struct field load/store staging window (`C_MEM_LOAD` & `C_MEM_STORE`)
+        if sel = decode_signed_load_imm16(i0)
+          seq = i0.dst
+          if sel == CAbiDispatchOp::C_MEM_LOAD &&
+             i1.opcode == Opcode::Move && i1.subop == 0_u8 && i1.dst == (seq &+ 1_u8) && i1.a != seq &&
+             i2.dst == (seq &+ 2_u8) && i3.dst == (seq &+ 3_u8) &&
+             i4.opcode == Opcode::CallNative && i4.a == seq && raw_native_id(i4) == NativeId::CAbiDispatch.value
+            known_off = decode_signed_load_imm16(i2)
+            mode = decode_signed_load_imm16(i3)
+            if known_off && mode && known_off >= -32768 && known_off <= 32752 &&
+               mode != CAbiDispatchOp::LOAD_F64_ALIGNED && mode != CAbiDispatchOp::LOAD_F64_PACKED
+              out_r = i4.dst
+              if (seq == out_r || vreg_dead_after?(instr_slice, pc + 5, max_pc, seq)) &&
+                 ((seq &+ 1_u8) == out_r || vreg_dead_after?(instr_slice, pc + 5, max_pc, seq &+ 1_u8)) &&
+                 ((seq &+ 2_u8) == out_r || vreg_dead_after?(instr_slice, pc + 5, max_pc, seq &+ 2_u8)) &&
+                 ((seq &+ 3_u8) == out_r || vreg_dead_after?(instr_slice, pc + 5, max_pc, seq &+ 3_u8))
+                r_base = load_vreg_src(i1.a, emitter)
+                case mode
+                when CAbiDispatchOp::LOAD_U8
+                  c_dst = prepare_vreg_write_reg(out_r)
+                  emitter.lbu(c_dst, known_off, r_base)
+                  emitter.sw(c_dst, (out_r.to_i32 * 4), FP)
+                when CAbiDispatchOp::LOAD_I8
+                  c_dst = prepare_vreg_write_reg(out_r)
+                  emitter.lb(c_dst, known_off, r_base)
+                  emitter.sw(c_dst, (out_r.to_i32 * 4), FP)
+                when CAbiDispatchOp::LOAD_U16_ALIGNED
+                  c_dst = prepare_vreg_write_reg(out_r)
+                  emitter.lhu(c_dst, known_off, r_base)
+                  emitter.sw(c_dst, (out_r.to_i32 * 4), FP)
+                when CAbiDispatchOp::LOAD_I16_ALIGNED
+                  c_dst = prepare_vreg_write_reg(out_r)
+                  emitter.lh(c_dst, known_off, r_base)
+                  emitter.sw(c_dst, (out_r.to_i32 * 4), FP)
+                when CAbiDispatchOp::LOAD_U16_PACKED
+                  emitter.lbu(T2, known_off, r_base)
+                  emitter.lbu(T3, known_off + 1, r_base)
+                  emitter.sll(T3, T3, 8)
+                  c_dst = prepare_vreg_write_reg(out_r)
+                  emitter.or_(c_dst, T2, T3)
+                  emitter.sw(c_dst, (out_r.to_i32 * 4), FP)
+                when CAbiDispatchOp::LOAD_I16_PACKED
+                  emitter.lbu(T2, known_off, r_base)
+                  emitter.lb(T3, known_off + 1, r_base)
+                  emitter.sll(T3, T3, 8)
+                  c_dst = prepare_vreg_write_reg(out_r)
+                  emitter.or_(c_dst, T2, T3)
+                  emitter.sw(c_dst, (out_r.to_i32 * 4), FP)
+                when CAbiDispatchOp::LOAD_U32_PACKED
+                  emitter.lbu(V0, known_off, r_base)
+                  emitter.lbu(T2, known_off + 1, r_base)
+                  emitter.sll(T2, T2, 8)
+                  emitter.or_(V0, V0, T2)
+                  emitter.lbu(T2, known_off + 2, r_base)
+                  emitter.sll(T2, T2, 16)
+                  emitter.or_(V0, V0, T2)
+                  emitter.lbu(T2, known_off + 3, r_base)
+                  emitter.sll(T2, T2, 24)
+                  c_dst = prepare_vreg_write_reg(out_r)
+                  emitter.or_(c_dst, V0, T2)
+                  emitter.sw(c_dst, (out_r.to_i32 * 4), FP)
+                else
+                  c_dst = prepare_vreg_write_reg(out_r)
+                  emitter.lw(c_dst, known_off, r_base)
+                  emitter.sw(c_dst, (out_r.to_i32 * 4), FP)
+                end
+                return 5
+              end
+            end
+          elsif sel == CAbiDispatchOp::C_MEM_STORE && pc + 5 < max_pc && !targets.includes?(pc + 5) &&
+                i1.opcode == Opcode::Move && i1.subop == 0_u8 && i1.dst == (seq &+ 1_u8) && i1.a != seq &&
+                i2.dst == (seq &+ 2_u8) &&
+                i3.opcode == Opcode::Move && i3.subop == 0_u8 && i3.dst == (seq &+ 3_u8) &&
+                i3.a != seq && i3.a != (seq &+ 1_u8) && i3.a != (seq &+ 2_u8) &&
+                i4.dst == (seq &+ 4_u8)
+            i5 = Instruction.new(instr_slice[pc + 5])
+            known_off = decode_signed_load_imm16(i2)
+            mode = decode_signed_load_imm16(i4)
+            if i5.opcode == Opcode::CallNative && i5.a == seq && raw_native_id(i5) == NativeId::CAbiDispatch.value &&
+               known_off && mode && known_off >= -32768 && known_off <= 32752 &&
+               mode != CAbiDispatchOp::STORE_F64_ALIGNED && mode != CAbiDispatchOp::STORE_F64_PACKED
+              out_r = i5.dst
+              if (seq == out_r || vreg_dead_after?(instr_slice, pc + 6, max_pc, seq)) &&
+                 ((seq &+ 1_u8) == out_r || vreg_dead_after?(instr_slice, pc + 6, max_pc, seq &+ 1_u8)) &&
+                 ((seq &+ 2_u8) == out_r || vreg_dead_after?(instr_slice, pc + 6, max_pc, seq &+ 2_u8)) &&
+                 ((seq &+ 3_u8) == out_r || vreg_dead_after?(instr_slice, pc + 6, max_pc, seq &+ 3_u8)) &&
+                 ((seq &+ 4_u8) == out_r || vreg_dead_after?(instr_slice, pc + 6, max_pc, seq &+ 4_u8))
+                r_base = load_vreg_src(i1.a, emitter)
+                r_val = load_vreg_src(i3.a, emitter, pin: r_base)
+                case mode
+                when CAbiDispatchOp::STORE_U8
+                  emitter.sb(r_val, known_off, r_base)
+                when CAbiDispatchOp::STORE_U16_ALIGNED
+                  emitter.sh(r_val, known_off, r_base)
+                when CAbiDispatchOp::STORE_U16_PACKED
+                  emitter.sb(r_val, known_off, r_base)
+                  emitter.srl(T3, r_val, 8)
+                  emitter.sb(T3, known_off + 1, r_base)
+                when CAbiDispatchOp::STORE_U32_PACKED
+                  emitter.sb(r_val, known_off, r_base)
+                  emitter.srl(T3, r_val, 8)
+                  emitter.sb(T3, known_off + 1, r_base)
+                  emitter.srl(T3, r_val, 16)
+                  emitter.sb(T3, known_off + 2, r_base)
+                  emitter.srl(T3, r_val, 24)
+                  emitter.sb(T3, known_off + 3, r_base)
+                else
+                  emitter.sw(r_val, known_off, r_base)
+                end
+                unless vreg_dead_after?(instr_slice, pc + 6, max_pc, out_r)
+                  if r_val == ZERO
+                    store_vreg_zero(out_r, emitter)
+                  else
+                    emitter.sw(r_val, (out_r.to_i32 * 4), FP)
+                    @zero_vregs.delete(out_r)
+                    @bb_known_ints.delete(out_r)
+                    3.times { |j| @cached_vregs[j] = -1 if @cached_vregs[j] == out_r.to_i32 }
+                  end
+                end
+                return 6
+              end
+            end
+          end
+        end
+
+        0
       end
 
       private def emit_instruction(
@@ -511,10 +1042,36 @@ module Citrine
             store_vreg(dst, T1, emitter)
             store_vreg(a, T0, emitter)
           else
-            prev_known = @bb_known_ints[a]?
-            load_vreg(a, T0, emitter)
-            store_vreg(dst, T0, emitter)
-            @bb_known_ints[dst] = prev_known if prev_known
+            if dst != a
+              prev_known = @bb_known_ints[a]?
+              if @zero_vregs.includes?(a)
+                store_vreg_zero(dst, emitter)
+              else
+                ai = a.to_i32
+                di = dst.to_i32
+                cached_a_slot = -1
+                3.times do |i|
+                  if @cached_vregs[i] == ai
+                    cached_a_slot = i
+                    break
+                  end
+                end
+                if cached_a_slot >= 0
+                  c_phys = CACHE_PHYS_REGS[cached_a_slot]
+                  emitter.sw(c_phys, (di * 4), FP)
+                  @zero_vregs.delete(dst)
+                  @bb_known_ints.delete(dst)
+                  3.times do |j|
+                    @cached_vregs[j] = -1 if @cached_vregs[j] == di
+                  end
+                else
+                  c_phys = prepare_vreg_write_reg(dst)
+                  emitter.lw(c_phys, (ai * 4), FP)
+                  emitter.sw(c_phys, (di * 4), FP)
+                end
+                @bb_known_ints[dst] = prev_known if prev_known
+              end
+            end
           end
         when Opcode::LoadImm
           case subop
@@ -524,8 +1081,9 @@ module Citrine
             if instr.imm16 == 0_u16
               store_vreg_zero(dst, emitter)
             else
-              emitter.ori(T0, ZERO, instr.imm16.to_i32)
-              store_vreg(dst, T0, emitter)
+              c_phys = prepare_vreg_write_reg(dst)
+              emitter.ori(c_phys, ZERO, instr.imm16.to_i32)
+              emitter.sw(c_phys, (dst.to_i32 * 4), FP)
               @bb_known_ints[dst] = instr.imm16.to_i32
             end
           when 2 # Int16
@@ -534,29 +1092,38 @@ module Citrine
             if signed_imm == 0
               store_vreg_zero(dst, emitter)
             else
-              emitter.li(T0, signed_imm)
-              store_vreg(dst, T0, emitter)
+              c_phys = prepare_vreg_write_reg(dst)
+              emitter.li(c_phys, signed_imm)
+              emitter.sw(c_phys, (dst.to_i32 * 4), FP)
               @bb_known_ints[dst] = signed_imm
             end
           when 3, 5 # UInt16, Zero
             if instr.imm16 == 0_u16
               store_vreg_zero(dst, emitter)
             else
-              emitter.li(T0, instr.imm16.to_i32)
-              store_vreg(dst, T0, emitter)
+              c_phys = prepare_vreg_write_reg(dst)
+              emitter.li(c_phys, instr.imm16.to_i32)
+              emitter.sw(c_phys, (dst.to_i32 * 4), FP)
               @bb_known_ints[dst] = instr.imm16.to_i32
             end
           when 4 # Upper16
-            emitter.lui(T0, instr.imm16.to_i32)
-            store_vreg(dst, T0, emitter)
-            @bb_known_ints[dst] = (instr.imm16.to_i32 << 16)
+            if instr.imm16 == 0_u16
+              store_vreg_zero(dst, emitter)
+            else
+              c_phys = prepare_vreg_write_reg(dst)
+              emitter.lui(c_phys, instr.imm16.to_i32)
+              emitter.sw(c_phys, (dst.to_i32 * 4), FP)
+              @bb_known_ints[dst] = (instr.imm16.to_i32 << 16)
+            end
           when 6 # MinusOne
-            emitter.li(T0, -1)
-            store_vreg(dst, T0, emitter)
+            c_phys = prepare_vreg_write_reg(dst)
+            emitter.li(c_phys, -1)
+            emitter.sw(c_phys, (dst.to_i32 * 4), FP)
             @bb_known_ints[dst] = -1
           else
-            emitter.li(T0, instr.imm16.to_i32)
-            store_vreg(dst, T0, emitter)
+            c_phys = prepare_vreg_write_reg(dst)
+            emitter.li(c_phys, instr.imm16.to_i32)
+            emitter.sw(c_phys, (dst.to_i32 * 4), FP)
             @bb_known_ints[dst] = instr.imm16.to_i32
           end
         when Opcode::LoadConst
@@ -564,17 +1131,19 @@ module Citrine
           if const_idx >= 0 && const_idx < @constants.size
             cm = @constants[const_idx]
             if cm.type == ConstType::String
+              c_phys = prepare_vreg_write_reg(dst)
               if str_addr = rodata.const_str_addrs[const_idx]?
-                emitter.li(T0, str_addr)
+                emitter.li(c_phys, str_addr)
               else
-                emitter.la(T0, "str_const_#{const_idx}")
+                emitter.la(c_phys, "str_const_#{const_idx}")
               end
-              store_vreg(dst, T0, emitter)
+              emitter.sw(c_phys, (dst.to_i32 * 4), FP)
             elsif cm.u32_val == 0_u32
               store_vreg_zero(dst, emitter)
             else
-              emitter.li(T0, cm.u32_val)
-              store_vreg(dst, T0, emitter)
+              c_phys = prepare_vreg_write_reg(dst)
+              emitter.li(c_phys, cm.u32_val)
+              emitter.sw(c_phys, (dst.to_i32 * 4), FP)
               @bb_known_ints[dst] = cm.int_val if cm.type == ConstType::Int32
             end
           else
@@ -621,132 +1190,118 @@ module Citrine
         when Opcode::Add
           case subop
           when AddSubOp::AddStr.value
-            load_vreg(a, A0, emitter)
-            load_vreg(b, A1, emitter)
+            load_vreg_nocache(a, A0, emitter)
+            load_vreg_nocache(b, A1, emitter)
             invalidate_vreg_cache!
             emitter.call("Citrine_StringConcat")
             store_vreg(dst, V0, emitter)
           when AddSubOp::AddImm8.value
-            load_vreg(a, T0, emitter)
-            emitter.addiu(T2, T0, instr.offset8.to_i32)
-            store_vreg(dst, T2, emitter)
+            ra = load_vreg_src(a, emitter)
+            c_dst = prepare_vreg_write_reg(dst)
+            emitter.addiu(c_dst, ra, instr.offset8.to_i32)
+            emitter.sw(c_dst, (dst.to_i32 * 4), FP)
           else
-            load_vreg(a, T0, emitter)
-            load_vreg(b, T1, emitter)
-            emitter.addu(T2, T0, T1)
-            store_vreg(dst, T2, emitter)
+            ra = load_vreg_src(a, emitter)
+            rb = load_vreg_src(b, emitter, pin: ra)
+            c_dst = prepare_vreg_write_reg(dst)
+            emitter.addu(c_dst, ra, rb)
+            emitter.sw(c_dst, (dst.to_i32 * 4), FP)
           end
         when Opcode::Sub
           case subop
           when SubSubOp::NegI32.value
-            load_vreg(a, T0, emitter)
-            emitter.subu(T2, ZERO, T0)
-            store_vreg(dst, T2, emitter)
+            ra = load_vreg_src(a, emitter)
+            c_dst = prepare_vreg_write_reg(dst)
+            emitter.subu(c_dst, ZERO, ra)
+            emitter.sw(c_dst, (dst.to_i32 * 4), FP)
           when SubSubOp::SubImm8.value
-            load_vreg(a, T0, emitter)
-            emitter.addiu(T2, T0, -instr.offset8.to_i32)
-            store_vreg(dst, T2, emitter)
+            ra = load_vreg_src(a, emitter)
+            c_dst = prepare_vreg_write_reg(dst)
+            emitter.addiu(c_dst, ra, -instr.offset8.to_i32)
+            emitter.sw(c_dst, (dst.to_i32 * 4), FP)
           else
-            load_vreg(a, T0, emitter)
-            load_vreg(b, T1, emitter)
-            emitter.subu(T2, T0, T1)
-            store_vreg(dst, T2, emitter)
+            ra = load_vreg_src(a, emitter)
+            rb = load_vreg_src(b, emitter, pin: ra)
+            c_dst = prepare_vreg_write_reg(dst)
+            emitter.subu(c_dst, ra, rb)
+            emitter.sw(c_dst, (dst.to_i32 * 4), FP)
           end
         when Opcode::Mul
           case subop
           when MulSubOp::MulHi.value
-            load_vreg(a, T0, emitter)
-            load_vreg(b, T1, emitter)
-            emitter.mult(T0, T1)
-            emitter.mfhi(T2)
-            store_vreg(dst, T2, emitter)
+            ra = load_vreg_src(a, emitter)
+            rb = load_vreg_src(b, emitter, pin: ra)
+            emitter.mult(ra, rb)
+            c_dst = prepare_vreg_write_reg(dst)
+            emitter.mfhi(c_dst)
+            emitter.sw(c_dst, (dst.to_i32 * 4), FP)
           when MulSubOp::MuluHi.value
-            load_vreg(a, T0, emitter)
-            load_vreg(b, T1, emitter)
-            emitter.multu(T0, T1)
-            emitter.mfhi(T2)
-            store_vreg(dst, T2, emitter)
+            ra = load_vreg_src(a, emitter)
+            rb = load_vreg_src(b, emitter, pin: ra)
+            emitter.multu(ra, rb)
+            c_dst = prepare_vreg_write_reg(dst)
+            emitter.mfhi(c_dst)
+            emitter.sw(c_dst, (dst.to_i32 * 4), FP)
           when MulSubOp::MulImm8.value
-            load_vreg(a, T0, emitter)
+            ra = load_vreg_src(a, emitter)
             emitter.li(T1, instr.offset8.to_i32)
-            emitter.mult(T0, T1)
-            emitter.mflo(T2)
-            store_vreg(dst, T2, emitter)
+            emitter.mult(ra, T1)
+            c_dst = prepare_vreg_write_reg(dst)
+            emitter.mflo(c_dst)
+            emitter.sw(c_dst, (dst.to_i32 * 4), FP)
           else
-            load_vreg(a, T0, emitter)
-            load_vreg(b, T1, emitter)
-            emitter.mult(T0, T1)
-            emitter.mflo(T2)
-            store_vreg(dst, T2, emitter)
+            ra = load_vreg_src(a, emitter)
+            rb = load_vreg_src(b, emitter, pin: ra)
+            emitter.mult(ra, rb)
+            c_dst = prepare_vreg_write_reg(dst)
+            emitter.mflo(c_dst)
+            emitter.sw(c_dst, (dst.to_i32 * 4), FP)
           end
         when Opcode::DivMod
           @emitted_div_zero = true
-          load_vreg(a, T0, emitter)
-          load_vreg(b, T1, emitter)
-          div_lbl = "div_ok_#{fn_idx}_#{pc}"
-          emitter.bnez(T1, div_lbl)
-          emitter.nop
+          load_vreg_nocache(a, A0, emitter)
+          load_vreg_nocache(b, A1, emitter)
           invalidate_vreg_cache!
-          emitter.call("citrine_raise_div_zero")
-          emitter.ori(T1, ZERO, 1)
-          emitter.label(div_lbl)
-
-          if subop == DivModSubOp::DivU32.value || subop == DivModSubOp::ModU32.value
-            emitter.divu(T0, T1)
-            if subop == DivModSubOp::DivU32.value
-              emitter.mflo(T2)
-            else
-              emitter.mfhi(T2)
-            end
-          else
-            not_neg1_lbl = "div_not_m1_#{fn_idx}_#{pc}"
-            done_div_lbl = "div_done_#{fn_idx}_#{pc}"
-            emitter.addiu(T4, T1, 1)
-            emitter.bnez(T4, not_neg1_lbl)
-            emitter.nop
-            if subop == DivModSubOp::DivS32.value
-              emitter.subu(T2, ZERO, T0)
-            else
-              emitter.move(T2, ZERO)
-            end
-            emitter.jump(done_div_lbl)
-
-            emitter.label(not_neg1_lbl)
-            emitter.div_s(T0, T1)
-            emitter.mflo(T2)
-            emitter.mfhi(T3)
-            emitter.beqz(T3, "div_flr_ok_#{fn_idx}_#{pc}")
-            emitter.nop
-            emitter.xor_(T4, T0, T1)
-            emitter.bgez(T4, "div_flr_ok_#{fn_idx}_#{pc}")
-            emitter.nop
-            emitter.addiu(T2, T2, -1)
-            emitter.addu(T3, T3, T1)
-            emitter.label("div_flr_ok_#{fn_idx}_#{pc}")
-            if subop == DivModSubOp::ModS32.value
-              emitter.move(T2, T3)
-            end
-            emitter.label(done_div_lbl)
-          end
-          store_vreg(dst, T2, emitter)
-        when Opcode::Bitwise
-          load_vreg(a, T0, emitter)
-          load_vreg(b, T1, emitter)
           case subop
-          when 0 then emitter.and_(T2, T0, T1)
-          when 1 then emitter.or_(T2, T0, T1)
-          when 2 then emitter.xor_(T2, T0, T1)
-          when 3 then emitter.nor(T2, T0, T1)
-          when 4
-            emitter.nor(T2, T1, ZERO)
-            emitter.and_(T2, T0, T2)
-          when 5
-            emitter.xor_(T2, T0, T1)
-            emitter.nor(T2, T2, ZERO)
+          when DivModSubOp::DivU32.value
+            @emitted_div_u32 = true
+            emitter.call("citrine_div_u32")
+          when DivModSubOp::ModU32.value
+            @emitted_mod_u32 = true
+            emitter.call("citrine_mod_u32")
+          when DivModSubOp::TdivS32.value
+            @emitted_tdiv_s32 = true
+            emitter.call("citrine_tdiv_s32")
+          when DivModSubOp::TremS32.value
+            @emitted_trem_s32 = true
+            emitter.call("citrine_trem_s32")
+          when DivModSubOp::ModS32.value
+            @emitted_mod_s32 = true
+            emitter.call("citrine_mod_s32")
           else
-            emitter.and_(T2, T0, T1)
+            @emitted_div_s32 = true
+            emitter.call("citrine_div_s32")
           end
-          store_vreg(dst, T2, emitter)
+          store_vreg(dst, V0, emitter)
+        when Opcode::Bitwise
+          ra = load_vreg_src(a, emitter)
+          rb = load_vreg_src(b, emitter, pin: ra)
+          c_dst = prepare_vreg_write_reg(dst)
+          case subop
+          when 0 then emitter.and_(c_dst, ra, rb)
+          when 1 then emitter.or_(c_dst, ra, rb)
+          when 2 then emitter.xor_(c_dst, ra, rb)
+          when 3 then emitter.nor(c_dst, ra, rb)
+          when 4
+            emitter.nor(T2, rb, ZERO)
+            emitter.and_(c_dst, ra, T2)
+          when 5
+            emitter.xor_(c_dst, ra, rb)
+            emitter.nor(c_dst, c_dst, ZERO)
+          else
+            emitter.and_(c_dst, ra, rb)
+          end
+          emitter.sw(c_dst, (dst.to_i32 * 4), FP)
         when Opcode::Shift
           load_vreg(a, T0, emitter)
           load_vreg(b, T1, emitter)
@@ -773,78 +1328,69 @@ module Citrine
           end
           store_vreg(dst, T2, emitter)
         when Opcode::Compare
-          load_vreg(a, T0, emitter)
-          load_vreg(b, T1, emitter)
           case subop
           when 0 # Eq
-            cmp_eq_lbl = "cmp_eq_fast_#{fn_idx}_#{pc}"
-            cmp_done_lbl = "cmp_eq_done_#{fn_idx}_#{pc}"
+            @emitted_fast_val_eq = true
+            load_vreg_nocache(a, A0, emitter)
+            load_vreg_nocache(b, A1, emitter)
             invalidate_vreg_cache!
-            emitter.beq(T0, T1, cmp_eq_lbl)
-            emitter.nop
-            emitter.lui(T2, (MemoryMap::SCRATCH_BASE >> 16).to_i32)
-            emitter.sltu(T3, T0, T2)
-            emitter.bnez(T3, "cmp_eq_fail_#{fn_idx}_#{pc}")
-            emitter.nop
-            emitter.sltu(T3, T1, T2)
-            emitter.bnez(T3, "cmp_eq_fail_#{fn_idx}_#{pc}")
-            emitter.nop
-            emitter.move(A0, T0)
-            emitter.move(A1, T1)
-            emitter.call("Citrine_ValEq")
-            emitter.move(T2, V0)
-            emitter.jump(cmp_done_lbl)
-            emitter.label("cmp_eq_fail_#{fn_idx}_#{pc}")
-            emitter.move(T2, ZERO)
-            emitter.jump(cmp_done_lbl)
-            emitter.label(cmp_eq_lbl)
-            emitter.ori(T2, ZERO, 1)
-            emitter.label(cmp_done_lbl)
+            emitter.call("citrine_fast_val_eq")
+            store_vreg(dst, V0, emitter)
           when 1 # Ne
-            cmp_ne_lbl = "cmp_ne_fast_#{fn_idx}_#{pc}"
-            cmp_ne_done = "cmp_ne_done_#{fn_idx}_#{pc}"
+            @emitted_fast_val_eq = true
+            load_vreg_nocache(a, A0, emitter)
+            load_vreg_nocache(b, A1, emitter)
             invalidate_vreg_cache!
-            emitter.beq(T0, T1, cmp_ne_lbl)
-            emitter.nop
-            emitter.lui(T2, (MemoryMap::SCRATCH_BASE >> 16).to_i32)
-            emitter.sltu(T3, T0, T2)
-            emitter.bnez(T3, "cmp_ne_pass_#{fn_idx}_#{pc}")
-            emitter.nop
-            emitter.sltu(T3, T1, T2)
-            emitter.bnez(T3, "cmp_ne_pass_#{fn_idx}_#{pc}")
-            emitter.nop
-            emitter.move(A0, T0)
-            emitter.move(A1, T1)
-            emitter.call("Citrine_ValEq")
-            emitter.xori(T2, V0, 1)
-            emitter.jump(cmp_ne_done)
-            emitter.label("cmp_ne_pass_#{fn_idx}_#{pc}")
-            emitter.ori(T2, ZERO, 1)
-            emitter.jump(cmp_ne_done)
-            emitter.label(cmp_ne_lbl)
-            emitter.move(T2, ZERO)
-            emitter.label(cmp_ne_done)
-          when 2 then emitter.slt(T2, T0, T1)
+            emitter.call("citrine_fast_val_eq")
+            c_dst = prepare_vreg_write_reg(dst)
+            emitter.xori(c_dst, V0, 1)
+            emitter.sw(c_dst, (dst.to_i32 * 4), FP)
+          when 2
+            ra = load_vreg_src(a, emitter)
+            rb = load_vreg_src(b, emitter, pin: ra)
+            c_dst = prepare_vreg_write_reg(dst)
+            emitter.slt(c_dst, ra, rb)
+            emitter.sw(c_dst, (dst.to_i32 * 4), FP)
           when 3
-            emitter.slt(T2, T1, T0)
-            emitter.xori(T2, T2, 1)
-          when 4 then emitter.slt(T2, T1, T0)
+            ra = load_vreg_src(a, emitter)
+            rb = load_vreg_src(b, emitter, pin: ra)
+            c_dst = prepare_vreg_write_reg(dst)
+            emitter.slt(c_dst, rb, ra)
+            emitter.xori(c_dst, c_dst, 1)
+            emitter.sw(c_dst, (dst.to_i32 * 4), FP)
+          when 4
+            ra = load_vreg_src(a, emitter)
+            rb = load_vreg_src(b, emitter, pin: ra)
+            c_dst = prepare_vreg_write_reg(dst)
+            emitter.slt(c_dst, rb, ra)
+            emitter.sw(c_dst, (dst.to_i32 * 4), FP)
           when 5
-            emitter.slt(T2, T0, T1)
-            emitter.xori(T2, T2, 1)
+            ra = load_vreg_src(a, emitter)
+            rb = load_vreg_src(b, emitter, pin: ra)
+            c_dst = prepare_vreg_write_reg(dst)
+            emitter.slt(c_dst, ra, rb)
+            emitter.xori(c_dst, c_dst, 1)
+            emitter.sw(c_dst, (dst.to_i32 * 4), FP)
           when 6
-            emitter.move(A0, T0)
-            emitter.move(A1, T1)
+            load_vreg_nocache(a, A0, emitter)
+            load_vreg_nocache(b, A1, emitter)
             invalidate_vreg_cache!
             emitter.call("Citrine_StrCmp")
-            emitter.move(T2, V0)
+            store_vreg(dst, V0, emitter)
           when 7
-            emitter.xor_(T2, T0, T1)
-            emitter.sltiu(T2, T2, 1)
+            ra = load_vreg_src(a, emitter)
+            rb = load_vreg_src(b, emitter, pin: ra)
+            c_dst = prepare_vreg_write_reg(dst)
+            emitter.xor_(c_dst, ra, rb)
+            emitter.sltiu(c_dst, c_dst, 1)
+            emitter.sw(c_dst, (dst.to_i32 * 4), FP)
           else
-            emitter.slt(T2, T0, T1)
+            ra = load_vreg_src(a, emitter)
+            rb = load_vreg_src(b, emitter, pin: ra)
+            c_dst = prepare_vreg_write_reg(dst)
+            emitter.slt(c_dst, ra, rb)
+            emitter.sw(c_dst, (dst.to_i32 * 4), FP)
           end
-          store_vreg(dst, T2, emitter)
         when Opcode::Test
           load_vreg(a, T0, emitter)
           case subop
@@ -955,80 +1501,74 @@ module Citrine
         when Opcode::BranchZ
           target_pc = pc + 1 + instr.branch_offset.to_i32
           tgt_lbl = "fn_#{fn_idx}_pc_#{target_pc}"
-          load_vreg(dst, T0, emitter)
+          r_cond = peek_vreg_or_load(dst, T0, emitter)
           invalidate_vreg_cache!
           case subop
           when BranchZSubOp::Truthy.value, BranchZSubOp::Nonzero.value
-            emitter.bnez(T0, tgt_lbl)
+            emitter.bnez(r_cond, tgt_lbl)
           when BranchZSubOp::Falsy.value, BranchZSubOp::Zero.value
-            emitter.beqz(T0, tgt_lbl)
+            emitter.beqz(r_cond, tgt_lbl)
           when BranchZSubOp::Pos.value
-            emitter.bgtz(T0, tgt_lbl)
+            emitter.bgtz(r_cond, tgt_lbl)
           when BranchZSubOp::Neg.value
-            emitter.bltz(T0, tgt_lbl)
+            emitter.bltz(r_cond, tgt_lbl)
           else
-            emitter.bnez(T0, tgt_lbl)
+            emitter.bnez(r_cond, tgt_lbl)
           end
           emitter.nop
         when Opcode::BranchCmp
           target_pc = pc + 1 + instr.offset8.to_i32
           tgt_lbl = "fn_#{fn_idx}_pc_#{target_pc}"
-          load_vreg(dst, T0, emitter)
-          load_vreg(a, T1, emitter)
-          invalidate_vreg_cache!
           case subop
           when 0 # Beq
-            skip_beq = "bcmp_beq_skip_#{fn_idx}_#{pc}"
-            emitter.beq(T0, T1, tgt_lbl)
-            emitter.nop
-            emitter.lui(T2, (MemoryMap::SCRATCH_BASE >> 16).to_i32)
-            emitter.sltu(T3, T0, T2)
-            emitter.bnez(T3, skip_beq)
-            emitter.nop
-            emitter.sltu(T3, T1, T2)
-            emitter.bnez(T3, skip_beq)
-            emitter.nop
-            emitter.move(A0, T0)
-            emitter.move(A1, T1)
-            emitter.call("Citrine_ValEq")
+            @emitted_fast_val_eq = true
+            load_vreg_nocache(dst, A0, emitter)
+            load_vreg_nocache(a, A1, emitter)
+            invalidate_vreg_cache!
+            emitter.call("citrine_fast_val_eq")
             emitter.bnez(V0, tgt_lbl)
             emitter.nop
-            emitter.label(skip_beq)
           when 1 # Bne
-            skip_bne = "bcmp_bne_skip_#{fn_idx}_#{pc}"
-            emitter.beq(T0, T1, skip_bne)
-            emitter.nop
-            emitter.lui(T2, (MemoryMap::SCRATCH_BASE >> 16).to_i32)
-            emitter.sltu(T3, T0, T2)
-            emitter.bnez(T3, tgt_lbl)
-            emitter.nop
-            emitter.sltu(T3, T1, T2)
-            emitter.bnez(T3, tgt_lbl)
-            emitter.nop
-            emitter.move(A0, T0)
-            emitter.move(A1, T1)
-            emitter.call("Citrine_ValEq")
+            @emitted_fast_val_eq = true
+            load_vreg_nocache(dst, A0, emitter)
+            load_vreg_nocache(a, A1, emitter)
+            invalidate_vreg_cache!
+            emitter.call("citrine_fast_val_eq")
             emitter.beqz(V0, tgt_lbl)
             emitter.nop
-            emitter.label(skip_bne)
           when 2
-            emitter.slt(T2, T0, T1)
+            r0 = peek_vreg_or_load(dst, T0, emitter)
+            r1 = peek_vreg_or_load(a, T1, emitter)
+            invalidate_vreg_cache!
+            emitter.slt(T2, r0, r1)
             emitter.bnez(T2, tgt_lbl)
             emitter.nop
           when 3
-            emitter.slt(T2, T1, T0)
+            r0 = peek_vreg_or_load(dst, T0, emitter)
+            r1 = peek_vreg_or_load(a, T1, emitter)
+            invalidate_vreg_cache!
+            emitter.slt(T2, r1, r0)
             emitter.beqz(T2, tgt_lbl)
             emitter.nop
           when 4
-            emitter.slt(T2, T1, T0)
+            r0 = peek_vreg_or_load(dst, T0, emitter)
+            r1 = peek_vreg_or_load(a, T1, emitter)
+            invalidate_vreg_cache!
+            emitter.slt(T2, r1, r0)
             emitter.bnez(T2, tgt_lbl)
             emitter.nop
           when 5
-            emitter.slt(T2, T0, T1)
+            r0 = peek_vreg_or_load(dst, T0, emitter)
+            r1 = peek_vreg_or_load(a, T1, emitter)
+            invalidate_vreg_cache!
+            emitter.slt(T2, r0, r1)
             emitter.beqz(T2, tgt_lbl)
             emitter.nop
           else
-            emitter.beq(T0, T1, tgt_lbl)
+            r0 = peek_vreg_or_load(dst, T0, emitter)
+            r1 = peek_vreg_or_load(a, T1, emitter)
+            invalidate_vreg_cache!
+            emitter.beq(r0, r1, tgt_lbl)
             emitter.nop
           end
         when Opcode::Call
@@ -1075,40 +1615,19 @@ module Citrine
             target_fn = instr.imm16.to_i32
             target_meta = (target_fn >= 0 && target_fn < @fns.size) ? @fns[target_fn] : nil
             target_argc = target_meta ? target_meta.argc.to_i32 : 0
-            callee_regs = target_meta ? Math.max(target_meta.num_regs.to_i32, target_argc + 4) : 16
             caller_bytes = ((Math.max(fn.num_regs.to_i32, 1) * 4) + 15) & ~15
-            callee_bytes = ((callee_regs * 4) + 15) & ~15
 
-            emitter.addiu(SP, SP, -32)
-            emitter.sw(RA, 28, SP)
-            emitter.sw(FP, 24, SP)
-
+            @needed_fcall_stubs << target_fn
             emitter.li(A0, caller_bytes)
-            emitter.li(A1, callee_bytes)
-            emitter.call("Citrine_FrameAdvance")
-
-            target_argc.times do |i|
-              arg_src = (dst.to_i32 + 1 + i) * 4
-              emitter.lw(T0, arg_src, FP)
-              emitter.sw(T0, (i * 4), V1)
-            end
-
-            emitter.move(FP, V1)
-            emitter.jal("fn_#{target_fn}")
-            emitter.nop
-
-            emitter.lw(FP, 24, SP)
-            emitter.li(A0, caller_bytes)
-            emitter.call("Citrine_FrameRetreat")
-            emitter.lw(RA, 28, SP)
-            emitter.addiu(SP, SP, 32)
+            emitter.addiu(A1, FP, (dst.to_i32 + 1) * 4) if target_argc > 0
+            emitter.call("fcall_#{target_fn}")
             store_vreg(dst, V0, emitter)
           end
         when Opcode::Return
           if subop == ReturnSubOp::Nil.value || subop == ReturnSubOp::Void.value
             emitter.move(V0, ZERO)
           else
-            load_vreg(dst, V0, emitter)
+            load_vreg_nocache(dst, V0, emitter)
           end
           invalidate_vreg_cache!
           emitter.lw(RA, 28, SP)

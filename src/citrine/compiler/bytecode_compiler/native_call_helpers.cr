@@ -180,8 +180,14 @@ module Citrine
         end
       end
 
+      remapped_indices = Hash(String, Int32).new
+      @function_indices.each do |k, old_i|
+        if old_i >= 0 && old_i < old_to_new.size && (new_i = old_to_new[old_i]) >= 0
+          remapped_indices[k] = new_i
+        end
+      end
       @functions = surviving
-      @function_indices.clear
+      @function_indices = remapped_indices
       surviving.each_with_index do |fn, idx|
         @function_indices[fn.name] ||= idx
       end

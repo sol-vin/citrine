@@ -268,4 +268,329 @@ describe "Citrine Embedded Clang 24 MIPS R5900 Compiler (Zero External CLI Subpr
       FileUtils.rm_rf(tmp_dir) if Dir.exists?(tmp_dir)
     end
   end
+
+  it "compiles 2D inline C arrays, aliased enum bounds, two-way lib fun pointers (>24), pointer memory ops, C-string strlen, and PSMT8 textures into valid MIPS R5900 ELF" do
+    tmp_dir = File.join(Dir.tempdir, "citrine_c_abi_stress_#{Random::Secure.hex(4)}")
+    c_src_dir = File.join(tmp_dir, "c_src")
+    Dir.mkdir_p(c_src_dir)
+
+    begin
+      File.write(File.join(c_src_dir, "layout_verify.c"), <<-C)
+        #include <stdint.h>
+        #include <stddef.h>
+
+        typedef struct {
+          int16_t bbox[4][2];
+          int32_t powers[6];
+          uint8_t label[16 + 1];
+          int32_t tag;
+        } StressNode;
+
+        int32_t c_stress_sizeof(void) {
+          return (int32_t)sizeof(StressNode);
+        }
+
+        int32_t c_stress_tag_offset(void) {
+          return (int32_t)offsetof(StressNode, tag);
+        }
+
+        int32_t c_read_bbox_sum(const StressNode* n) {
+          int32_t sum = 0;
+          for (int i = 0; i < 4; ++i) {
+            for (int j = 0; j < 2; ++j) {
+              sum += (int32_t)n->bbox[i][j];
+            }
+          }
+          return sum;
+        }
+      C
+
+      # Generate 24 distinct top-level fun exports and lib fun imports to verify
+      # IMPORT_FN_ADDR handles >16 C function pointers with 0 callback trampoline slots
+      fun_decls = String.build do |io|
+        24.times do |i|
+          io << "  fun act_fn_#{i}(ctx : Void*) : Void\n"
+        end
+      end
+      fun_exports = String.build do |io|
+        24.times do |i|
+          io << "fun act_fn_#{i}(ctx : Void*) : Void\n  p = ctx.as(Pointer(Int32))\n  p.value = p.value + #{i + 1}\nend\n"
+        end
+      end
+      fn_ptr_checks = String.build do |io|
+        24.times do |i|
+          io << "  fp_#{i} = (->LibStress.act_fn_#{i}).pointer\n"
+          io << "  LibStress::ActionP1.new(fp_#{i}, Pointer(Void).null).call(acc.as(Void*))\n"
+        end
+      end
+
+      main_cr = File.join(tmp_dir, "main.cr")
+      File.write(main_cr, <<-CR)
+        require "citrine"
+
+        MAX_LABEL = 16
+        MAX_LABEL_BUF = MAX_LABEL + 1
+        BASE_RATE = 35
+
+        module OuterScope
+          enum PowerKind
+            Strength = 0
+            Invis    = 1
+            RadSuit  = 2
+            AllMap   = 3
+            Infrared = 4
+            Flight   = 5
+            NUMPOWERS = 6
+          end
+
+          enum ComputedFlags
+            MASK = (8 + 16 + 32)
+            TICS = 30 * BASE_RATE
+          end
+        end
+
+        @[Link(sources: ["c_src/layout_verify.c"], cflags: "-O2")]
+        lib LibStress
+          alias PowerAlias = OuterScope::PowerKind
+          alias ActionP1 = Void* -> Void
+
+          struct StressNode
+            bbox : Int16[4][2]
+            powers : Int32[PowerAlias::NUMPOWERS]
+            label : UInt8[MAX_LABEL_BUF]
+            tag : Int32
+          end
+
+          fun c_stress_sizeof : Int32
+          fun c_stress_tag_offset : Int32
+          fun c_read_bbox_sum(n : StressNode*) : Int32
+        #{fun_decls}
+        end
+
+        #{fun_exports}
+
+        module Holder
+          @@shared_node = LibStress::StressNode.new
+
+          def self.run_test : Int32
+            p_shared = pointerof(@@shared_node)
+            p_shared.value.tag = OuterScope::ComputedFlags::MASK.value + OuterScope::ComputedFlags::TICS.value
+            p_shared.value.bbox[0][0] = 10_i16
+            p_shared.value.bbox[0][1] = 20_i16
+            ((p_shared.value.bbox.to_unsafe + 1).value.to_unsafe + 1).value = 40_i16
+            p_shared.value.bbox[3][1] = 70_i16
+
+            sz_bbox = sizeof(typeof(@@shared_node.bbox))
+            sz_powers = sizeof(typeof(@@shared_node.powers))
+
+            same_fn = (->LibStress.act_fn_0).pointer == (->LibStress.act_fn_0).pointer ? 1 : 0
+
+            acc = Pointer(Int32).malloc(1)
+            acc.value = 0
+        #{fn_ptr_checks}
+
+            # Pointer memory primitives + C-string roundtrip
+            b1 = Pointer(UInt8).malloc(16)
+            b2 = Pointer(UInt8).malloc(16)
+            b1.fill(0x41_u8, 8)
+            b1[8] = 0_u8
+            b2.clear(16)
+            b2.copy_from(b1, 9)
+            cmp = b1.memcmp(b2, 9)
+            s = String.new(b2)
+            raw_p = s.to_unsafe
+            sl = s.to_slice
+
+            # PSMT8 texture API check
+            pix = Pointer(UInt8).malloc(64 * 64)
+            clut = Pointer(UInt32).malloc(256)
+            tex = Texture.create_psmt8(64, 64, pix, clut)
+            tex.update_raw(pix, clut)
+
+            LibStress.c_stress_sizeof + LibStress.c_stress_tag_offset + LibStress.c_read_bbox_sum(p_shared) +
+              sz_bbox + sz_powers + same_fn + acc.value + cmp + s.bytesize + sl.size + raw_p[0].to_i32
+          end
+        end
+
+        puts Holder.run_test
+      CR
+
+      src_text = File.read(main_cr)
+      prog = Citrine::DslParser.new(main_cr).parse(src_text)
+      compiler = Citrine::BytecodeCompiler.new(main_cr)
+      cbc = compiler.compile(prog)
+
+      layout = compiler.c_records["LibStress::StressNode"]
+      # bbox: 4*2*2 = 16 (off 0), powers: 6*4 = 24 (off 16), label: 17 (off 40), pad 3 -> tag: 4 (off 60) => total 64
+      layout.byte_size.should eq(64)
+      layout.field_map["tag"].byte_offset.should eq(60)
+      layout.field_map["bbox"].byte_size.should eq(16)
+      layout.field_map["powers"].byte_size.should eq(24)
+
+      elf_bytes = Citrine::ElfBuilder.build_default_runner_elf(cbc, boot_screen: false)
+      audit = Citrine::Debugger::Radare2Bridge.verify_elf_memory_map_bytes(elf_bytes)
+      audit.errors.should be_empty
+      audit.valid.should be_true
+      audit.unbound_symbols.should be_empty
+    ensure
+      FileUtils.rm_rf(tmp_dir) if Dir.exists?(tmp_dir)
+    end
+  end
+
+  it "handles module-scoped ProcPointers, Int16/Int8 bounds, dead lib symbol pruning, not_nil! monomorphism, and shared DivMod/fcall/C-ABI trampolines" do
+    tmp_dir = File.join(Dir.tempdir, "citrine_dooci_regressions_#{Random::Secure.hex(4)}")
+    Dir.mkdir_p(File.join(tmp_dir, "c_src"))
+
+    begin
+      File.write(File.join(tmp_dir, "c_src", "live_only.c"), <<-C)
+        #include <stdint.h>
+        int32_t live_c_entry(int32_t x);
+        int32_t call_back_into_crystal(int32_t v) {
+          return live_c_entry(v) + 7;
+        }
+      C
+
+      main_cr = File.join(tmp_dir, "main.cr")
+      File.write(main_cr, <<-CR)
+        require "citrine"
+
+        @[Link(sources: ["c_src/live_only.c"], cflags: "-O2")]
+        lib LibPruneCheck
+          FONT_START = 33
+          FONT_END   = 95
+          FONT_SIZE  = (FONT_END - FONT_START + 1)
+          BIG_FONT   = (FONT_SIZE * 1000)
+          MSG_HDR    = (('a'.ord << 8) + 'm'.ord)
+          FLOOR_Z    = LibC::Int::MIN
+          alias ByteT = LibC::UChar
+          alias LightByte = ByteT
+
+          struct PostRec
+            topdelta : ByteT
+            length : ByteT
+            ammo : AmmoAlias
+          end
+
+          struct SlotWrap
+            posts : PostRec[2]
+          end
+
+          alias ColumnRec = PostRec
+          alias IterCb = Int32 -> Int32
+          alias AmmoAlias = ScopedEngine::AmmoKind
+
+          fun call_back_into_crystal(v : Int32) : Int32
+          fun iter_via_c_abi = IterViaCAbi(v : Int32, cb : IterCb) : Int32
+          # Unimplemented C prototype intentionally never called: must be pruned from ELF imports!
+          fun never_implemented_c_symbol(a : Int32, b : Void*) : Int32
+        end
+
+        fun live_c_entry(x : Int32) : Int32
+          (x // -3) + (x % -3)
+        end
+
+        fun iter_via_c_abi = IterViaCAbi(v : Int32, cb : LibPruneCheck::IterCb) : Int32
+          cb.call(v)
+        end
+
+        fun dead_unreferenced_export(x : Int32) : Int32
+          x * 99
+        end
+
+        module ScopedEngine
+          enum AmmoKind
+            Clip
+            Shell
+            NUMAMMO
+          end
+
+          SAVE_DIR_CONST = "BISCPS-99999TEST"
+          class_property zone_mb : Int32 = 6
+
+          class Pt
+            property x : Int32
+            property y : Int32
+            def initialize(@x : Int32 = 0, @y : Int32 = 0); end
+          end
+
+          class Seg
+            property a : Pt?
+            def initialize(@a : Pt? = nil); end
+          end
+
+          def self.on_select(choice : Int32) : Int32
+            choice + Int16::MAX.to_i32 + Int16::MIN.to_i32 + Int8::MAX.to_i32 + Int8::MIN.to_i32
+          end
+
+          def self.run : Int32
+            ScopedEngine.zone_mb += 2
+            dir = SAVE_DIR_CONST
+            cb = ->on_select(Int32)
+            seg = Seg.new(Pt.new(12, 34))
+            pt = seg.a.not_nil!
+            col_buf = Pointer(UInt8).malloc(4)
+            col_buf[0] = 3_u8
+            col_buf[1] = 9_u8
+            col_p = col_buf.as(LibPruneCheck::ColumnRec*)
+            lt_p = col_buf.as(LibPruneCheck::LightByte*)
+            col_sum = col_p.value.topdelta.to_i32 + col_p.value.length.to_i32 + (lt_p + 1).value.to_i32
+            tmp_g = GC.malloc(32)
+            GC.free(tmp_g)
+            ptr_table = Pointer(Pointer(UInt8)).malloc(2)
+            ptr_table[0] = col_buf
+            const_chk = LibPruneCheck::BIG_FONT + LibPruneCheck::MSG_HDR + (LibPruneCheck::FLOOR_Z < 0 ? 1 : 0) + LibPruneCheck::AmmoAlias::NUMAMMO.value + LibPruneCheck::AmmoAlias.new(1).value
+            u_span = 0x20000000_u32
+            u_ang180 = 0x80000000_u32
+            inv_scale = (0xffffffff_u32 // 65536_u32).to_i32!
+            u_chk = (u_span >= u_ang180 ? 100 : 1) + ((0xA0000000_u32 >> 28).to_i32) + (-17).tdiv(5) + (-17).remainder(5) + (-1).to_u8!.to_i32 + (inv_scale == 65535 ? 1 : 0)
+            wraps = Pointer(LibPruneCheck::SlotWrap).malloc(2)
+            ((wraps + 0).value.posts.to_unsafe + 1).value.ammo = LibPruneCheck::AmmoAlias::Shell
+            enum_fld_v = ((wraps + 0).value.posts.to_unsafe + 1).value.ammo.value
+            pdiff_plus_one = ((col_p + 1) - col_p) + 1 + enum_fld_v
+            iter_res = LibPruneCheck.iter_via_c_abi(7, ->LibPruneCheck.call_back_into_crystal)
+            cb.call(pt.x + pt.y) + LibPruneCheck.call_back_into_crystal(-10) + iter_res + ScopedEngine.zone_mb + dir.bytesize + col_sum + ptr_table[0][0].to_i32 + const_chk + u_chk + pdiff_plus_one
+          end
+        end
+
+        puts ScopedEngine.run
+      CR
+
+      src_text = File.read(main_cr)
+      prog = Citrine::DslParser.new(main_cr).parse(src_text)
+      cbc = Citrine::BytecodeCompiler.new(main_cr).compile(prog)
+
+      decoded = Citrine::CbcContainer.decode(cbc).not_nil!
+      run_fn = decoded.functions.find { |f| f.name == "ScopedEngine.run" }.not_nil!
+      # `seg.a.not_nil!.x` must resolve monomorphically without emitting `CallNative::TypeIsA`
+      has_type_isa = decoded.raw_instructions[run_fn.offset, run_fn.count].any? do |raw|
+        ins = Citrine::Instruction.new(raw)
+        ins.opcode == Citrine::Opcode::CallNative &&
+          (ins.b > 0 ? ins.b.to_u16 : (ins.imm16 & 0xFF_u16)) == Citrine::NativeId::TypeIsA.value
+      end
+      has_type_isa.should be_false
+      # Pointer(Pointer(UInt8)).malloc must allocate scannable heap memory (UserPointerMallocBytes) so GC traces nested pointers
+      has_scannable_ptr_table = decoded.raw_instructions[run_fn.offset, run_fn.count].any? do |raw|
+        ins = Citrine::Instruction.new(raw)
+        ins.opcode == Citrine::Opcode::CallNative &&
+          (ins.b > 0 ? ins.b.to_u16 : (ins.imm16 & 0xFF_u16)) == Citrine::NativeId::UserPointerMallocBytes.value
+      end
+      has_scannable_ptr_table.should be_true
+      has_div_u32 = decoded.raw_instructions[run_fn.offset, run_fn.count].any? do |raw|
+        ins = Citrine::Instruction.new(raw)
+        ins.opcode == Citrine::Opcode::DivMod && ins.subop == Citrine::DivModSubOp::DivU32.value
+      end
+      has_div_u32.should be_true
+      decoded.constants.any? { |cm| cm.type == Citrine::ConstType::String && cm.str_val == "BISCPS-99999TEST" }.should be_true
+      decoded.constants.any? { |cm| cm.type == Citrine::ConstType::Int32 && cm.int_val == 63000 }.should be_true
+      decoded.strings.any? { |s| s.starts_with?("citrine:c_export\tIterViaCAbi\t") && s.includes?("i32,fp:") }.should be_true
+
+      elf_bytes = Citrine::ElfBuilder.build_default_runner_elf(cbc, boot_screen: false)
+      audit = Citrine::Debugger::Radare2Bridge.verify_elf_memory_map_bytes(elf_bytes)
+      audit.errors.should be_empty
+      audit.valid.should be_true
+      audit.unbound_symbols.should be_empty
+    ensure
+      FileUtils.rm_rf(tmp_dir) if Dir.exists?(tmp_dir)
+    end
+  end
 end

@@ -1,6 +1,7 @@
 {% unless flag?(:wasm32) %}
   require "http/server"
   require "../debugger/pcsx2_bridge"
+  require "../web/doc_extractor"
 {% end %}
 require "json"
 require "uri"
@@ -23,7 +24,8 @@ module Citrine
       DEFAULT_PORT = 7900
 
       TEXT_EXTENSIONS = Set{
-        ".cr", ".yml", ".yaml", ".txt", ".md", ".json", ".fnt", ".bdf", ".hex",
+        ".cr", ".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx", ".inl",
+        ".yml", ".yaml", ".txt", ".md", ".json", ".fnt", ".bdf", ".hex",
         ".gltf", ".dae", ".obj", ".mtl", ".srt", ".cnf", ".rc", ".xml", ".csv",
       }
 
@@ -42,7 +44,8 @@ module Citrine
         root_dir : String,
         entry : String,
         id : String,
-        name : String
+        name : String,
+        include_clibs : Bool = false
 
       def self.print_usage
         puts <<-USAGE
@@ -52,13 +55,15 @@ module Citrine
           citrine editor [project_dir_or_entry.cr] [options]
 
         Options:
-          -p, --port <port>   HTTP port to bind (default: #{DEFAULT_PORT}; use 0 for OS auto-port)
-          --host <host>       Host interface to bind (default: #{DEFAULT_HOST})
-          --root <dir>        Explicit path to Citrine Web Studio static bundle (`dist/studio` or `web`)
-          --bios <file>       Explicit PS2 BIOS file to expose on loopback for the Play tab
-          --no-local-bios     Disable automatic local PCSX2 BIOS discovery on loopback
-          --no-open           Do not automatically open the default web browser
-          -h, --help          Show this help message
+          -p, --port <port>          HTTP port to bind (default: #{DEFAULT_PORT}; use 0 for OS auto-port)
+          --host <host>              Host interface to bind (default: #{DEFAULT_HOST})
+          --root <dir>               Explicit path to Citrine Web Studio static bundle (`dist/studio` or `web`)
+          --bios <file>              Explicit PS2 BIOS file to expose on loopback for the Play tab
+          --no-local-bios            Disable automatic local PCSX2 BIOS discovery on loopback
+          --clibs, --include-clibs   Include project-defined C `lib` and `fun` symbols in the Docs Viewer
+          --no-clibs                 Hide project C `lib`/`fun` symbols by default in Docs Viewer
+          --no-open                  Do not automatically open the default web browser
+          -h, --help                 Show this help message
 
         Examples:
           citrine editor
@@ -84,6 +89,7 @@ module Citrine
           explicit_studio_root : String? = nil
           explicit_bios_path : String? = nil
           no_local_bios = false
+          include_clibs = false
           target_arg : String? = nil
 
           i = 0
@@ -112,6 +118,10 @@ module Citrine
               explicit_bios_path = args[i]? || abort("Error: --bios requires a PS2 BIOS file path.")
             when "--no-local-bios"
               no_local_bios = true
+            when "--clibs", "--include-clibs"
+              include_clibs = true
+            when "--no-clibs"
+              include_clibs = false
             when "--no-open"
               open_browser = false
             else
@@ -127,7 +137,7 @@ module Citrine
           end
 
           studio_root = resolve_studio_root(explicit_studio_root)
-          mounted = resolve_mounted_project(target_arg)
+          mounted = resolve_mounted_project(target_arg, include_clibs)
           is_loopback = loopback_host?(host)
           local_bios = resolve_local_bios(explicit_bios_path, no_local_bios, is_loopback)
 
@@ -236,7 +246,7 @@ module Citrine
           )
         end
 
-        private def self.resolve_mounted_project(target_arg : String?) : MountedProjectConfig?
+        private def self.resolve_mounted_project(target_arg : String?, include_clibs : Bool = false) : MountedProjectConfig?
           if target = target_arg
             full = File.expand_path(target)
             unless File.exists?(full) || Dir.exists?(full)
@@ -249,14 +259,14 @@ module Citrine
               root_dir = full
               entry = detect_entry_file(root_dir)
             end
-            return make_mounted_config(root_dir, entry)
+            return make_mounted_config(root_dir, entry, include_clibs)
           end
 
           # Auto-mount current working directory if it looks like a standalone Citrine game
           cwd = File.expand_path(Dir.current)
           is_sdk_repo = File.exists?(File.join(cwd, "src", "citrine.cr")) && Dir.exists?(File.join(cwd, "examples"))
           if !is_sdk_repo && (File.exists?(File.join(cwd, "main.cr")) || File.exists?(File.join(cwd, "src", "main.cr")))
-            return make_mounted_config(cwd, detect_entry_file(cwd))
+            return make_mounted_config(cwd, detect_entry_file(cwd), include_clibs)
           end
 
           nil
@@ -271,7 +281,7 @@ module Citrine
           "main.cr"
         end
 
-        private def self.make_mounted_config(root_dir : String, entry : String) : MountedProjectConfig
+        private def self.make_mounted_config(root_dir : String, entry : String, include_clibs : Bool = false) : MountedProjectConfig
           base_name = File.basename(root_dir)
           base_name = "Local PS2 Project" if base_name.empty? || base_name == "." || base_name == "/"
           slug = base_name.downcase.gsub(/[^a-z0-9_-]+/, "_").gsub(/^_+|_+$/, "")
@@ -280,7 +290,8 @@ module Citrine
             root_dir: root_dir,
             entry: entry.tr("\\", "/"),
             id: "local_#{slug}",
-            name: "#{base_name} (Local)"
+            name: "#{base_name} (Local)",
+            include_clibs: include_clibs
           )
         end
 
@@ -335,6 +346,9 @@ module Citrine
           case rel_path
           when "/api/local-project"
             serve_local_project_manifest(ctx, mounted)
+            return
+          when "/api/local-project/docs"
+            serve_local_project_docs(ctx, mounted)
             return
           when "/api/local-project/file"
             serve_local_project_file(ctx, mounted)
@@ -511,6 +525,7 @@ module Citrine
                 json.field "name", mp.name
                 json.field "root_path", mp.root_dir
                 json.field "entry", mp.entry
+                json.field "includeClibs", mp.include_clibs
                 json.field "textFiles" do
                   json.object do
                     text_files.keys.sort!.each do |k|
@@ -533,6 +548,40 @@ module Citrine
           else
             respond_json(ctx, 200, {ok: true, enabled: false})
           end
+        end
+
+        private def self.serve_local_project_docs(
+          ctx : HTTP::Server::Context,
+          mounted : MountedProjectConfig?,
+        ) : Nil
+          unless ctx.request.method == "GET"
+            respond_json(ctx, 405, {ok: false, error: "Method Not Allowed"})
+            return
+          end
+
+          mp = mounted
+          unless mp
+            respond_json(ctx, 404, {ok: false, error: "No local project mounted"})
+            return
+          end
+
+          clibs_param = ctx.request.query_params["clibs"]?
+          inc_clibs = case clibs_param.try(&.downcase)
+                      when "1", "true", "yes" then true
+                      when "0", "false", "no" then false
+                      else                         mp.include_clibs
+                      end
+
+          ctx.response.status_code = 200
+          ctx.response.content_type = "application/json; charset=utf-8"
+          ctx.response.print(
+            DocExtractor.extract_project_json(
+              project_dir: mp.root_dir,
+              project_name: mp.name,
+              entry_rel: mp.entry,
+              include_clibs: inc_clibs
+            )
+          )
         end
 
         private def self.scan_project_dir(
@@ -706,7 +755,7 @@ module Citrine
           when ".woff2"        then "font/woff2"
           when ".ttf"          then "font/ttf"
           when ".otf"          then "font/otf"
-          when ".txt", ".md", ".cr", ".yml", ".yaml"
+          when ".txt", ".md", ".cr", ".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx", ".inl", ".yml", ".yaml"
             "text/plain; charset=utf-8"
           else
             "application/octet-stream"

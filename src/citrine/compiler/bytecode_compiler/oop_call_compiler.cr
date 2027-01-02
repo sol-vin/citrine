@@ -858,6 +858,44 @@ module Citrine
                    @program_defs[target_func_name]? ||
                    @program_defs["#{obj_str}::#{node.name}"]?
 
+        # Direct zero-frame inline BSS read/write for trivial `@@cvar` module/class property getters & setters
+        if def_node && node.block.nil? && node.block_arg.nil? && node.named_args.nil? &&
+           (node.obj.nil? || node.obj.is_a?(Crystal::Path) || node.obj.is_a?(Crystal::Self))
+          owner_full = if dot_i = func_name.index('.')
+                         func_name[0...dot_i]
+                       elsif col_i = func_name.rindex("::")
+                         func_name[0...col_i]
+                       else
+                         @current_class.try(&.name) || @current_namespace || ""
+                       end
+          owner_short = owner_full.split("::").last
+          if !owner_short.empty?
+            if def_node.args.empty? && node.args.empty? && (cv_get = def_node.body).is_a?(Crystal::ClassVar)
+              allocator.free_temp(dest)
+              return emit_bss_slot_read("#{owner_short}::#{cv_get.name}", allocator, instructions)
+            elsif def_node.args.size == 1 && node.args.size == 1 &&
+                  !node.args[0].is_a?(Crystal::Splat) &&
+                  (cv_set = def_node.body).is_a?(Crystal::Assign) &&
+                  (cv_tgt = cv_set.target).is_a?(Crystal::ClassVar) &&
+                  (cv_rhs = cv_set.value).is_a?(Crystal::Var) &&
+                  cv_rhs.name == def_node.args[0].name.gsub(/^@/, "")
+              prop_key = "#{owner_short}::#{cv_tgt.name}"
+              cvar_t = @class_var_types[prop_key]? || @class_var_types["#{owner_full}::#{cv_tgt.name}"]? || infer_expr_type(node.args[0])
+              if !is_c_record_type?(cvar_t) && !should_copy_struct_rhs?(node.args[0], cvar_t)
+                val_r = compile_node(node.args[0], allocator, instructions, fn)
+                if cvar_t
+                  @class_var_types[prop_key] ||= cvar_t
+                  @class_var_types["#{owner_full}::#{cv_tgt.name}"] ||= cvar_t
+                end
+                emit_bss_slot_write(prop_key, val_r, allocator, instructions)
+                instructions << Instruction.encode_abc(Opcode::Move, dest, val_r, 0_u8)
+                allocator.free_temp(val_r)
+                return dest
+              end
+            end
+          end
+        end
+
         effective_args = bind_call_arguments(node, def_node)
         scratch_text_idx = non_escaping_sdk_text_arg_index(func_name)
 

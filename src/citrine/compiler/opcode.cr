@@ -201,10 +201,12 @@ module Citrine
   end
 
   enum DivModSubOp : UInt8
-    DivS32 = 0
-    ModS32 = 1
-    DivU32 = 2
-    ModU32 = 3
+    DivS32  = 0
+    ModS32  = 1
+    DivU32  = 2
+    ModU32  = 3
+    TdivS32 = 4
+    TremS32 = 5
   end
 
   enum BitwiseSubOp : UInt8

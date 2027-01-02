@@ -159,6 +159,7 @@ module Citrine
         getter global_defs : Hash(String, GlobalDef)
         getter common_defs : Hash(String, CommonDef)
         getter export_names : Set(String)
+        getter referenced_exports : Set(String)
         getter needed_shims : Set(String)
         getter weak_undefs : Set(String)
         property rodata_bytes : Bytes = Bytes.empty
@@ -179,6 +180,7 @@ module Citrine
           @export_names = Set(String).new,
           @needed_shims = Set(String).new,
           @weak_undefs = Set(String).new,
+          @referenced_exports = Set(String).new,
         )
         end
 
@@ -534,6 +536,7 @@ module Citrine
         end
 
         export_names = profile.c_exports.map(&.c_symbol).to_set
+        referenced_exports = Set(String).new
         global_defs = Hash(String, GlobalDef).new
         common_defs = Hash(String, CommonDef).new
         needed_shims = Set(String).new
@@ -643,6 +646,7 @@ module Citrine
               end
             end
             if export_names.includes?(sname)
+              referenced_exports << sname
               next
             end
             if RuntimeSubroutines.provides_c_shim?(sname)
@@ -788,7 +792,8 @@ module Citrine
           common_defs: common_defs,
           export_names: export_names,
           needed_shims: needed_shims,
-          weak_undefs: weak_undefs
+          weak_undefs: weak_undefs,
+          referenced_exports: referenced_exports
         )
         plan.rodata_bytes = rodata_slice
         plan.data_bytes = data_slice

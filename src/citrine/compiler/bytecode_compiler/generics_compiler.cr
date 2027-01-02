@@ -215,13 +215,19 @@ module Citrine
       @program_defs.each do |k, d|
         next unless k.starts_with?("#{cls_name}#") || k.starts_with?("#{cls_name}.") || k.starts_with?("#{cls_name}::")
         unless @function_indices.has_key?(k)
+          cid = canonical_def_identity(k, d)
+          if existing_idx = @canonical_def_indices[cid]?
+            @function_indices[k] = existing_idx
+            next
+          end
           raw_args = d.args.map(&.name)
           argc = if k.includes?("#") && (raw_args.empty? || raw_args.first != "self")
                    (raw_args.size + 1).to_u8
                  else
                    raw_args.size.to_u8
                  end
-          register_compiled_function(CompiledFunction.new(k, argc))
+          idx = register_compiled_function(CompiledFunction.new(k, argc))
+          @canonical_def_indices[cid] = idx
           pending_defs << {k, d}
         end
       end

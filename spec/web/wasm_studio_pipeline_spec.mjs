@@ -644,6 +644,15 @@ async function main() {
         '    MAX_SPEED * mult',
         '  end',
         'end',
+        '',
+        '@[Link("c_src/dsp.c")]',
+        'lib LibNovaDsp',
+        '  fun mix_frame = DSP_MixFrame(samples : LibC::Int) : LibC::Int',
+        'end',
+        '',
+        'fun nova_irq_hook = NovaIrqHook(tick : LibC::Int) : LibC::Int',
+        '  tick',
+        'end',
       ].join('\n'),
       'utf8'
     )
@@ -654,6 +663,9 @@ async function main() {
     entry: 'main.cr',
   });
   assert.equal(extractedDocs.ok, true, JSON.stringify(extractedDocs));
+  assert.equal(extractedDocs.include_clibs, false);
+  assert.ok(extractedDocs.hidden_clib_count >= 2, 'Expected hidden C lib/fun count when include_clibs is false');
+  assert.ok(!extractedDocs.types.some((t) => t.full_name === 'LibNovaDsp'), 'LibNovaDsp must be omitted by default');
   assert.equal(extractedDocs.game_meta.window_title, 'Nova Drift PS2');
   assert.ok(extractedDocs.game_meta.requires.includes('citrine/audio'));
   assert.ok(extractedDocs.game_meta.referenced_assets.includes('assets/boost.vag'));
@@ -662,7 +674,23 @@ async function main() {
   assert.ok(hoverDoc, 'Expected HoverCraft class in WASM extracted game docs');
   assert.ok(hoverDoc.properties.some((p) => p.name === 'hull'));
   assert.ok(hoverDoc.instance_methods.some((m) => m.name === 'engage_boost'));
-  console.log('[5/7] PASS — In-browser WASM Crystal::Parser live Game Docs extraction verified.');
+
+  const extractedClibDocs = callStudioJson('citrine_studio_wasm_extract_docs', {
+    project_dir: '/work/docs_proj',
+    project_name: 'Nova Drift PS2',
+    entry: 'main.cr',
+    include_clibs: true,
+  });
+  assert.equal(extractedClibDocs.ok, true);
+  assert.equal(extractedClibDocs.include_clibs, true);
+  const dspLibDoc = extractedClibDocs.types.find((t) => t.full_name === 'LibNovaDsp');
+  assert.ok(dspLibDoc && dspLibDoc.kind === 'lib', 'Expected LibNovaDsp when include_clibs is true');
+  assert.ok(dspLibDoc.functions.some((f) => f.name === 'mix_frame' && f.signature.includes('DSP_MixFrame')));
+  assert.ok(
+    extractedClibDocs.types.some((t) => (t.functions || []).some((f) => f.name === 'nova_irq_hook')),
+    'Expected top-level fun export nova_irq_hook when include_clibs is true'
+  );
+  console.log('[5/7] PASS — In-browser WASM Crystal::Parser live Game Docs (+ opt-in C-libs) extraction verified.');
 
   // ---------------------------------------------------------------------------
   // 5. Non-Macro `assets/**/*` Auto-Ingestion (`20_crystal_vanguard_shmup`) +

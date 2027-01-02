@@ -296,4 +296,176 @@ describe "Citrine::DocExtractor & `citrine editor` Local Web Studio Server" do
       FileUtils.rm_rf(proj_dir)
     end
   end
+
+  it "supports opt-in project-scoped C-lib (`lib` and `fun`) extraction, `# :showdoc:`, `# :nodoc:`, and `citrine docs --clibs`" do
+    proj_dir = make_temp_editor_project
+    begin
+      FileUtils.mkdir_p(File.join(proj_dir, "c_src"))
+      FileUtils.mkdir_p(File.join(proj_dir, "lib", "external_shard", "src"))
+
+      # External shard `lib` under `lib/` MUST never leak into project docs even with `--clibs`!
+      File.write(File.join(proj_dir, "lib", "external_shard", "src", "ext.cr"), <<-CR)
+      lib LibExternalShard
+        fun should_never_appear(x : Int32) : Int32
+      end
+      CR
+
+      File.write(File.join(proj_dir, "c_src", "synth.c"), "int opl_step(int frames) { return frames * 2; }\n")
+
+      File.write(File.join(proj_dir, "src", "c_bindings.cr"), <<-CR)
+      # Project-local OPL2 FM synthesizer C17 bindings.
+      @[Link("c_src/synth.c")]
+      lib LibSynth
+        SAMPLE_RATE = 22050
+        type SynthHandle = Void*
+        $active_voices = g_active_voices : LibC::Int
+
+        @[Packed]
+        struct VoiceState
+          freq_hz : UInt16
+          volume : UInt8
+        end
+
+        union RegWord
+          raw : UInt32
+          lo : UInt16
+        end
+
+        # Steps the FM synthesizer by `frames` samples.
+        fun opl_step = OPL_Step(frames : LibC::Int) : LibC::Int
+
+        # :nodoc:
+        fun secret_internal_hook(ptr : Void*) : Void
+      end
+
+      # :showdoc:
+      # Explicitly documented C library visible even without `--clibs`.
+      lib LibAlwaysShown
+        fun query_version : LibC::Int
+      end
+
+      # :nodoc:
+      lib LibHiddenAlways
+        fun hidden_fn : Void
+      end
+
+      # Two-way C-ABI callback exported from Crystal to C.
+      fun crystal_audio_tick = CrystalAudioTick(samples : LibC::Int) : LibC::Int
+        samples + 1
+      end
+      CR
+
+      # 1. Default (`include_clibs: false`): hides `LibSynth` and `crystal_audio_tick`, honors `:showdoc:` on `LibAlwaysShown`
+      default_bundle = Citrine::DocExtractor.extract_project(proj_dir, "Starblade", "main.cr", include_clibs: false)
+      default_bundle.include_clibs.should be_false
+      default_bundle.hidden_clib_count.should be >= 2
+      def_names = default_bundle.types.map(&.full_name)
+      def_names.should_not contain("LibSynth")
+      def_names.should_not contain("LibSynth::VoiceState")
+      def_names.should_not contain("LibHiddenAlways")
+      def_names.should_not contain("LibExternalShard")
+      def_names.should_not contain("LibC")
+      def_names.should contain("LibAlwaysShown")
+      shown_lib = default_bundle.types.find { |t| t.full_name == "LibAlwaysShown" }.not_nil!
+      shown_lib.kind.should eq("lib")
+      shown_lib.doc.should_not contain(":showdoc:")
+      shown_lib.doc.should contain("Explicitly documented C library")
+      shown_lib.functions.any? { |f| f.name == "query_version" }.should be_true
+      default_bundle.types.any? { |t| t.functions.any? { |f| f.name == "crystal_audio_tick" } }.should be_false
+
+      # 2. Opt-in (`include_clibs: true`): includes project `LibSynth`, C structs/unions, typedefs, extern vars, and top-level `fun` export,
+      #    while still excluding `:nodoc:`, `lib/` external shards, and stdlib `LibC`!
+      clib_bundle = Citrine::DocExtractor.extract_project(proj_dir, "Starblade", "main.cr", include_clibs: true)
+      clib_bundle.include_clibs.should be_true
+      clib_bundle.hidden_clib_count.should eq(0)
+      clib_names = clib_bundle.types.map(&.full_name)
+      clib_names.should contain("LibSynth")
+      clib_names.should contain("LibSynth::VoiceState")
+      clib_names.should contain("LibSynth::RegWord")
+      clib_names.should contain("LibSynth::SynthHandle")
+      clib_names.should contain("LibAlwaysShown")
+      clib_names.should_not contain("LibHiddenAlways")
+      clib_names.should_not contain("LibExternalShard")
+      clib_names.should_not contain("LibC")
+
+      synth = clib_bundle.types.find { |t| t.full_name == "LibSynth" }.not_nil!
+      synth.kind.should eq("lib")
+      synth.doc.should contain("Project-local OPL2 FM synthesizer")
+      synth.annotations.any? { |a| a.includes?("Link") && a.includes?("c_src/synth.c") }.should be_true
+      synth.constants.any? { |c| c.name == "SAMPLE_RATE" && c.value == "22050" }.should be_true
+      synth.constants.any? { |c| c.name == "type SynthHandle" && c.value.includes?("Void") }.should be_true
+      synth.properties.any? { |p| p.name == "$active_voices" && p.access == "extern" && p.default_value == "g_active_voices" }.should be_true
+      synth.functions.any? { |f| f.name == "opl_step" && f.signature == "fun opl_step = OPL_Step(frames : LibC::Int) : LibC::Int" && f.kind == "cfun" }.should be_true
+      synth.functions.any? { |f| f.name == "secret_internal_hook" }.should be_false
+
+      vstate = clib_bundle.types.find { |t| t.full_name == "LibSynth::VoiceState" }.not_nil!
+      vstate.kind.should eq("cstruct")
+      vstate.annotations.should contain("@[Packed]")
+      vstate.properties.any? { |p| p.name == "freq_hz" && p.type_name == "UInt16" }.should be_true
+
+      rword = clib_bundle.types.find { |t| t.full_name == "LibSynth::RegWord" }.not_nil!
+      rword.kind.should eq("cunion")
+
+      top_c = clib_bundle.types.find { |t| t.full_name == "Top Level (src/c_bindings.cr)" }.not_nil!
+      top_c.functions.any? { |f| f.name == "crystal_audio_tick" && f.kind == "cfun_export" && f.signature.includes?("CrystalAudioTick") }.should be_true
+
+      # 3. `citrine docs` CLI (`--clibs`, `--format html|json|md`) and `citrine editor --clibs`
+      repo_root = File.expand_path("../..", __DIR__)
+      citrine_bin = {% if flag?(:win32) %}
+                      File.join(repo_root, "bin", "citrine.exe")
+                    {% else %}
+                      File.join(repo_root, "bin", "citrine")
+                    {% end %}
+
+      out_default = File.join(proj_dir, "docs_default")
+      out_clibs = File.join(proj_dir, "docs_clibs")
+      Process.run(citrine_bin, ["docs", proj_dir, "-o", out_default, "--format", "json"]).success?.should be_true
+      Process.run(citrine_bin, ["docs", proj_dir, "--clibs", "-o", out_clibs]).success?.should be_true
+      Process.run(citrine_bin, ["docs", proj_dir, "--include-clibs", "-o", out_clibs, "--format", "md"]).success?.should be_true
+
+      json_def = JSON.parse(File.read(File.join(out_default, "docs.json")))
+      json_def["types"].as_a.any? { |t| t["full_name"].as_s == "LibSynth" }.should be_false
+
+      html_clibs = File.read(File.join(out_clibs, "index.html"))
+      html_clibs.should contain("LibSynth")
+      html_clibs.should contain("OPL_Step")
+      md_clibs = File.read(File.join(out_clibs, "API.md"))
+      md_clibs.should contain("## `LibSynth` (LIB)")
+      md_clibs.should contain("fun opl_step = OPL_Step")
+
+      # Verify `citrine editor --clibs` mounts `.c` in `textFiles`, sets `includeClibs: true`, and serves `/api/local-project/docs`
+      out_r, out_w = IO.pipe
+      err_r, err_w = IO.pipe
+      ed_proc = Process.new(citrine_bin, ["editor", proj_dir, "--clibs", "--port", "0", "--no-open"], chdir: repo_root, output: out_w, error: err_w)
+      out_w.close
+      err_w.close
+      begin
+        ed_port : Int32? = nil
+        out_r.each_line do |line|
+          if m = /URL:\s+http:\/\/127\.0\.0\.1:(\d+)\//.match(line)
+            ed_port = m[1].to_i
+          end
+          break if line.includes?("Press Ctrl+C")
+        end
+        HTTP::Client.new("127.0.0.1", ed_port.not_nil!) do |client|
+          manifest = JSON.parse(client.get("/api/local-project").body)
+          manifest["includeClibs"].as_bool.should be_true
+          manifest["textFiles"]["c_src/synth.c"].as_s.should contain("opl_step")
+
+          docs_on = JSON.parse(client.get("/api/local-project/docs?clibs=1").body)
+          docs_on["types"].as_a.any? { |t| t["full_name"].as_s == "LibSynth" }.should be_true
+
+          docs_off = JSON.parse(client.get("/api/local-project/docs?clibs=0").body)
+          docs_off["types"].as_a.any? { |t| t["full_name"].as_s == "LibSynth" }.should be_false
+        end
+      ensure
+        ed_proc.terminate rescue nil
+        ed_proc.wait rescue nil
+        out_r.close
+        err_r.close
+      end
+    ensure
+      FileUtils.rm_rf(proj_dir)
+    end
+  end
 end
