@@ -81,6 +81,16 @@ describe "Citrine PS2 Hardware Q16.16 FixedPoint & SPU2 Audio::PcmStream Suite" 
       heap_steady_end = GC.stats.heap_size - GC.stats.free_bytes
       Test.assert_equal(heap_steady_start, heap_steady_end, "0 B/frame steady-state heap allocation during PcmStream")
 
+      nax_l = Citrine.voice_nax(22)
+      nax_r = Citrine.voice_nax(23)
+      Test.assert(nax_l >= 0x0C000 && nax_l < 0x10000, "Voice 22 Left NAX inside [0x0C000..0x0FFFF]")
+      Test.assert(nax_r >= 0x10400 && nax_r < 0x14400, "Voice 23 Right NAX inside [0x10400..0x143FF]")
+      blk_l = ((nax_l - 0x0C000) >> 4) & 1023
+      blk_r = ((nax_r - 0x10400) >> 4) & 1023
+      drift = (blk_l - blk_r).abs
+      drift = 1024 - drift if drift > 512
+      Test.assert(drift <= 4, "Voices 22 & 23 remain stereo lock-stepped within <= 4 ADPCM blocks")
+
       stream.pause
       Test.assert(stream.paused?, "PcmStream paused state")
       stream.resume

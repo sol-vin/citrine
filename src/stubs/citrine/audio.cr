@@ -1004,8 +1004,8 @@ module Citrine
           @state_buf[i] = 0_u8
           i += 1
         end
-        @carry_pcm = Pointer(Int16).malloc(56)
-        @stage_pcm = Pointer(Int16).malloc(MAX_BATCH_BLOCKS * 28 * 2)
+        @carry_pcm = Pointer(Int16).malloc(224)
+        @stage_pcm = Pointer(Int16).malloc((MAX_BATCH_BLOCKS + 4) * 28 * 2)
 
         start_arg0 = (@pitch_reg & 0x3FFF) | (@stereo ? 0x10000 : 0)
         Citrine.spu_stereo_ring(1, start_arg0, 0, Pointer(UInt8).null, Pointer(UInt8).null, @state_buf)
@@ -1056,12 +1056,19 @@ module Citrine
         (@queued_blocks * 28) + @carry_frames
       end
 
-      # Returns how many 28-frame ADPCM blocks are needed to keep the SPU2 ring filled to `target_blocks`.
+      # Returns how many 28-frame ADPCM blocks (quantized to 4-block / 64-byte SPU2 AutoDMA bursts)
+      # are needed to keep the SPU2 ring filled to `target_blocks`.
       def needed_blocks(target_blocks : Int32 = 36) : Int32
         return 0 unless @is_open && !@is_paused
         poll_state
-        need = target_blocks - @queued_blocks
-        need > 0 ? need : 0
+        raw_need = target_blocks - @queued_blocks
+        return 0 if raw_need <= 0
+        aligned = (raw_need // 4) * 4
+        if aligned == 0 && @queued_blocks < 4
+          4
+        else
+          aligned
+        end
       end
 
       # Returns how many PCM sample frames (`needed_blocks * 28`) should be synthesized this frame.
@@ -1098,10 +1105,10 @@ module Citrine
         rem_frames = frames
         pushed_total = 0
 
-        # Fast path when no leftover carry frames exist and `frames >= 28`: encode directly from `pcm`!
+        # Fast path when no leftover carry frames exist and `frames >= 112` (4 blocks = 64B SPU2 AutoDMA quantum):
         if @carry_frames == 0
-          while rem_frames >= 28
-            blks = rem_frames // 28
+          while rem_frames >= 112
+            blks = (rem_frames // 28) & ~3
             blks = MAX_BATCH_BLOCKS if blks > MAX_BATCH_BLOCKS
             src_ptr = pcm + (in_cursor * ch)
             Audio.encode_adpcm_blocks(src_ptr, blks, ch, 2, @left_adpcm, @hist_buf)
@@ -1133,7 +1140,7 @@ module Citrine
           return pushed_total
         end
 
-        # Stitch `@carry_pcm` (`1..27` frames) with incoming `pcm` inside preallocated `@stage_pcm`
+        # Stitch `@carry_pcm` (`1..111` frames) with incoming `pcm` inside preallocated `@stage_pcm`
         max_stage_frames = MAX_BATCH_BLOCKS * 28
         carry_samples = @carry_frames * ch
         k = 0
@@ -1159,8 +1166,9 @@ module Citrine
           in_cursor += take
           rem_frames -= take
 
-          if staged_frames >= 28
-            blks = staged_frames // 28
+          if staged_frames >= 112
+            blks = (staged_frames // 28) & ~3
+            blks = MAX_BATCH_BLOCKS if blks > MAX_BATCH_BLOCKS
             Audio.encode_adpcm_blocks(@stage_pcm, blks, ch, 2, @left_adpcm, @hist_buf)
             r_ptr = if @stereo
                       Audio.encode_adpcm_blocks(@stage_pcm + 1, blks, 2, 2, @right_adpcm, @hist_buf + 2)

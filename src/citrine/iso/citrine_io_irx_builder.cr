@@ -30,8 +30,10 @@ module Citrine
       CMD_EYETOY_CTRL      = 15
       CMD_EYETOY_ISO       = 16
 
-      SRING_LEFT_BASE  = 0x0000C000
-      SRING_RIGHT_BASE = 0x00010000
+      SRING_LEFT_BASE   = 0x0000C000
+      SRING_LEFT_GUARD  = 0x00010000
+      SRING_RIGHT_BASE  = 0x00010400
+      SRING_RIGHT_GUARD = 0x00014400
 
       # MIPS R3000A Registers
       ZERO = 0; AT = 1; V0 = 2; V1 = 3
@@ -1611,6 +1613,7 @@ module Citrine
         a.addiu(SP, SP, 24)
 
         # sring_dma_sub(A0 = iop_src, A1 = spu_dst, A2 = byte_size)
+        # Transfers 64B-aligned ADPCM blocks via DMA Channel 1 and polls real sceSdVoiceTransStatus (ordinal 19).
         a.label("sring_dma_sub")
         a.addiu(SP, SP, -40)
         a.sw(RA, 36, SP)
@@ -1635,19 +1638,32 @@ module Citrine
         a.bgtz(V0, "srdma_wait")
         a.nop
         a.addiu(S3, S3, -1)
-        a.blez(S3, "srdma_wait")
+        a.blez(S3, "srdma_ret")
         a.nop
-        a.ori(A0, ZERO, 250)
+        a.ori(A0, ZERO, 150)
         a.jal("DelayThread")
         a.nop
         a.b("srdma_retry")
         a.nop
         a.label("srdma_wait")
+        a.ori(S3, ZERO, 128)
+        a.label("srdma_poll")
         a.ori(A0, ZERO, 1)
-        a.ori(A1, ZERO, 1)
+        a.move(A1, ZERO) # SD_TRANS_STATUS_CHECK (non-blocking interrupt completion check)
         a.jal("sceSdVoiceTransStatus")
         a.nop
-        a.ori(A0, ZERO, 220)
+        a.bgtz(V0, "srdma_drain")
+        a.nop
+        a.addiu(S3, S3, -1)
+        a.blez(S3, "srdma_drain")
+        a.nop
+        a.ori(A0, ZERO, 50)
+        a.jal("DelayThread")
+        a.nop
+        a.b("srdma_poll")
+        a.nop
+        a.label("srdma_drain")
+        a.ori(A0, ZERO, 60)
         a.jal("DelayThread")
         a.nop
         a.label("srdma_ret")
@@ -1661,63 +1677,89 @@ module Citrine
         a.addiu(SP, SP, 40)
 
         # sring_write_channel(A0 = iop_src_ptr, A1 = num_blocks, A2 = spu_ring_base, A3 = cur_wr_block)
-        # Scrubs ADPCM loop flags (0x02), splits across 1,024-block (16 KB) ring wrap, maintains
-        # block 0 = 0x06 (LOOP_START|REPEAT) and block 1023 = 0x03 (LOOP_END|REPEAT), and DMAs to SPU2.
+        # Stages each DMA half into dedicated 64B-aligned bss_sring_buf (isolated from bss_rpc_buf / bss_cdvd_buf),
+        # scrubs ADPCM loop flags (0x02, block 0 = 0x06, block 1023 = 0x03), and appends 3 clean silence guard blocks
+        # so rom0:LIBSD's CEIL(byte_size / 64) * 64 rounding can never leak non-LOOP_REPEAT bytes into SPU2 RAM.
         a.label("sring_write_channel")
-        a.addiu(SP, SP, -48)
-        a.sw(RA, 44, SP)
-        a.sw(S0, 40, SP) # iop_src_ptr
-        a.sw(S1, 36, SP) # num_blocks
-        a.sw(S2, 32, SP) # spu_ring_base
-        a.sw(S3, 28, SP) # cur_wr_block
-        a.sw(S4, 24, SP) # part1_blks
+        a.addiu(SP, SP, -56)
+        a.sw(RA, 52, SP)
+        a.sw(S0, 48, SP) # iop_src_ptr
+        a.sw(S1, 44, SP) # num_blocks
+        a.sw(S2, 40, SP) # spu_ring_base
+        a.sw(S3, 36, SP) # cur_wr_block
+        a.sw(S4, 32, SP) # part_blks
+        a.sw(S5, 28, SP) # bss_sring_buf (64B-aligned)
         a.move(S0, A0)
         a.move(S1, A1)
         a.move(S2, A2)
         a.move(S3, A3)
         a.blez(S1, "srwc_ret")
         a.nop
-
-        # Scrub byte +1 of every 16B block in [S0 .. S0 + S1*16) to 0x02 (LOOP_REPEAT)
-        a.move(T0, S0)
-        a.move(T1, S1)
-        a.ori(T2, ZERO, 0x02)
-        a.label("srwc_scrub")
-        a.sb(T2, 1, T0)
-        a.addiu(T0, T0, 16)
-        a.addiu(T1, T1, -1)
-        a.bgtz(T1, "srwc_scrub")
-        a.nop
+        a.la(S5, "bss_sring_buf")
 
         # part1_blks = min(num_blocks, 1024 - cur_wr_block)
         a.ori(T0, ZERO, 1024)
-        a.subu(T0, T0, S3) # rem_to_wrap
+        a.subu(T0, T0, S3)
         a.move(S4, S1)
         a.sltu(T1, T0, S4)
-        a.beq(T1, ZERO, "srwc_p1_flags")
+        a.beq(T1, ZERO, "srwc_p1_copy_init")
         a.nop
         a.move(S4, T0)
 
-        a.label("srwc_p1_flags")
+        a.label("srwc_p1_copy_init")
+        a.move(T0, S0)
+        a.move(T1, S5)
+        a.move(T2, S4)
+        a.ori(T3, ZERO, 0x02)
+        a.label("srwc_p1_copy")
+        a.lw(T4, 0, T0); a.lw(T5, 4, T0); a.lw(T6, 8, T0); a.lw(T7, 12, T0)
+        a.sw(T4, 0, T1); a.sw(T5, 4, T1); a.sw(T6, 8, T1); a.sw(T7, 12, T1)
+        a.sb(T3, 1, T1)
+        a.addiu(T0, T0, 16)
+        a.addiu(T1, T1, 16)
+        a.addiu(T2, T2, -1)
+        a.bgtz(T2, "srwc_p1_copy")
+        a.nop
+
+        # Append 3 clean silence guard blocks (0x020C for < 1023, 0x030C for >= 1023) for 64B LIBSD rounding safety
+        a.addu(T4, S3, S4) # ring_blk_idx
+        a.ori(T2, ZERO, 3)
+        a.label("srwc_p1_pad")
+        a.ori(T5, ZERO, 0x020C)
+        a.sltiu(T6, T4, 1023)
+        a.bne(T6, ZERO, "srwc_p1_pad_st")
+        a.nop
+        a.ori(T5, ZERO, 0x030C)
+        a.label("srwc_p1_pad_st")
+        a.sw(T5, 0, T1)
+        a.sw(ZERO, 4, T1)
+        a.sw(ZERO, 8, T1)
+        a.sw(ZERO, 12, T1)
+        a.addiu(T1, T1, 16)
+        a.addiu(T4, T4, 1)
+        a.addiu(T2, T2, -1)
+        a.bgtz(T2, "srwc_p1_pad")
+        a.nop
+
         a.bne(S3, ZERO, "srwc_p1_chk_end")
         a.nop
-        a.ori(T2, ZERO, 0x06)
-        a.sb(T2, 1, S0) # block 0 of ring = LOOP_START | LOOP_REPEAT
+        a.ori(T3, ZERO, 0x06)
+        a.sb(T3, 1, S5) # block 0 = LOOP_START | LOOP_REPEAT
         a.label("srwc_p1_chk_end")
-        a.addu(T3, S3, S4)
-        a.ori(T4, ZERO, 1024)
-        a.bne(T3, T4, "srwc_p1_dma")
+        a.addu(T4, S3, S4)
+        a.ori(T5, ZERO, 1024)
+        a.bne(T4, T5, "srwc_p1_dma")
         a.nop
-        a.addiu(T5, S4, -1)
-        a.sll(T5, T5, 4)
-        a.addu(T5, S0, T5)
-        a.ori(T2, ZERO, 0x03)
-        a.sb(T2, 1, T5) # block 1023 of ring = LOOP_END | LOOP_REPEAT
+        a.addiu(T6, S4, -1)
+        a.sll(T6, T6, 4)
+        a.addu(T6, S5, T6)
+        a.ori(T3, ZERO, 0x03)
+        a.sb(T3, 1, T6) # block 1023 = LOOP_END | LOOP_REPEAT
 
         a.label("srwc_p1_dma")
         a.jal("FlushDcache")
         a.nop
-        a.move(A0, S0)
+        a.move(A0, S5)
         a.sll(T0, S3, 4)
         a.addu(A1, S2, T0)
         a.sll(A2, S4, 4)
@@ -1731,34 +1773,69 @@ module Citrine
         a.sll(T1, S4, 4)
         a.addu(S0, S0, T1) # p2_src
         a.move(S4, T0)     # part2_blks
-        a.ori(T2, ZERO, 0x06)
-        a.sb(T2, 1, S0) # wrapped to block 0!
-        a.ori(T4, ZERO, 1024)
-        a.bne(S4, T4, "srwc_p2_dma")
+
+        a.move(T0, S0)
+        a.move(T1, S5)
+        a.move(T2, S4)
+        a.ori(T3, ZERO, 0x02)
+        a.label("srwc_p2_copy")
+        a.lw(T4, 0, T0); a.lw(T5, 4, T0); a.lw(T6, 8, T0); a.lw(T7, 12, T0)
+        a.sw(T4, 0, T1); a.sw(T5, 4, T1); a.sw(T6, 8, T1); a.sw(T7, 12, T1)
+        a.sb(T3, 1, T1)
+        a.addiu(T0, T0, 16)
+        a.addiu(T1, T1, 16)
+        a.addiu(T2, T2, -1)
+        a.bgtz(T2, "srwc_p2_copy")
         a.nop
-        a.ori(T2, ZERO, 0x03)
-        a.sb(T2, 0x3FF1, S0)
+
+        a.move(T4, S4)
+        a.ori(T2, ZERO, 3)
+        a.label("srwc_p2_pad")
+        a.ori(T5, ZERO, 0x020C)
+        a.sltiu(T6, T4, 1023)
+        a.bne(T6, ZERO, "srwc_p2_pad_st")
+        a.nop
+        a.ori(T5, ZERO, 0x030C)
+        a.label("srwc_p2_pad_st")
+        a.sw(T5, 0, T1)
+        a.sw(ZERO, 4, T1)
+        a.sw(ZERO, 8, T1)
+        a.sw(ZERO, 12, T1)
+        a.addiu(T1, T1, 16)
+        a.addiu(T4, T4, 1)
+        a.addiu(T2, T2, -1)
+        a.bgtz(T2, "srwc_p2_pad")
+        a.nop
+
+        a.ori(T3, ZERO, 0x06)
+        a.sb(T3, 1, S5) # wrapped block 0 = LOOP_START | LOOP_REPEAT
+        a.ori(T5, ZERO, 1024)
+        a.bne(S4, T5, "srwc_p2_dma")
+        a.nop
+        a.ori(T3, ZERO, 0x03)
+        a.sb(T3, 0x3FF1, S5)
         a.label("srwc_p2_dma")
         a.jal("FlushDcache")
         a.nop
-        a.move(A0, S0)
+        a.move(A0, S5)
         a.move(A1, S2)
         a.sll(A2, S4, 4)
         a.jal("sring_dma_sub")
         a.nop
 
         a.label("srwc_ret")
-        a.lw(S4, 24, SP)
-        a.lw(S3, 28, SP)
-        a.lw(S2, 32, SP)
-        a.lw(S1, 36, SP)
-        a.lw(S0, 40, SP)
-        a.lw(RA, 44, SP)
+        a.lw(S5, 28, SP)
+        a.lw(S4, 32, SP)
+        a.lw(S3, 36, SP)
+        a.lw(S2, 40, SP)
+        a.lw(S1, 44, SP)
+        a.lw(S0, 48, SP)
+        a.lw(RA, 52, SP)
         a.nop
         a.jr(RA)
-        a.addiu(SP, SP, 48)
+        a.addiu(SP, SP, 56)
 
-        # sring_koff_voices: silences & keys off Voices 22 & 23 cleanly
+        # sring_koff_voices: silences & keys off Voices 22 & 23 cleanly (>= 200 us SPU2 48 kHz latch)
         a.label("sring_koff_voices")
         a.addiu(SP, SP, -24)
         a.sw(RA, 20, SP)
@@ -1769,7 +1846,7 @@ module Citrine
         a.lui(A1, 0x00C0)       # Voices 22 & 23
         a.jal("sceSdSetSwitch")
         a.nop
-        a.ori(A0, ZERO, 80)
+        a.ori(A0, ZERO, 200)
         a.jal("DelayThread")
         a.nop
         a.ori(A0, ZERO, 0x1600)
@@ -1780,6 +1857,55 @@ module Citrine
         a.nop
         a.jr(RA)
         a.addiu(SP, SP, 24)
+
+        # sring_recover_voices(A0 = align4_blk, A1 = sring_state_ptr)
+        # Self-heals Voices 22 & 23 in lock-step if either voice's ADSR ENVX drops to 0 or NAX desynchronizes.
+        a.label("sring_recover_voices")
+        a.addiu(SP, SP, -32)
+        a.sw(RA, 28, SP)
+        a.sw(S0, 24, SP)
+        a.sw(S1, 20, SP)
+        a.andi(S0, A0, 0x3FC)
+        a.move(S1, A1)
+        a.jal("sring_koff_voices")
+        a.nop
+        [0x032C, 0x032E].each do |areg|
+          a.ori(A0, ZERO, areg); a.ori(A1, ZERO, 0x00FF); a.jal("sceSdSetParam"); a.nop
+        end
+        [0x042C, 0x042E].each do |areg|
+          a.ori(A0, ZERO, areg); a.ori(A1, ZERO, 0x5FC7); a.jal("sceSdSetParam"); a.nop
+        end
+        a.sll(T0, S0, 4)
+        a.li(T1, SRING_LEFT_BASE)
+        a.addu(A1, T1, T0)
+        a.ori(A0, ZERO, 0x206C); a.jal("sceSdSetAddr"); a.nop
+        a.ori(A0, ZERO, 0x216C); a.li(A1, SRING_LEFT_BASE); a.jal("sceSdSetAddr"); a.nop
+        a.sll(T0, S0, 4)
+        a.li(T1, SRING_RIGHT_BASE)
+        a.addu(A1, T1, T0)
+        a.ori(A0, ZERO, 0x206E); a.jal("sceSdSetAddr"); a.nop
+        a.ori(A0, ZERO, 0x216E); a.li(A1, SRING_RIGHT_BASE); a.jal("sceSdSetAddr"); a.nop
+        a.ori(A0, ZERO, 0x1500) # SD_S_KON
+        a.lui(A1, 0x00C0)       # Voices 22 & 23 atomically
+        a.jal("sceSdSetSwitch")
+        a.nop
+        a.ori(A0, ZERO, 200)
+        a.jal("DelayThread")
+        a.nop
+        a.ori(A0, ZERO, 0x1500)
+        a.move(A1, ZERO)
+        a.jal("sceSdSetSwitch")
+        a.nop
+        a.ori(A0, ZERO, 0x002C); a.lw(A1, 24, S1); a.jal("sceSdSetParam"); a.nop
+        a.ori(A0, ZERO, 0x012E); a.lw(A1, 24, S1); a.jal("sceSdSetParam"); a.nop
+        a.ori(A0, ZERO, 0x022C); a.lw(A1, 20, S1); a.jal("sceSdSetParam"); a.nop
+        a.ori(A0, ZERO, 0x022E); a.lw(A1, 20, S1); a.jal("sceSdSetParam"); a.nop
+        a.lw(S1, 20, SP)
+        a.lw(S0, 24, SP)
+        a.lw(RA, 28, SP)
+        a.nop
+        a.jr(RA)
+        a.addiu(SP, SP, 32)
 
         # =====================================================================
         # 8. SIF RPC Dispatch Handler (`cio_rpc_dispatch`)
@@ -2480,7 +2606,7 @@ module Citrine
         a.bgtz(V0, "spu_up_vt_ok")
         a.nop
         a.addiu(S4, S4, -1)
-        a.blez(S4, "spu_up_vt_ok")
+        a.blez(S4, "spu_up_post_drain")
         a.nop
         a.ori(A0, ZERO, 300)
         a.jal("DelayThread")
@@ -2488,14 +2614,10 @@ module Citrine
         a.b("spu_up_vt_retry")
         a.nop
         a.label("spu_up_vt_ok")
-        a.ori(A0, ZERO, 1)
-        a.ori(A1, ZERO, 1) # SD_TRANS_STATUS_WAIT
-        a.jal("sceSdVoiceTransStatus")
-        a.nop
-        a.ori(S4, ZERO, 32)
+        a.ori(S4, ZERO, 64)
         a.label("spu_up_post_wait")
         a.ori(A0, ZERO, 1)
-        a.move(A1, ZERO) # SD_TRANS_STATUS_CHECK
+        a.move(A1, ZERO) # SD_TRANS_STATUS_CHECK (non-blocking ordinal 19 check)
         a.jal("sceSdVoiceTransStatus")
         a.nop
         a.bgtz(V0, "spu_up_post_drain")
@@ -2503,7 +2625,7 @@ module Citrine
         a.addiu(S4, S4, -1)
         a.blez(S4, "spu_up_post_drain")
         a.nop
-        a.ori(A0, ZERO, 300)
+        a.ori(A0, ZERO, 150)
         a.jal("DelayThread")
         a.nop
         a.b("spu_up_post_wait")
@@ -3085,8 +3207,8 @@ module Citrine
         a.jal("sring_koff_voices")
         a.nop
 
-        # Fill 16 KB of bss_cdvd_buf with clean ADPCM silence (0x0C, 0x02, 0...) and clear both L & R SPU2 rings
-        a.la(S5, "bss_cdvd_buf")
+        # Fill 16 KB of dedicated bss_sring_buf with clean ADPCM silence (0x0C, 0x02, 0...) and clear both L & R SPU2 rings
+        a.la(S5, "bss_sring_buf")
         a.move(T0, S5)
         a.ori(T1, ZERO, 1024)
         a.ori(T2, ZERO, 0x020C)
@@ -3100,18 +3222,49 @@ module Citrine
         a.bgtz(T1, "sring_zero_loop")
         a.nop
 
-        a.move(A0, S5)
-        a.ori(A1, ZERO, 1024)
-        a.li(A2, SRING_LEFT_BASE)
-        a.move(A3, ZERO)
-        a.jal("sring_write_channel")
+        a.ori(T2, ZERO, 0x06)
+        a.sb(T2, 1, S5)
+        a.ori(T2, ZERO, 0x03)
+        a.sb(T2, 0x3FF1, S5)
+        a.jal("FlushDcache")
         a.nop
 
         a.move(A0, S5)
-        a.ori(A1, ZERO, 1024)
-        a.li(A2, SRING_RIGHT_BASE)
-        a.move(A3, ZERO)
-        a.jal("sring_write_channel")
+        a.li(A1, SRING_LEFT_BASE)
+        a.ori(A2, ZERO, 0x4000)
+        a.jal("sring_dma_sub")
+        a.nop
+
+        a.move(A0, S5)
+        a.li(A1, SRING_RIGHT_BASE)
+        a.ori(A2, ZERO, 0x4000)
+        a.jal("sring_dma_sub")
+        a.nop
+
+        # Populate 1 KB LOOP_END|LOOP_REPEAT (0x030C) guard zones after both Left (0x10000) and Right (0x14400) rings
+        a.move(T0, S5)
+        a.ori(T1, ZERO, 64)
+        a.ori(T2, ZERO, 0x030C)
+        a.label("sring_guard_loop")
+        a.sw(T2, 0, T0)
+        a.sw(ZERO, 4, T0)
+        a.sw(ZERO, 8, T0)
+        a.sw(ZERO, 12, T0)
+        a.addiu(T0, T0, 16)
+        a.addiu(T1, T1, -1)
+        a.bgtz(T1, "sring_guard_loop")
+        a.nop
+        a.jal("FlushDcache")
+        a.nop
+        a.move(A0, S5)
+        a.li(A1, SRING_LEFT_GUARD)
+        a.ori(A2, ZERO, 1024)
+        a.jal("sring_dma_sub")
+        a.nop
+        a.move(A0, S5)
+        a.li(A1, SRING_RIGHT_GUARD)
+        a.ori(A2, ZERO, 1024)
+        a.jal("sring_dma_sub")
         a.nop
 
         a.andi(T0, S3, 0x3FFF) # pitch_reg
@@ -3157,7 +3310,7 @@ module Citrine
         a.lui(A1, 0x00C0)       # Voices 22 & 23 atomically
         a.jal("sceSdSetSwitch")
         a.nop
-        a.ori(A0, ZERO, 80)
+        a.ori(A0, ZERO, 200)
         a.jal("DelayThread")
         a.nop
         a.ori(A0, ZERO, 0x1500)
@@ -3227,24 +3380,74 @@ module Citrine
         a.bne(S2, T0, "sring_reply")
         a.nop
 
-        # 1) Sample Voice 22 hardware SD_VA_NAX (0x226C) when active == 1
+        # 1) Sample Voice 22 & Voice 23 SD_VA_NAX + SD_VP_ENVX hardware health when active == 1
         a.lw(T0, 0, S6)
         a.nop
         a.ori(T1, ZERO, 1)
         a.bne(T0, T1, "sring_do_push")
         a.nop
+        a.move(S5, ZERO) # fallback recovery block = 0
         a.ori(A0, ZERO, 0x226C)
         a.jal("sceSdGetAddr")
         a.nop
         a.li(T0, SRING_LEFT_BASE)
         a.subu(T1, V0, T0)
         a.sltiu(T2, T1, 0x4000) # within [0x0C000 .. 0x0FFFF]?
-        a.beq(T2, ZERO, "sring_do_push")
+        a.beq(T2, ZERO, "sring_watchdog_trip")
+        a.nop
+        a.srl(S5, T1, 4)
+        a.andi(S5, S5, 1023) # S5 = cur_blk_l (0..1023)
+
+        # Verify Voice 23 NAX (0x226E) is within [0x10400 .. 0x143FF] and locked within +-8 blocks of Voice 22!
+        a.ori(A0, ZERO, 0x226E)
+        a.jal("sceSdGetAddr")
+        a.nop
+        a.li(T0, SRING_RIGHT_BASE)
+        a.subu(T1, V0, T0)
+        a.sltiu(T2, T1, 0x4000)
+        a.beq(T2, ZERO, "sring_watchdog_trip")
         a.nop
         a.srl(T1, T1, 4)
-        a.andi(T1, T1, 1023) # cur_blk (0..1023)
-        a.lw(T8, 4, S6)      # wr_block (0..1023)
-        a.lw(T2, 16, S6)     # last_nax_blk
+        a.andi(T1, T1, 1023) # blk_r
+        a.subu(T3, S5, T1)
+        a.addiu(T3, T3, 8)
+        a.andi(T3, T3, 1023)
+        a.sltiu(T4, T3, 17)
+        a.beq(T4, ZERO, "sring_watchdog_trip")
+        a.nop
+
+        # Verify neither Voice 22 nor Voice 23 lost its hardware ADSR envelope (ENVX == 0 when vol_reg > 0)
+        a.lw(T0, 24, S6) # vol_reg
+        a.nop
+        a.blez(T0, "sring_health_ok")
+        a.nop
+        a.ori(A0, ZERO, 0x052C) # Voice 22 SD_VP_ENVX
+        a.jal("sceSdGetParam")
+        a.nop
+        a.blez(V0, "sring_watchdog_trip")
+        a.nop
+        a.ori(A0, ZERO, 0x052E) # Voice 23 SD_VP_ENVX
+        a.jal("sceSdGetParam")
+        a.nop
+        a.blez(V0, "sring_watchdog_trip")
+        a.nop
+        a.b("sring_health_ok")
+        a.nop
+
+        a.label("sring_watchdog_trip")
+        a.andi(S5, S5, 0x3FC)
+        a.move(A0, S5)
+        a.move(A1, S6)
+        a.jal("sring_recover_voices")
+        a.nop
+        a.move(T1, S5)
+        a.b("sring_underrun_resync")
+        a.nop
+
+        a.label("sring_health_ok")
+        a.move(T1, S5)   # cur_blk (0..1023)
+        a.lw(T8, 4, S6)  # wr_block (0..1023)
+        a.lw(T2, 16, S6) # last_nax_blk
         a.nop
         # Physical ring-latency invariant: valid ahead distance (wr_block - cur_blk) & 1023 is 0..256 blocks.
         # If > 256, SD_VA_NAX has overtaken wr_block inside the 1,024-block loop ring (regardless of stall duration).
@@ -3270,15 +3473,15 @@ module Citrine
         a.b("sring_do_push")
         a.nop
 
-        # Underrun / ring-wrap recovery: re-anchor wr_block 4 blocks (~5 ms) ahead of live SD_VA_NAX
-        # so subsequent VoiceTrans DMAs write cleanly ahead of SPU2 BRR prefetch without wrapping +1.30s.
+        # Underrun / ring-wrap recovery: re-anchor wr_block 8 blocks (~10 ms) ahead of live SD_VA_NAX
+        # aligned to a 4-block (64-byte) SPU2 AutoDMA boundary so subsequent VoiceTrans DMAs stay 64B-aligned.
         a.label("sring_underrun_resync")
         a.sw(T1, 16, S6) # last_nax_blk = cur_blk
         a.lw(T6, 8, S6)  # total_pushed
         a.nop
         a.sw(T6, 12, S6) # total_played = total_pushed (buffered_blocks = 0)
-        a.addiu(T8, T1, 4)
-        a.andi(T8, T8, 1023)
+        a.addiu(T8, T1, 8)
+        a.andi(T8, T8, 0x3FC)
         a.sw(T8, 4, S6)
 
         # 2) Optional stereo/mono ADPCM push (S3 = blocks_per_ch)
@@ -3938,12 +4141,13 @@ module Citrine
         a.emit_import_table("libsd", 0x0104_u32, [
           {"sceSdInit", 4},
           {"sceSdSetParam", 5},
+          {"sceSdGetParam", 6},
           {"sceSdSetSwitch", 7},
           {"sceSdGetSwitch", 8},
           {"sceSdSetAddr", 9},
           {"sceSdGetAddr", 10},
           {"sceSdVoiceTrans", 17},
-          {"sceSdVoiceTransStatus", 20},
+          {"sceSdVoiceTransStatus", 19},
         ])
 
         # Pad .text to 16-byte alignment
@@ -3967,6 +4171,7 @@ module Citrine
         alloc_bss.call("bss_rpc_sd", 80_u32, 16_u32)
         alloc_bss.call("bss_rpc_buf", 8704_u32, 64_u32)
         alloc_bss.call("bss_cdvd_buf", 65536_u32, 64_u32)
+        alloc_bss.call("bss_sring_buf", 16448_u32, 64_u32)
         alloc_bss.call("bss_sring_state", 32_u32, 16_u32)
         alloc_bss.call("bss_smap_inited", 4_u32, 4_u32)
         alloc_bss.call("bss_tx_fifo_ptr", 4_u32, 4_u32)

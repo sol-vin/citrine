@@ -1082,7 +1082,7 @@ module Citrine
           emitter.jr(RA)
           emitter.addiu(SP, SP, 32)
         when "Citrine_SpuStereoRing"
-          # Continuous Hardware SPU2 Stereo ADPCM Ring & SD_VA_NAX Master Sample Clock (Voices 22+23, 0x0C000/0x10000)
+          # Continuous Hardware SPU2 Stereo ADPCM Ring & SD_VA_NAX Master Sample Clock (Voices 22+23, 0x0C000/0x10400)
           # A0 = op (0=STOP, 1=START_RESET, 2=PAUSE, 3=RESUME, 4=SET_VOL, 5=PUSH_AND_QUERY)
           # A1 = arg0, A2 = arg1, A3 = left_ptr, 16(SP) = right_ptr, 20(SP) = out_state_ptr
           # Returns V0 = played_blocks (or 0 on failure)
