@@ -835,6 +835,14 @@ module Citrine
         end
         @known_vars = saved_vars
         node
+      when Crystal::FunDef
+        if body = node.body
+          saved_vars = @known_vars.dup
+          node.args.each { |a| @known_vars << a.name unless a.name.empty? }
+          node.body = expand_node(body)
+          @known_vars = saved_vars
+        end
+        node
       when Crystal::VisibilityModifier
         node.exp = expand_node(node.exp)
         node
@@ -874,6 +882,13 @@ module Citrine
         if td_val = node.value
           node.value = expand_node(td_val)
         end
+        node
+      when Crystal::MultiAssign
+        node.values = node.values.map { |v| expand_node(v).as(Crystal::ASTNode) }
+        node.targets.each do |tgt|
+          @known_vars << tgt.name if tgt.is_a?(Crystal::Var) && !tgt.name.empty?
+        end
+        node.targets = node.targets.map { |t| expand_node(t).as(Crystal::ASTNode) }
         node
       when Crystal::BinaryOp
         node.left = expand_node(node.left)
@@ -915,12 +930,18 @@ module Citrine
         node
       when Crystal::ExceptionHandler
         node.body = expand_node(node.body)
-        node.rescues.try(&.each { |r| r.body = expand_node(r.body) })
+        node.rescues.try(&.each do |r|
+          saved_vars = @known_vars.dup
+          if (rname = r.name) && !rname.empty?
+            @known_vars << rname
+          end
+          r.body = expand_node(r.body)
+          @known_vars = saved_vars
+        end)
         if eh_else = node.else
           node.else = expand_node(eh_else)
         end
         if eh_ens = node.ensure
-          node.else = node.else
           node.ensure = expand_node(eh_ens)
         end
         node
@@ -954,7 +975,10 @@ module Citrine
         node
       when Crystal::ProcLiteral
         if p_body = node.def.body
+          saved_vars = @known_vars.dup
+          node.def.args.each { |a| @known_vars << a.name.gsub(/^@/, "") unless a.name.empty? }
           node.def.body = expand_node(p_body)
+          @known_vars = saved_vars
         end
         node
       when Crystal::Call
@@ -1160,17 +1184,33 @@ module Citrine
       nil
     end
 
-    private def expand_call_children(node : Crystal::Call) : Crystal::ASTNode
-      if block = node.block
-        if body = block.body
-          block.body = expand_node(body)
-        end
+    private def collect_unpack_vars_into_known(node : Crystal::ASTNode) : Nil
+      case node
+      when Crystal::Var
+        @known_vars << node.name unless node.name.empty?
+      when Crystal::Expressions
+        node.expressions.each { |child| collect_unpack_vars_into_known(child) }
+      when Crystal::Splat
+        collect_unpack_vars_into_known(node.exp)
       end
+      nil
+    end
+
+    private def expand_call_children(node : Crystal::Call) : Crystal::ASTNode
       if obj = node.obj
         node.obj = expand_node(obj)
       end
       node.args = node.args.map { |a| expand_node(a) }
       node.named_args.try(&.each { |na| na.value = expand_node(na.value) })
+      if block = node.block
+        if body = block.body
+          saved_vars = @known_vars.dup
+          block.args.each { |a| @known_vars << a.name unless a.name.empty? }
+          block.unpacks.try(&.each_value { |u_exp| collect_unpack_vars_into_known(u_exp) })
+          block.body = expand_node(body)
+          @known_vars = saved_vars
+        end
+      end
 
       # Constant folding for .size / .length on ArrayLiteral
       if (node.name == "size" || node.name == "length") && node.args.empty?

@@ -1057,7 +1057,7 @@ module Citrine
       end
 
       # Returns how many 28-frame ADPCM blocks are needed to keep the SPU2 ring filled to `target_blocks`.
-      def needed_blocks(target_blocks : Int32 = 96) : Int32
+      def needed_blocks(target_blocks : Int32 = 36) : Int32
         return 0 unless @is_open && !@is_paused
         poll_state
         need = target_blocks - @queued_blocks
@@ -1065,9 +1065,27 @@ module Citrine
       end
 
       # Returns how many PCM sample frames (`needed_blocks * 28`) should be synthesized this frame.
-      def needed_frames(target_blocks : Int32 = 96) : Int32
+      def needed_frames(target_blocks : Int32 = 36) : Int32
         nb = needed_blocks(target_blocks)
         nb > 0 ? (nb * 28) : 0
+      end
+
+      # Resets and re-anchors the hardware SPU2 stereo ring at block 0 (`0` ring latency) while preserving `played_blocks`.
+      def resync : Nil
+        return unless @is_open
+        @queued_blocks = 0
+        @carry_frames = 0
+        @hist_buf[0] = 0
+        @hist_buf[1] = 0
+        @hist_buf[2] = 0
+        @hist_buf[3] = 0
+        start_arg0 = (@pitch_reg & 0x3FFF) | (@stereo ? 0x10000 : 0)
+        Citrine.spu_stereo_ring(1, start_arg0, @played_blocks, Pointer(UInt8).null, Pointer(UInt8).null, @state_buf)
+        Citrine.spu_stereo_ring(4, @volume_reg, 0, Pointer(UInt8).null, Pointer(UInt8).null, @state_buf)
+        if @is_paused
+          Citrine.spu_stereo_ring(2, 0, 0, Pointer(UInt8).null, Pointer(UInt8).null, @state_buf)
+        end
+        nil
       end
 
       # Encodes and streams `frames` PCM frames (`Int16` interleaved `[L0, R0, L1, R1, ...]` when stereo,

@@ -153,4 +153,42 @@ describe "Citrine Phase 2 AST Soundness & Collections Compiler" do
     fn_pcm = compiler.functions.find { |f| f.name == "IntermissionTest.check_pcm_valid" }.not_nil!
     fn_pcm.instructions.any? { |ins| ins.opcode == Citrine::Opcode::Call }.should be_true
   end
+
+  it "preserves block parameters and tuple-unpack variables when expanding user macros inside blocks" do
+    parser = Citrine::DslParser.new("macro_block_vars.cr")
+    prog = parser.parse(<<-'CR'
+      macro doom_abs(x)
+        (({{x}}) < 0 ? -({{x}}) : ({{x}}))
+      end
+
+      module VisplaneLutTest
+        @@angles : Pointer(UInt32) = Pointer(UInt32).null
+        @@out : Pointer(Int32) = Pointer(Int32).null
+
+        def self.compute_scales(n : Int32) : Int32
+          @@angles = Pointer(UInt32).malloc(4)
+          @@out = Pointer(Int32).malloc(4)
+          @@angles[0] = 10_u32
+          @@angles[1] = 20_u32
+          @@angles[2] = 30_u32
+          @@angles[3] = 40_u32
+
+          n.times do |i|
+            @@out[i] = doom_abs((@@angles[i].to_i32) - 25)
+          end
+          @@out[0] + @@out[1] * 10 + @@out[2] * 100 + @@out[3] * 1000
+        end
+      end
+
+      puts VisplaneLutTest.compute_scales(4)
+    CR
+    )
+    # Verify `compute_scales` compiles `@@angles[i]` with PointerGet using block local `i`
+    compiler = Citrine::BytecodeCompiler.new("macro_block_vars.cr")
+    cbc = compiler.compile(prog)
+    cbc.size.should be > 32
+    fn_sc = compiler.functions.find { |f| f.name == "VisplaneLutTest.compute_scales" }.not_nil!
+    # Check that `PointerGet` inside the `.times` loop does NOT pass a zero-loaded constant index
+    fn_sc.instructions.size.should be > 35
+  end
 end

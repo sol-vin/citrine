@@ -93,6 +93,14 @@ module Citrine
 
       dest = allocator.alloc_temp
 
+      # Lexical local-variable fallback if a bare 0-arg Call matches a live local/block variable in scope
+      if node.obj.nil? && node.args.empty? && node.named_args.nil? && node.block.nil? && node.block_arg.nil?
+        if lreg = allocator.get_local(node.name)
+          instructions << Instruction.encode_abc(Opcode::Move, dest, lreg, 0_u8)
+          return dest
+        end
+      end
+
       # Crystal parses `arr[idx].field = val` as a setter Call (`name: "field="`, `obj: Call("[]")`).
       # Rewrite indexed struct field writes so they mutate in-place via `ArraySet` writeback with 0 heap bytes.
       if node.name.ends_with?("=") && node.name.bytesize > 1 &&

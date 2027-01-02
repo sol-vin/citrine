@@ -3243,11 +3243,19 @@ module Citrine
         a.nop
         a.srl(T1, T1, 4)
         a.andi(T1, T1, 1023) # cur_blk (0..1023)
+        a.lw(T8, 4, S6)      # wr_block (0..1023)
         a.lw(T2, 16, S6)     # last_nax_blk
         a.nop
+        # Physical ring-latency invariant: valid ahead distance (wr_block - cur_blk) & 1023 is 0..256 blocks.
+        # If > 256, SD_VA_NAX has overtaken wr_block inside the 1,024-block loop ring (regardless of stall duration).
+        a.subu(T9, T8, T1)
+        a.andi(T9, T9, 1023)
+        a.sltiu(T4, T9, 257)
+        a.beq(T4, ZERO, "sring_underrun_resync")
+        a.nop
         a.subu(T3, T1, T2)
-        a.andi(T3, T3, 1023) # delta_blk
-        a.sltiu(T4, T3, 768)
+        a.andi(T3, T3, 1023)  # delta_blk
+        a.sltiu(T4, T3, 1016) # ignore only tiny backward NAX jitter (-1..-8 blocks == 1016..1023)
         a.beq(T4, ZERO, "sring_do_push")
         a.nop
         a.sw(T1, 16, S6) # last_nax_blk = cur_blk
@@ -3256,15 +3264,22 @@ module Citrine
         a.nop
         a.addu(T5, T5, T3)
         a.sltu(T7, T6, T5) # total_pushed < total_played?
-        a.beq(T7, ZERO, "sring_st_played")
+        a.bne(T7, ZERO, "sring_underrun_resync")
         a.nop
-        a.move(T5, T6)
-        # Underrun recovery: re-anchor wr_block 2 blocks ahead of live SD_VA_NAX so new audio never writes behind playhead
-        a.addiu(T8, T1, 2)
+        a.sw(T5, 12, S6)
+        a.b("sring_do_push")
+        a.nop
+
+        # Underrun / ring-wrap recovery: re-anchor wr_block 4 blocks (~5 ms) ahead of live SD_VA_NAX
+        # so subsequent VoiceTrans DMAs write cleanly ahead of SPU2 BRR prefetch without wrapping +1.30s.
+        a.label("sring_underrun_resync")
+        a.sw(T1, 16, S6) # last_nax_blk = cur_blk
+        a.lw(T6, 8, S6)  # total_pushed
+        a.nop
+        a.sw(T6, 12, S6) # total_played = total_pushed (buffered_blocks = 0)
+        a.addiu(T8, T1, 4)
         a.andi(T8, T8, 1023)
         a.sw(T8, 4, S6)
-        a.label("sring_st_played")
-        a.sw(T5, 12, S6)
 
         # 2) Optional stereo/mono ADPCM push (S3 = blocks_per_ch)
         a.label("sring_do_push")

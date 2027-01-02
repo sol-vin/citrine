@@ -871,6 +871,12 @@ module Citrine
     end
 
     private def infer_call_type(node : Crystal::Call, depth : Int32) : String?
+      if node.obj.nil? && node.args.empty? && node.named_args.nil? && node.block.nil? && node.block_arg.nil?
+        if lvt = @var_types[node.name]?
+          return lvt
+        end
+      end
+
       if node.obj.nil? && !@with_scopes.empty? &&
          !(node.args.empty? && node.named_args.nil? && node.block.nil? && node.block_arg.nil? && @var_types.has_key?(node.name)) &&
          !["super", "previous_def", "asm", "raise", "typeof", "sizeof", "instance_sizeof", "offsetof", "pointerof"].includes?(node.name)
